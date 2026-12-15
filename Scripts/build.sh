@@ -23,7 +23,8 @@ if ninja -C build-host -t targets all | grep -E "^llvm-min-tblgen:" >/dev/null; 
   cmake --build build-host --target llvm-min-tblgen --parallel "$JOBS"
 fi
 file build-host/bin/llvm-tblgen
-cmake -S upstream/llvm -B build-ios "${COMMON[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DLLVM_NATIVE_TOOL_DIR="$ROOT/build-host/bin" -DLLVM_TABLEGEN="$ROOT/build-host/bin/llvm-tblgen" -DLLVM_HOST_TRIPLE=arm64-apple-ios16.0 -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_BUILD_TOOLS=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-ios16.0
+## iOS CMake defaults executables to application bundles. LLVM TableGen requires regular executable targets.
+cmake -S upstream/llvm -B build-ios "${COMMON[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_MACOSX_BUNDLE:BOOL=OFF -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DLLVM_NATIVE_TOOL_DIR="$ROOT/build-host/bin" -DLLVM_TABLEGEN="$ROOT/build-host/bin/llvm-tblgen" -DLLVM_HOST_TRIPLE=arm64-apple-ios16.0 -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_BUILD_TOOLS=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-ios16.0
 cmake --build build-ios --target LLVMAArch64CodeGen LLVMAArch64AsmParser LLVMIRReader LLVMAnalysis --parallel "$JOBS"
 rm -rf dist/Payload dist/ipmlxd-unsigned.ipa
 mkdir -p dist/Payload/ipmlxd.app
