@@ -1,4 +1,4 @@
-name: Baseline v1 LLVM iOS
+name: Baseline v1.1 LLVM iOS
 on:
   workflow_dispatch:
   push:
@@ -8,9 +8,12 @@ on:
       - '.github/workflows/build.yml'
 permissions:
   contents: read
+concurrency:
+  group: ipmlxd-llvm-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +44,7 @@ jobs:
       - name: Build LLVM and unsigned IPA
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
+          BUILD_JOBS: '3'
         run: |
           set -o pipefail
           bash Scripts/build.sh 2>&1 | tee build.log
@@ -57,3 +61,4 @@ jobs:
         with:
           name: ipmlxd-unsigned
           path: dist/ipmlxd-unsigned.ipa
+          if-no-files-found: error
