@@ -1,0 +1,32 @@
+name: Runner diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/runner-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: Probe ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Check runner
+        shell: bash
+        run: |
+          set -euxo pipefail
+          date -u
+          uname -a
+          if [[ "$(uname -s)" == Darwin ]]; then
+            sw_vers
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+          else
+            cat /etc/os-release
+          fi
+          echo "RUNNER_PROBE_OK"
