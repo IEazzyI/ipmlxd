@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdlib.h>
 
+extern NSString *GenerateC(NSString *source, NSURL *dir);
+
 static NSString *Generate(NSString *ir, NSURL *dir) {
     LLVMInitializeAArch64TargetInfo();
     LLVMInitializeAArch64Target();
@@ -63,27 +65,50 @@ cleanup:
 @interface Lab : UIViewController
 @property (nonatomic, strong) UITextView *editor;
 @property (nonatomic, strong) UITextView *logView;
+@property (nonatomic, strong) UISegmentedControl *mode;
+@property (nonatomic, copy) NSString *irDraft;
+@property (nonatomic, copy) NSString *cDraft;
+@property (nonatomic) NSInteger activeMode;
 @end
 @implementation Lab
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    UILabel *title = [UILabel new]; title.text = @"ipmlxd / LLVM Lab"; title.font = [UIFont boldSystemFontOfSize:24];
+    UILabel *title = [UILabel new]; title.text = @"ipmlxd / Compiler Lab"; title.font = [UIFont boldSystemFontOfSize:24];
     self.editor = [UITextView new]; self.editor.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
-    self.editor.text = @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n";
+    self.editor.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.editor.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.editor.smartQuotesType = UITextSmartQuotesTypeNo;
+    self.editor.smartDashesType = UITextSmartDashesTypeNo;
+    self.irDraft = @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n";
+    self.cDraft = @"int add(int a, int b) {\n    return a + b;\n}\n";
+    self.mode = [[UISegmentedControl alloc] initWithItems:@[@"LLVM IR", @"C17 / Clang"]];
+    self.mode.selectedSegmentIndex = 1; self.activeMode = 1;
+    self.editor.text = self.cDraft;
+    [self.mode addTarget:self action:@selector(changeMode:) forControlEvents:UIControlEventValueChanged];
     UIButton *run = [UIButton buttonWithType:UIButtonTypeSystem]; [run setTitle:@"Generate ARM64 object" forState:UIControlStateNormal]; [run addTarget:self action:@selector(run:) forControlEvents:UIControlEventTouchUpInside];
-    self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = @"Ready. No JIT.";
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.editor,run,self.logView]];
+    self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = @"Ready: C17 without system headers. No JIT.";
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,self.editor,run,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:16],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-16],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],[self.editor.heightAnchor constraintEqualToAnchor:self.logView.heightAnchor]]];
 }
+- (void)changeMode:(UISegmentedControl *)sender {
+    if (self.activeMode == 0) self.irDraft = self.editor.text;
+    else self.cDraft = self.editor.text;
+    self.activeMode = sender.selectedSegmentIndex;
+    self.editor.text = self.activeMode == 0 ? self.irDraft : self.cDraft;
+    self.logView.text = self.activeMode == 0 ? @"Ready: LLVM IR." : @"Ready: C17 without system headers.";
+}
 - (void)run:(UIButton *)sender {
-    sender.enabled = NO; NSString *ir = [self.editor.text copy]; self.logView.text = @"Compiling locally...";
+    [self.editor resignFirstResponder];
+    sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO;
+    BOOL useC = self.activeMode == 1;
+    NSString *ir = [self.editor.text copy]; self.logView.text = @"Compiling locally...";
     NSURL *dir = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-        NSString *result = Generate(ir,dir);
-        dispatch_async(dispatch_get_main_queue(), ^{ self.logView.text = result; sender.enabled = YES; });
+        NSString *result = useC ? GenerateC(ir,dir) : Generate(ir,dir);
+        dispatch_async(dispatch_get_main_queue(), ^{ self.logView.text = result; sender.enabled = YES; self.mode.enabled = YES; self.editor.editable = YES; });
     });
 }
 @end
