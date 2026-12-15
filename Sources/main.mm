@@ -7,6 +7,7 @@
 #include <mach-o/loader.h>
 #include <mach/machine.h>
 #include <string.h>
+#include <stdlib.h>
 
 static NSString *Generate(NSString *ir, NSURL *dir) {
     LLVMInitializeAArch64TargetInfo();
@@ -23,13 +24,15 @@ static NSString *Generate(NSString *ir, NSURL *dir) {
     NSData *input = [ir dataUsingEncoding:NSUTF8StringEncoding];
     auto buf = LLVMCreateMemoryBufferWithMemoryRangeCopy((const char *)input.bytes, input.length, "input.ll");
     NSURL *out = [dir URLByAppendingPathComponent:@"output.o"];
-    [[NSFileManager defaultManager] removeItemAtURL:out error:nil];
+    [[NSFileManager defaultManager] removeItemAtURL:out error:nullptr];
     if (LLVMParseIRInContext(ctx, buf, &mod, &err)) goto cleanup;
     if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &err)) goto cleanup;
+    // LLVM can allocate an empty message even on success.
+    if (err) { LLVMDisposeMessage(err); err = nullptr; }
     LLVMSetTarget(mod, triple);
     if (LLVMGetTargetFromTriple(triple, &target, &err)) goto cleanup;
     tm = LLVMCreateTargetMachine(target, triple, "generic", "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
-    if (!tm) goto cleanup;
+    if (!tm) { result = @"Failed to create LLVM target machine"; goto cleanup; }
     {
         auto layout = LLVMCreateTargetDataLayout(tm);
         LLVMSetModuleDataLayout(mod, layout);
@@ -49,17 +52,17 @@ static NSString *Generate(NSString *ir, NSURL *dir) {
         result = [NSString stringWithFormat:@"%@: ARM64 Mach-O object, %lu bytes\nCPU: 0x%x, filetype: %u\n%@", ok ? @"PASS" : @"FAIL", (unsigned long)data.length, h.cputype, h.filetype, out.path];
     }
 cleanup:
-    if (err) { result = [NSString stringWithUTF8String:err] ?: @"LLVM error"; LLVMDisposeMessage(err); }
+    if (err) { if (*err) result = [NSString stringWithUTF8String:err] ?: @"LLVM error"; LLVMDisposeMessage(err); }
     if (tm) LLVMDisposeTargetMachine(tm);
     if (mod) LLVMDisposeModule(mod);
     LLVMContextDispose(ctx);
-    [result writeToURL:[dir URLByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [result writeToURL:[dir URLByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
 }
 
 @interface Lab : UIViewController
-@property UITextView *editor;
-@property UITextView *logView;
+@property (nonatomic, strong) UITextView *editor;
+@property (nonatomic, strong) UITextView *logView;
 @end
 @implementation Lab
 - (void)viewDidLoad {
@@ -85,7 +88,7 @@ cleanup:
 }
 @end
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
-@property UIWindow *window;
+@property (nonatomic, strong) UIWindow *window;
 @end
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
