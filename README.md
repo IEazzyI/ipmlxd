@@ -1,7 +1,12 @@
-# ipmlxd — Baseline v1
+# ipmlxd — Compiler Lab v2.0 (experimental)
 
-Experimental native LLVM code generation on stock iOS ARM64. No JIT, no subprocesses, no execution of generated code. Initial target: iOS 16+, iPhone 15 Pro Max. LLVM 19.1.7 is a pinned experimental starting point, not a claim of Swift compatibility.
+Native LLVM and Clang code generation on stock iOS ARM64. LLVM/Clang 19.1.7, deployment target iOS 16+. No JIT, no compiler subprocesses, no execution of generated code.
 
-The CI builds LLVM from upstream sources and embeds it into a UIKit application. On device, tap Generate to compile editable LLVM IR into a Mach-O object in Documents. Export the object and log using Files. An unsigned IPA must be signed by the user's installation method before launch.
+## Verified baseline
+Build #8 (commit 44f167bb7294de96d9e890b22f1577dd443b3588) produced an unsigned IPA; the user reported a successful LLVM IR test on iPhone 15 Pro Max with a 512-byte ARM64 Mach-O object (MH_OBJECT). The previous IPA remains available from the build artifacts.
 
-Status: experimental; CI and physical-device results must be verified separately. Swift frontend, Clang frontend, linker and arbitrary IPA compilation are not implemented yet.
+## New experimental C17 mode
+The app embeds Clang's CompilerInstance and EmitObjAction and invokes the frontend directly. Select C17 / Clang or LLVM IR, edit the sample, and tap Generate ARM64 object. C17 saves input.c, output-c.o and result-c.txt in Documents. LLVM IR retains output.o and result.txt. The result checks Mach-O magic, CPU and object file type; diagnostics are displayed in the log. The current C mode is freestanding without standard or SDK headers: try simple functions, structs and loops. C++ mode, SDK support, Swift, linking and executable signing are not implemented. This is not a sandbox for malicious inputs.
+
+## Build
+GitHub Actions compiles the libraries for iOS and saves the completed library cache before linking and packaging the unsigned IPA. Download and sign with your own installation method. Test on a physical iPhone; successful CI does not establish runtime correctness.
