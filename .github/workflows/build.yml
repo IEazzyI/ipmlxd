@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 300
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      BUILD_JOBS: '3'
+      BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v4
       - name: Install cache tooling
