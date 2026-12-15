@@ -35,7 +35,7 @@ plutil -lint "$APP/Info.plist"
 cp upstream/llvm/LICENSE.TXT "$APP/LLVM-LICENSE.txt"
 xcrun vtool -show-build "$APP/ipmlxd"
 file "$APP/ipmlxd"
-xcrun lipo -verify_arch arm64 "$APP/ipmlxd"
+xcrun lipo "$APP/ipmlxd" -verify_arch arm64
 xcrun otool -L "$APP/ipmlxd"
 # The install method must sign the resulting IPA.
 if codesign -dv "$APP/ipmlxd" 2>/dev/null; then
