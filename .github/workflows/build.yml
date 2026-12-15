@@ -1,4 +1,4 @@
-name: Baseline v1.1 LLVM iOS
+name: Baseline v2.0 Clang LLVM iOS
 on:
   workflow_dispatch:
   push:
@@ -14,41 +14,67 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      BUILD_JOBS: '3'
     steps:
       - uses: actions/checkout@v4
       - name: Install cache tooling
         run: |
           command -v ccache || brew install ccache
           command -v ninja || brew install ninja
-          CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" ccache --set-config=max_size=3G
+          ccache --set-config=max_size=3G
       - name: Identify toolchain
         id: toolchain
         run: |
           echo "id=$( (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; uname -m; cmake --version; ninja --version) | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - name: Cache LLVM build
-        uses: actions/cache@v4
+      - name: Restore LLVM and Clang build
+        id: libraries
+        uses: actions/cache/restore@v4
         with:
           path: |
             upstream
             build-host
             build-ios
-          key: llvm-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Scripts/build.sh') }}
-      - name: Cache compiler objects
-        uses: actions/cache@v4
+          key: llvm-clang-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Scripts/build.sh') }}
+          restore-keys: |
+            llvm-clang-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
+            llvm-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
+      - name: Restore compiler objects
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ github.run_id }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
-      - name: Build LLVM and unsigned IPA
-        env:
-          CCACHE_DIR: ${{ github.workspace }}/.ccache
-          BUILD_JOBS: '3'
+      - name: Build LLVM and Clang libraries
         run: |
           set -o pipefail
-          bash Scripts/build.sh 2>&1 | tee build.log
+          bash Scripts/build.sh --libraries-only 2>&1 | tee build.log
           ccache -s
+        shell: bash
+      - name: Save completed library build before packaging
+        if: steps.libraries.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            upstream
+            build-host
+            build-ios
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
+      - name: Save compiler objects
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Link and package unsigned IPA
+        run: |
+          set -o pipefail
+          bash Scripts/build.sh --package-only 2>&1 | tee -a build.log
         shell: bash
       - name: Upload logs
         if: always()
