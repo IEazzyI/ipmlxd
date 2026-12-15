@@ -14,8 +14,37 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - name: Install cache tooling
+        run: |
+          command -v ccache || brew install ccache
+          command -v ninja || brew install ninja
+          CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" ccache --set-config=max_size=3G
+      - name: Identify toolchain
+        id: toolchain
+        run: |
+          echo "id=$( (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; uname -m; cmake --version; ninja --version) | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Cache LLVM build
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream
+            build-host
+            build-ios
+          key: llvm-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Scripts/build.sh') }}
+      - name: Cache compiler objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
       - name: Build LLVM and unsigned IPA
-        run: bash Scripts/build.sh 2>&1 | tee build.log
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: |
+          set -o pipefail
+          bash Scripts/build.sh 2>&1 | tee build.log
+          ccache -s
         shell: bash
       - name: Upload logs
         if: always()
