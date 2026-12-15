@@ -20,11 +20,27 @@ jobs:
       BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v4
-      - name: Install cache tooling
+      - name: Prepare build tools (no Homebrew)
+        id: tools
+        timeout-minutes: 5
+        shell: bash
         run: |
-          command -v ccache || brew install ccache
-          command -v ninja || brew install ninja
-          ccache --set-config=max_size=3G
+          set -euxo pipefail
+          if ! command -v ninja >/dev/null 2>&1; then
+            python3 -m venv "$RUNNER_TEMP/ipmlxd-tools"
+            "$RUNNER_TEMP/ipmlxd-tools/bin/python" -m pip install --disable-pip-version-check --timeout 20 --retries 2 ninja
+            export PATH="$RUNNER_TEMP/ipmlxd-tools/bin:$PATH"
+            echo "$RUNNER_TEMP/ipmlxd-tools/bin" >> "$GITHUB_PATH"
+          fi
+          ninja --version
+          cmake --version
+          if command -v ccache >/dev/null 2>&1; then
+            ccache --set-config=max_size=3G
+            echo "ccache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ccache=false" >> "$GITHUB_OUTPUT"
+            echo "ccache missing; skipping optional compiler cache"
+          fi
       - name: Identify toolchain
         id: toolchain
         run: |
@@ -42,6 +58,7 @@ jobs:
             llvm-clang-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
             llvm-19.1.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
       - name: Restore compiler objects
+        if: steps.tools.outputs.ccache == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .ccache
@@ -52,7 +69,7 @@ jobs:
         run: |
           set -o pipefail
           bash Scripts/build.sh --libraries-only 2>&1 | tee build.log
-          ccache -s
+          if command -v ccache >/dev/null 2>&1; then ccache -s; fi
         shell: bash
       - name: Save completed library build before packaging
         if: steps.libraries.outputs.cache-hit != 'true'
@@ -65,7 +82,7 @@ jobs:
             build-ios
           key: ${{ steps.libraries.outputs.cache-primary-key }}
       - name: Save compiler objects
-        if: always()
+        if: always() && steps.tools.outputs.ccache == 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
