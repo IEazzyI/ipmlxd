@@ -1,0 +1,30 @@
+name: Baseline v1 LLVM iOS
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Sources/**'
+      - 'Scripts/**'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build LLVM and unsigned IPA
+        run: bash Scripts/build.sh 2>&1 | tee build.log
+        shell: bash
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipmlxd-unsigned
+          path: dist/ipmlxd-unsigned.ipa
