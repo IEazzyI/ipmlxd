@@ -1,7 +1,8 @@
 #import <UIKit/UIKit.h>
 
-// Restricted source preview. It never evaluates Objective-C or Swift, invokes
-// user selectors, loads user dylibs, or attempts to simulate arbitrary code.
+// Interactive source preview: native UIKit controls and a bounded simulation.
+// Never evaluates source, invokes user selectors, loads code or accesses real
+// files, credentials, network, permissions or signing APIs on behalf of source.
 static NSArray<NSTextCheckingResult *> *Matches(NSString *text, NSString *pattern) {
     NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nullptr];
     return re ? [re matchesInString:text options:0 range:NSMakeRange(0,text.length)] : @[];
@@ -73,17 +74,17 @@ static NSString *LayoutSource(NSString *source) {
     // Recognize literal calls of simple button factory helpers such as
     // [self addButton:@"Title" action:@selector(tap)]. Inspect the helper's
     // body, not its name; never invoke its selector or execute its contents.
-    NSString *callPattern=@"\\[\\s*self\\s+(\\w+)\\s*:\\s*(@\"(?:\\\\.|[^\"\\\\])*\")\\s+(\\w+)\\s*:\\s*@selector\\s*\\([^)]*\\)\\s*\\]";
+    NSString *callPattern=@"\\[\\s*self\\s+(\\w+)\\s*:\\s*(@\"(?:\\\\.|[^\"\\\\])*\")\\s+(\\w+)\\s*:\\s*@selector\\s*\\(\\s*(\\w+:?)\\s*\\)\\s*\\]";
     NSArray<NSTextCheckingResult *> *calls=Matches(layout,callPattern);
     NSUInteger expanded=0;
     for(NSTextCheckingResult *call in [calls reverseObjectEnumerator]){
         if(expanded>=24)break;
         NSString *first=Capture(layout,call,1),*literal=Capture(layout,call,2),*second=Capture(layout,call,3);
-        NSString *sig=[NSString stringWithFormat:@"(?m)^\\s*-\\s*\\(\\s*void\\s*\\)\\s*%@\\s*:\\s*\\(\\s*NSString\\s*\\*\\s*\\)\\s*(\\w+)\\s+%@\\s*:\\s*\\(\\s*SEL\\s*\\)\\s*\\w+\\s*\\{",first,second];
+        NSString *sig=[NSString stringWithFormat:@"(?m)^\\s*-\\s*\\(\\s*void\\s*\\)\\s*%@\\s*:\\s*\\(\\s*NSString\\s*\\*\\s*\\)\\s*(\\w+)\\s+%@\\s*:\\s*\\(\\s*SEL\\s*\\)\\s*(\\w+)\\s*\\{",first,second];
         NSTextCheckingResult *definition=Matches(source,sig).firstObject;
         NSString *body=MethodBody(source,definition);
         if(!body || body.length>12000)continue;
-        NSString *param=Capture(source,definition,1);
+        NSString *param=Capture(source,definition,1),*actionParam=Capture(source,definition,2);
         NSArray *buttons=Matches(body,@"\\bUIButton\\s*\\*\\s*(\\w+)\\s*=");
         if(buttons.count!=1)continue;
         NSString *var=Capture(body,buttons.firstObject,1);
@@ -92,6 +93,9 @@ static NSString *LayoutSource(NSString *source) {
         if(!title)continue;
         NSMutableString *copy=[body mutableCopy];
         [copy replaceCharactersInRange:title.range withString:[Capture(body,title,1) stringByAppendingString:literal]];
+        NSString *actionPattern=[NSString stringWithFormat:@"(action:\\s*)%@\\b",actionParam];
+        NSTextCheckingResult *actionHit=Matches(copy,actionPattern).firstObject;
+        if(actionHit)[copy replaceCharactersInRange:actionHit.range withString:[NSString stringWithFormat:@"%@@selector(%@)",Capture(copy,actionHit,1),Capture(layout,call,4)]];
         NSString *unique=[NSString stringWithFormat:@"ipmlxdPreviewButton%lu",(unsigned long)expanded++];
         NSString *token=[NSString stringWithFormat:@"\\b%@\\b",var];
         NSString *replaced=[copy stringByReplacingOccurrencesOfString:token withString:unique options:NSRegularExpressionSearch range:NSMakeRange(0,copy.length)];
@@ -100,10 +104,111 @@ static NSString *LayoutSource(NSString *source) {
     return layout;
 }
 
+
+@interface IPMLXDPreviewSurface : UIView
+@property(nonatomic,strong) NSMutableDictionary<NSString *,UIView *> *controls;
+@property(nonatomic,copy) NSString *originalSource;
+@property(nonatomic,assign) BOOL russian;
+@property(nonatomic,strong) UILabel *feedback;
+@end
+@implementation IPMLXDPreviewSurface
+@end
+
+static NSString *MethodForSelector(NSString *source,NSString *selector) {
+    if(!selector.length)return nil;
+    NSString *name=[selector componentsSeparatedByString:@":"].firstObject;
+    NSString *pattern=[NSString stringWithFormat:@"(?m)^\\s*-\\s*\\([^)]*\\)\\s*%@\\s*(?:\\s*\\{|:\\s*\\([^)]*\\)\\s*\\w+\\s*\\{)",[NSRegularExpression escapedPatternForString:name]];
+    return MethodBody(source,Matches(source,pattern).firstObject);
+}
+static UIViewController *PreviewPresenter(UIView *v) {
+    UIResponder *r=v;
+    while(r && ![r isKindOfClass:UIViewController.class])r=r.nextResponder;
+    UIViewController *vc=(UIViewController *)r;
+    return vc && vc.view.window && !vc.presentedViewController ? vc:nil;
+}
+static void Feedback(IPMLXDPreviewSurface *surface,NSString *message) {
+    surface.feedback.text=message;
+    surface.feedback.hidden=!message.length;
+}
+static NSString *FirstLiteral(NSString *source,NSString *pattern) {
+    NSTextCheckingResult *m=Matches(source,pattern).firstObject;
+    return m?Literal(Capture(source,m,1)):nil;
+}
+static BOOL ApplyLiteralChanges(IPMLXDPreviewSurface *surface,NSString *body) {
+    BOOL changed=NO;
+    for(NSTextCheckingResult *m in Matches(body,@"\\b((?:self\\.)?\\w+)\\.text\\s*=\\s*@\"((?:\\\\.|[^\"\\\\])*)\"\\s*;")){
+        UIView *v=surface.controls[Capture(body,m,1)];
+        NSString *value=Literal(Capture(body,m,2));
+        if([v isKindOfClass:UILabel.class]){((UILabel *)v).text=value;changed=YES;}
+        else if([v isKindOfClass:UITextField.class]){((UITextField *)v).text=value;changed=YES;}
+    }
+    for(NSTextCheckingResult *m in Matches(body,@"\\b((?:self\\.)?\\w+)\\.(hidden|enabled|on)\\s*=\\s*(YES|NO)\\s*;")){
+        UIView *v=surface.controls[Capture(body,m,1)];NSString *key=Capture(body,m,2);
+        BOOL value=[Capture(body,m,3) isEqual:@"YES"];
+        if(v && [key isEqual:@"hidden"]){v.hidden=value;changed=YES;}
+        else if([v isKindOfClass:UIControl.class] && [key isEqual:@"enabled"]){((UIControl *)v).enabled=value;changed=YES;}
+        else if([v isKindOfClass:UISwitch.class] && [key isEqual:@"on"]){((UISwitch *)v).on=value;changed=YES;}
+    }
+    return changed;
+}
+static void SimulateAction(IPMLXDPreviewSurface *surface,NSString *selector,NSString *buttonTitle) {
+    if(!surface)return;
+    NSString *body=MethodForSelector(surface.originalSource,selector);
+    // One level of a simple forwarding call, e.g. [self showDialog].
+    NSString *forward=FirstLiteral(body ?: @"",@"\\[\\s*self\\s+(\\w+)\\s*\\]\\s*;");
+    if(forward.length && ![forward isEqual:selector]){
+        NSString *next=MethodForSelector(surface.originalSource,forward);
+        if(next.length)body=[NSString stringWithFormat:@"%@\n%@",body,next];
+    }
+    BOOL changed=ApplyLiteralChanges(surface,body ?: @"");
+    // Simulate a document picker, never open real user files in a preview.
+    NSTextCheckingResult *picker=Matches(body ?: @"",@"\\[\\s*self\\s+pickFile\\s*:\\s*@\"([A-Za-z0-9]+)\"\\s*\\]").firstObject;
+    NSString *extension=picker?Capture(body,picker,1):nil;
+    NSString *pickerBody=picker?MethodForSelector(surface.originalSource,@"pickFile:"):body;
+    if([pickerBody containsString:@"UIDocumentPickerViewController"]){
+        UIViewController *vc=PreviewPresenter(surface);
+        if(!vc)return;
+        NSString *name=extension.length?[NSString stringWithFormat:@"Demo.%@",extension]:@"Demo.file";
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:buttonTitle message:surface.russian?@"Предпросмотр: выбор тестового файла. Настоящие файлы не открываются.":@"Preview: mock file selection. No real files are accessed." preferredStyle:UIAlertControllerStyleAlert];
+        __weak IPMLXDPreviewSurface *weak=surface;
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            IPMLXDPreviewSurface *p=weak;if(!p)return;
+            NSString *status=p.russian?[NSString stringWithFormat:@"Тестовый файл: %@",name]:[NSString stringWithFormat:@"Mock file: %@",name];
+            UIView *label=p.controls[@"self.status"] ?: p.controls[@"status"];
+            if([label isKindOfClass:UILabel.class])((UILabel *)label).text=status;
+            Feedback(p,status);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:surface.russian?@"Отмена":@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [vc presentViewController:alert animated:YES completion:nil];return;
+    }
+    NSString *alertTitle=FirstLiteral(body ?: @"",@"alertControllerWithTitle:\\s*@\"((?:\\\\.|[^\"\\\\])*)\"");
+    if(alertTitle || [body containsString:@"UIAlertController"]){
+        UIViewController *vc=PreviewPresenter(surface);if(!vc)return;
+        NSString *message=FirstLiteral(body,@"\\bmessage:\\s*@\"((?:\\\\.|[^\"\\\\])*)\"");
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:alertTitle ?: buttonTitle message:message preferredStyle:UIAlertControllerStyleAlert];
+        if([body containsString:@"addTextFieldWithConfigurationHandler:"]){
+            NSString *placeholder=FirstLiteral(body,@"\\.placeholder\\s*=\\s*@\"((?:\\\\.|[^\"\\\\])*)\"");
+            BOOL secure=[body containsString:@"secureTextEntry"];
+            [alert addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=secure?(surface.russian?@"Тестовое значение":@"Mock value"):placeholder;f.secureTextEntry=secure;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+        }
+        NSUInteger n=0;
+        for(NSTextCheckingResult *m in Matches(body,@"actionWithTitle:\\s*@\"((?:\\\\.|[^\"\\\\])*)\"\\s*style:\\s*UIAlertActionStyle(Default|Cancel|Destructive)")){
+            if(n++>=8)break;
+            NSString *style=Capture(body,m,2);
+            [alert addAction:[UIAlertAction actionWithTitle:Literal(Capture(body,m,1)) style:[style isEqual:@"Cancel"]?UIAlertActionStyleCancel:[style isEqual:@"Destructive"]?UIAlertActionStyleDestructive:UIAlertActionStyleDefault handler:nil]];
+        }
+        if(!alert.actions.count)[alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        Feedback(surface,surface.russian?@"Диалог: обработчики не выполняются.":@"Dialog preview: handlers are not executed.");
+        [vc presentViewController:alert animated:YES completion:nil];return;
+    }
+    Feedback(surface,changed?(surface.russian?@"Предпросмотр: состояние обновлено.":@"Preview: state updated."):(surface.russian?@"Нажатие распознано. Логика этого действия требует запуска приложения.":@"Tap recognized. This action requires running the app."));
+}
+
 UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
     if(source.length>160000)source=[source substringToIndex:160000];
-    source=LayoutSource(source ?: @"");
-    UIView *screen=[UIView new];screen.overrideUserInterfaceStyle=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
+    NSString *original=WithoutComments(source ?: @"");
+    source=LayoutSource(original);
+    IPMLXDPreviewSurface *screen=[IPMLXDPreviewSurface new];screen.originalSource=original;screen.controls=[NSMutableDictionary dictionary];screen.russian=russian;screen.overrideUserInterfaceStyle=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
     screen.backgroundColor=UIColor.systemBackgroundColor;screen.layer.cornerRadius=20;screen.clipsToBounds=YES;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[screen addSubview:scroll];
     UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
@@ -125,7 +230,7 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
         UIColor *color=Color(Capture(source,m,1));if(color)screen.backgroundColor=color;break;
     }
     NSUInteger count=0;
-    NSString *types=@"UILabel|UIButton|UITextField|UISearchBar|UISwitch|UIImageView|UITableView";
+    NSString *types=@"UILabel|UIButton|UITextField|UISearchBar|UISwitch|UIImageView|UITableView|UISlider|UISegmentedControl|UIStepper|UITextView|UIActivityIndicatorView|UIProgressView";
     NSString *declaration=[NSString stringWithFormat:@"\\b(%@)\\s*\\*\\s*(\\w+)\\s*=|\\b(self\\.\\w+)\\s*=\\s*\\[\\s*\\[?\\s*(%@)\\b",types,types];
     NSArray<NSTextCheckingResult *> *declarations=Matches(source,declaration);
     for(NSUInteger index=0;index<declarations.count;index++){
@@ -155,7 +260,7 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
         if([type isEqual:@"UILabel"]) {
             NSString *value=property(@"text");if(!value)continue;
             UILabel *label=Label(value,17,UIFontWeightRegular);
-            NSTextCheckingResult *font=Matches(tail,[NSString stringWithFormat:@"%@font\\s*=\\s*\\[UIFont\\s+(boldSystemFontOfSize|systemFontOfSize):([0-9.]+)",prefix]).firstObject;
+            NSTextCheckingResult *font=Matches(tail,[NSString stringWithFormat:@"%@font\\s*=\\s*\\[UIFont\\s+(boldSystemFontOfSize|systemFontOfSize):\\s*([0-9.]+)",prefix]).firstObject;
             if(font) label.font=[UIFont systemFontOfSize:MAX(9,MIN(48,[Capture(tail,font,2) doubleValue])) weight:[Capture(tail,font,1) hasPrefix:@"bold"]?UIFontWeightBold:UIFontWeightRegular];
             label.textColor=colorProperty(@"textColor")?:UIColor.labelColor;
             NSTextCheckingResult *align=Matches(tail,[NSString stringWithFormat:@"%@textAlignment\\s*=\\s*NSTextAlignment(Center|Right|Left|Natural|Justified)",prefix]).firstObject;
@@ -172,16 +277,46 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
             [button setTitleColor:fg?(Color(Capture(tail,fg,1))?:UIColor.whiteColor):UIColor.whiteColor forState:UIControlStateNormal];
             NSTextCheckingResult *height=Matches(tail,[NSString stringWithFormat:@"\\[%@\\.heightAnchor\\s+constraintEqualToConstant:\\s*([0-9.]+)",escaped]).firstObject;
             CGFloat h=height?MAX(24,MIN(200,[Capture(tail,height,1) doubleValue])):45;
-            button.layer.cornerRadius=12;[button.heightAnchor constraintEqualToConstant:h].active=YES;button.userInteractionEnabled=NO;element=button;
+            button.layer.cornerRadius=12;[button.heightAnchor constraintEqualToConstant:h].active=YES;element=button;
+            NSString *selector=FirstLiteral(tail,[NSString stringWithFormat:@"\\[\\s*%@\\s+addTarget:[^;]*?action:\\s*@selector\\s*\\(\\s*(\\w+:?)\\s*\\)",escaped]);
+            NSString *caption=button.currentTitle ?: @"";
+            __weak IPMLXDPreviewSurface *weak=screen;
+            [button addAction:[UIAction actionWithHandler:^(__kindof UIAction *a){SimulateAction(weak,selector,caption);}] forControlEvents:UIControlEventTouchUpInside];
         }else if([type isEqual:@"UITextField"]){
             UITextField *field=[UITextField new];field.placeholder=property(@"placeholder");field.text=property(@"text");field.borderStyle=UITextBorderStyleRoundedRect;
-            // The preview is read-only; no keyboard or application callbacks.
-            field.userInteractionEnabled=NO;[field.heightAnchor constraintEqualToConstant:40].active=YES;element=field;
+            field.secureTextEntry=Matches(tail,[NSString stringWithFormat:@"%@secureTextEntry\\s*=\\s*YES",prefix]).count>0;
+            field.autocorrectionType=UITextAutocorrectionTypeNo;[field.heightAnchor constraintEqualToConstant:40].active=YES;element=field;
         }else if([type isEqual:@"UISearchBar"]){
-            UISearchBar *bar=[UISearchBar new];bar.placeholder=property(@"placeholder")?:@"Search";bar.userInteractionEnabled=NO;
+            UISearchBar *bar=[UISearchBar new];bar.placeholder=property(@"placeholder")?:@"Search";bar.autocorrectionType=UITextAutocorrectionTypeNo;
             [bar.heightAnchor constraintEqualToConstant:48].active=YES;element=bar;
         }else if([type isEqual:@"UISwitch"]){
-            UISwitch *toggle=[UISwitch new];toggle.on=Matches(tail,[NSString stringWithFormat:@"%@on\\s*=\\s*YES",prefix]).count>0;toggle.userInteractionEnabled=NO;element=toggle;
+            UISwitch *toggle=[UISwitch new];toggle.on=Matches(tail,[NSString stringWithFormat:@"%@on\\s*=\\s*YES",prefix]).count>0;element=toggle;
+        }else if([type isEqual:@"UISlider"] || [type isEqual:@"UIStepper"]){
+            double (^number)(NSString *,double)=^double(NSString *key,double fallback){
+                NSString *value=FirstLiteral(tail,[NSString stringWithFormat:@"%@%@\\s*=\\s*(-?[0-9]+(?:\\.[0-9]+)?)",prefix,key]);
+                return value?MAX(-100000,MIN(100000,value.doubleValue)):fallback;
+            };
+            double lo=number(@"minimumValue",0),hi=MAX(lo+0.001,number(@"maximumValue",[type isEqual:@"UISlider"]?1:100)),value=MAX(lo,MIN(hi,number(@"value",lo)));
+            if([type isEqual:@"UISlider"]){UISlider *slider=[UISlider new];slider.minimumValue=lo;slider.maximumValue=hi;slider.value=value;element=slider;}
+            else {UIStepper *stepper=[UIStepper new];stepper.minimumValue=lo;stepper.maximumValue=hi;stepper.value=value;stepper.stepValue=MAX(0.001,number(@"stepValue",1));element=stepper;}
+        }else if([type isEqual:@"UISegmentedControl"]){
+            NSString *items=FirstLiteral(tail,@"initWithItems:\\s*@\\[([^\\]]*)\\]");
+            NSMutableArray *titles=[NSMutableArray array];
+            for(NSTextCheckingResult *m in Matches(items ?: @"",@"@\"((?:\\\\.|[^\"\\\\])*)\"")){
+                if(titles.count>=12)break;[titles addObject:Literal(Capture(items,m,1))];
+            }
+            if(!titles.count)continue;
+            UISegmentedControl *control=[[UISegmentedControl alloc] initWithItems:titles];
+            NSString *selected=FirstLiteral(tail,[NSString stringWithFormat:@"%@selectedSegmentIndex\\s*=\\s*(-?[0-9]+)",prefix]);
+            control.selectedSegmentIndex=selected?MAX(-1,MIN((NSInteger)titles.count-1,selected.integerValue)):0;element=control;
+        }else if([type isEqual:@"UITextView"]){
+            UITextView *view=[UITextView new];view.text=property(@"text");view.font=[UIFont systemFontOfSize:16];view.layer.cornerRadius=8;
+            view.backgroundColor=UIColor.secondarySystemBackgroundColor;[view.heightAnchor constraintEqualToConstant:100].active=YES;element=view;
+        }else if([type isEqual:@"UIProgressView"]){
+            UIProgressView *progress=[UIProgressView new];NSString *value=FirstLiteral(tail,[NSString stringWithFormat:@"%@progress\\s*=\\s*([0-9.]+)",prefix]);progress.progress=MAX(0,MIN(1,value.doubleValue));element=progress;
+        }else if([type isEqual:@"UIActivityIndicatorView"]){
+            UIActivityIndicatorView *indicator=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            if(Matches(tail,[NSString stringWithFormat:@"\\[\\s*%@\\s+startAnimating\\s*\\]",escaped]).count)[indicator startAnimating];element=indicator;
         }else if([type isEqual:@"UIImageView"]){
             NSTextCheckingResult *hit=Matches(tail,[NSString stringWithFormat:@"%@image\\s*=\\s*\\[UIImage\\s+systemImageNamed:@\"([A-Za-z0-9.]+)\"",prefix]).firstObject;
             if(!hit)continue;UIImageView *image=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:Capture(tail,hit,1)]];image.contentMode=UIViewContentModeScaleAspectFit;
@@ -194,6 +329,15 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
             UIColor *background=colorProperty(@"backgroundColor");if(background)element.backgroundColor=background;
             NSTextCheckingResult *corner=Matches(tail,[NSString stringWithFormat:@"%@layer\\.cornerRadius\\s*=\\s*([0-9.]+)",prefix]).firstObject;
             if(corner){element.layer.cornerRadius=MAX(0,MIN(40,[Capture(tail,corner,1) doubleValue]));element.clipsToBounds=YES;}
+            element.hidden=Matches(tail,[NSString stringWithFormat:@"%@hidden\\s*=\\s*YES",prefix]).count>0;
+            if([element isKindOfClass:UIControl.class] && Matches(tail,[NSString stringWithFormat:@"%@enabled\\s*=\\s*NO",prefix]).count)((UIControl *)element).enabled=NO;
+            screen.controls[var]=element;
+            if([element isKindOfClass:UIControl.class] && ![element isKindOfClass:UIButton.class]){
+                NSString *selector=FirstLiteral(tail,[NSString stringWithFormat:@"\\[\\s*%@\\s+addTarget:[^;]*?action:\\s*@selector\\s*\\(\\s*(\\w+:?)\\s*\\)",escaped]);
+                if(selector.length){__weak IPMLXDPreviewSurface *weak=screen;
+                    UIControlEvents event=[element isKindOfClass:UITextField.class]?UIControlEventEditingChanged:UIControlEventValueChanged;
+                    [(UIControl *)element addAction:[UIAction actionWithHandler:^(__kindof UIAction *a){SimulateAction(weak,selector,@"");}] forControlEvents:event];}
+            }
             [stack addArrangedSubview:element];count++;
         }
     }
@@ -203,5 +347,8 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
         if(!duplicate){UILabel *nav=Label(title,17,UIFontWeightSemibold);nav.textAlignment=NSTextAlignmentCenter;[stack insertArrangedSubview:nav atIndex:0];}
     }
     if(!count && !title.length) [stack addArrangedSubview:Label(russian?@"Поддерживаемые элементы не найдены в этом файле.":@"No supported elements found in this file.",16,UIFontWeightMedium)];
+    screen.feedback=Label(@"",12,UIFontWeightRegular);screen.feedback.textColor=UIColor.secondaryLabelColor;
+    screen.feedback.hidden=YES;[stack addArrangedSubview:screen.feedback];
+    scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
     return screen;
 }
