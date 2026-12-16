@@ -102,7 +102,7 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
                     "-fobjc-exceptions", "-fexceptions", "-fencode-extended-block-signature",
                     "-isysroot", sdk.fileSystemRepresentation, "-resource-dir", resource.fileSystemRepresentation,
                     "-internal-isystem", builtins.fileSystemRepresentation, "-internal-externc-isystem", headers.fileSystemRepresentation,
-                    "-internal-iframework", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
+                    "-F", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
                 args.append(std::begin(extra), std::end(extra));
             } else {
                 args.push_back("-ffreestanding");
