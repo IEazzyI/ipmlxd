@@ -54,7 +54,7 @@ icons=json.loads((root/'icons.json').read_text())
 with zipfile.ZipFile(root/'Demo-unsigned.ipa') as z:
     assert z.testzip() is None
     prefix='Payload/Demo.app/'
-    assert set(z.namelist()) == {prefix+n for n in ['Demo','Info.plist',*icons]}
+    assert set(z.namelist()) == {prefix+n for n in ['Demo','Info.plist','hello.txt',*icons]}
     p = plistlib.loads(z.read(prefix+'Info.plist'))
     assert p['CFBundleIdentifier'] == 'com.ipmlxd.multitest'
     assert p['CFBundleDisplayName'] == 'Multi Test'
@@ -63,6 +63,7 @@ with zipfile.ZipFile(root/'Demo-unsigned.ipa') as z:
     assert p['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconFiles']==['AppIcon60x60']
     assert p['CFBundleIcons~ipad']['CFBundlePrimaryIcon']['CFBundleIconFiles']==['AppIcon60x60','AppIcon76x76','AppIcon83.5x83.5']
     assert z.getinfo(prefix+'Demo').external_attr >> 16 & 0o111
+    assert z.read(prefix+'hello.txt')==b'hello resource'
     for name,data in icons.items():
         assert z.read(prefix+name)==base64.b64decode(data)
 with zipfile.ZipFile(root/'Roundtrip.zip') as z:
