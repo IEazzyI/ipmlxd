@@ -130,7 +130,10 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
     if (!realRoot) return Fail(reason,@"Cannot resolve staging directory.");
     for (NSDictionary *entry in pending) {
         NSURL *dest=entry[@"url"]; NSString *parent=RealPath(dest.URLByDeletingLastPathComponent.path);
-        NSString *expected=[realRoot stringByAppendingString:[dest.URLByDeletingLastPathComponent.path substringFromIndex:root.path.length]];
+        NSString *rootPath = root.path.stringByStandardizingPath;
+        NSString *parentPath = dest.URLByDeletingLastPathComponent.path.stringByStandardizingPath;
+        if (!Inside(parentPath,rootPath)) return Fail(reason,@"Symbolic link parent escapes staging.");
+        NSString *expected=[realRoot stringByAppendingString:[parentPath substringFromIndex:rootPath.length]];
         if (!parent || ![parent isEqualToString:expected]) return Fail(reason,@"Symbolic link parent is not a real directory.");
         NSError *err=nil;
         if (![fm createSymbolicLinkAtPath:dest.path withDestinationPath:entry[@"target"] error:&err])
@@ -171,13 +174,18 @@ NSURL *InstallSDKArchive(NSURL *archive, NSURL *root, NSString **reason) {
         if (sdk) {
             NSString *realSDK=RealPath(sdk.path);
             NSString *realStage=RealPath(stage.path);
-            if (!realSDK || !Inside(realSDK,realStage) ||
-                ![realSDK isEqualToString:[realStage stringByAppendingString:[sdk.path substringFromIndex:stage.path.length]]]) {
+            // NSURL directory paths may have trailing separators or different
+            // /var versus /private/var spellings. Check the actual directory
+            // with lstat, then compare resolved paths inside the staging root.
+            struct stat st = {};
+            NSString *sdkPath = sdk.path.stringByStandardizingPath;
+            if (!realSDK || !realStage || !Inside(realSDK,realStage) ||
+                lstat(sdkPath.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) {
                 Fail(reason,@"SDK directory must not be a symbolic link."); sdk=nil;
             }
             for (NSURL *link in links) {
                 if (!sdk) break;
-                if (Inside(link.path,sdk.path) && !Inside(RealPath(link.path) ?: @"",realSDK)) {
+                if (Inside(link.path.stringByStandardizingPath,sdkPath) && !Inside(RealPath(link.path) ?: @"",realSDK)) {
                     Fail(reason,@"SDK symbolic link points outside SDK."); sdk=nil; break;
                 }
             }
