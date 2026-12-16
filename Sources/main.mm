@@ -535,7 +535,7 @@ static NSString *L(NSString *english) {
     [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
-    self.findButton.accessibilityLabel = L(@"Find in source code");
+    self.findButton.accessibilityLabel = L(@"Find / replace");
     [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
     [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
