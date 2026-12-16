@@ -1,4 +1,4 @@
-# ipmlxd — Compiler Lab v4.3 (experimental)
+# ipmlxd — Compiler Lab v4.4 (experimental)
 
 Native LLVM, Clang and Mach-O LLD 19.1.7 for stock iOS ARM64 (iOS 16+). No JIT, compiler subprocesses or execution of generated code inside the lab.
 
@@ -22,3 +22,5 @@ GitHub Actions compiles and caches LLVM/Clang/LLD before packaging. The lab IPA 
 CI runs native macOS smoke tests for valid ZIPs, relative symlinks, traversal, escaping links, duplicates and corrupted compressed data. The new manager and UIKit build still require iPhone testing.
 
 SDK setup displays a native progress bar when the server reports the archive size, received MiB, and an activity indicator during connection, unknown-size downloads, extraction and manual import. The progress panel hides when setup ends.
+
+UIKit mode uses GNU C17 and Darwin cc1 compatibility options, including -fgnuc-version=4.2.1. Diagnostics include source paths and line/column. CI checks matching cc1 flags using the host Apple Clang and official SDK; embedded LLVM 19 and the imported SDK require a separate device test.
