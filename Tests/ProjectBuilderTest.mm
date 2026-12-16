@@ -7,13 +7,15 @@ extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSErro
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 static NSUInteger compiledCount=0;
-NSString *CompileWithSDK(NSString *source, NSURL *work, NSInteger language, NSString *stem, NSURL *sdk) {
+NSString *CompileWithOptions(NSString *source, NSURL *work, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
+    if (!release) return @"FAIL: expected Release optimization.";
     if (language!=5 || ![NSFileManager.defaultManager fileExistsAtPath:[work.path stringByAppendingPathComponent:@"Helper.h"]]) return @"FAIL: Missing staged header.";
     compiledCount++;
     NSURL *object=[work URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
     return [source writeToURL:object atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ? @"PASS: mock object" : @"FAIL: mock write";
 }
-NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
+NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *frameworks) {
+    if (![frameworks isEqual:@[@"CoreGraphics",@"WebKit"]]) return @"FAIL: expected selected frameworks.";
     if (objects.count!=2 || compiledCount!=2) return @"FAIL: expected two objects";
     for (NSURL *obj in objects) if (![NSFileManager.defaultManager fileExistsAtPath:obj.path]) return @"FAIL: missing object";
     return [@"mock executable" writeToURL:out atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ? @"PASS: mock link" : @"FAIL: mock link write";
@@ -37,7 +39,16 @@ int main(int argc,char **argv) {
         NSData *iconJSON=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"icons.json"]];
         id icons=[NSJSONSerialization JSONObjectWithData:iconJSON options:0 error:nullptr];
         NSMutableDictionary *withIcons=[settings mutableCopy]; withIcons[@"icons"]=icons;
+        withIcons[@"configuration"]=@"Release";
+        withIcons[@"frameworks"]=@[@"CoreGraphics",@"WebKit"];
+        withIcons[@"resources"]=@{@"hello.txt":[[@"hello resource" dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]};
         if (!icons || !ProjectSettingsValid(withIcons)) return 7;
+        NSMutableDictionary *invalid=[withIcons mutableCopy]; invalid[@"resources"]=@{@"../bad.txt":@"YWJj"};
+        if (ProjectSettingsValid(invalid)) return 13;
+        invalid=[withIcons mutableCopy]; invalid[@"frameworks"]=@[@"-L"];
+        if (ProjectSettingsValid(invalid)) return 14;
+        invalid=[withIcons mutableCopy]; invalid[@"configuration"]=@"Custom";
+        if (ProjectSettingsValid(invalid)) return 15;
         NSMutableDictionary *entries=[NSMutableDictionary dictionary];
         for (NSString *name in sources) entries[name]=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
         entries[@"project.json"]=[NSJSONSerialization dataWithJSONObject:withIcons options:0 error:nullptr];
