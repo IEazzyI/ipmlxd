@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include <string.h>
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 BOOL SDKIsValid(NSURL *url) {
     return [NSFileManager.defaultManager fileExistsAtPath:[url.path stringByAppendingPathComponent:@"usr/include/marker.h"]];
