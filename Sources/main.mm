@@ -199,6 +199,7 @@ static NSString *L(NSString *english) {
 // TextKit 1 gutter. Wrapped fragments retain their logical source line number.
 @interface CodeView : UITextView
 @property(nonatomic,strong) UIView *gutter;
+@property(nonatomic,strong) NSTextStorage *codeStorage;
 @property(nonatomic,strong) NSMutableArray<NSNumber *> *lineStarts;
 @property(nonatomic,copy) NSString *numberedText;
 @end
@@ -246,6 +247,7 @@ static NSString *L(NSString *english) {
 @implementation CodeView
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (!self.gutter) return;
     self.gutter.frame=CGRectMake(self.contentOffset.x,self.contentOffset.y,39,self.bounds.size.height);
     [self bringSubviewToFront:self.gutter]; [self.gutter setNeedsDisplay];
 }
@@ -303,7 +305,12 @@ static NSString *L(NSString *english) {
 
 @implementation Lab
 - (UITextView *)codeEditor {
-    CodeView *v = [[CodeView alloc] initUsingTextLayoutManager:NO];
+    NSTextStorage *storage=[NSTextStorage new];
+    NSLayoutManager *layout=[NSLayoutManager new]; [storage addLayoutManager:layout];
+    NSTextContainer *container=[[NSTextContainer alloc] initWithSize:CGSizeMake(0,CGFLOAT_MAX)];
+    container.widthTracksTextView=YES; [layout addTextContainer:container];
+    CodeView *v=[[CodeView alloc] initWithFrame:CGRectMake(0,0,0,0) textContainer:container];
+    v.codeStorage=storage;
     v.textContainerInset=UIEdgeInsetsMake(8,42,8,8);
     LineGutter *gutter=[LineGutter new]; gutter.code=v; gutter.userInteractionEnabled=NO; gutter.accessibilityElementsHidden=YES;
     gutter.backgroundColor=UIColor.tertiarySystemBackgroundColor; v.gutter=gutter; [v addSubview:gutter];
@@ -1067,7 +1074,7 @@ static NSString *L(NSString *english) {
     NSUInteger total=0;
     for (NSString *name in self.projectSources) {
         NSData *data=[self.projectSources[name] dataUsingEncoding:NSUTF8StringEncoding];
-        if (!ProjectFileNameValid(name) || !data || data.length>4*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
+        if (!ProjectFileNameValid(name) || !data || [self.projectSources[name] length]>2*1024*1024 || data.length>4*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
         entries[name]=data; total+=data.length;
     }
     NSData *settings=[NSJSONSerialization dataWithJSONObject:self.projectSettings options:NSJSONWritingPrettyPrinted error:nullptr];
@@ -1128,7 +1135,7 @@ static NSString *L(NSString *english) {
         UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat]; format.scale=1; format.opaque=YES;
         UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(n,n) format:format];
         UIImage *icon=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context){
-            [UIColor.whiteColor setFill]; [context fillRect:CGRectMake(0,0,n,n)];
+            [UIColor.whiteColor setFill]; UIRectFill(CGRectMake(0,0,n,n));
             CGFloat w=image.size.width*scale,h=image.size.height*scale;
             [image drawInRect:CGRectMake((n-w)/2,(n-h)/2,w,h)];
         }];
@@ -1147,7 +1154,7 @@ static NSString *L(NSString *english) {
 - (void)recordBuild:(NSString *)log name:(NSString *)name started:(NSDate *)started root:(NSURL *)root {
     NSFileManager *fm=NSFileManager.defaultManager;
     if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr]) return;
-    NSDictionary *record=@{@"date":@([started timeIntervalSince1970]),@"name":name ?: @"Build",@"success":@([log hasPrefix:@"PASS:"]),@"log":log.length>1000000 ? [log substringToIndex:1000000] : log};
+    NSDictionary *record=@{@"date":@([started timeIntervalSince1970]),@"name":name ?: @"Build",@"success":@([log hasPrefix:@"PASS:"]),@"log":log.length>1000000 ? [log substringWithRange:[log rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,1000000)]] : log};
     NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:nullptr];
     NSURL *file=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"%020.3f-%@.json",started.timeIntervalSince1970,NSUUID.UUID.UUIDString]];
     if (![data writeToURL:file options:NSDataWritingAtomic error:nullptr]) return;
