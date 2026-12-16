@@ -17,6 +17,8 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
+#include <iterator>
 #include "llvm-c/Target.h"
 #include <mach-o/loader.h>
 #include <mach/machine.h>
@@ -45,9 +47,12 @@ public:
 };
 }
 
-NSString *GenerateC(NSString *source, NSURL *dir) {
-    NSURL *input = [dir URLByAppendingPathComponent:@"input.c"];
-    NSURL *out = [dir URLByAppendingPathComponent:@"output-c.o"];
+NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSString *stem) {
+    BOOL cpp = language == 2 || language == 3;
+    const char *standard = language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
+    NSString *label = language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
+    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:cpp ? @".cpp" : @".c"]];
+    NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtURL:out error:nullptr];
     NSError *ioError = nil;
@@ -69,13 +74,15 @@ NSString *GenerateC(NSString *source, NSURL *dir) {
             auto invocation = std::make_shared<clang::CompilerInvocation>();
             compiler.setInvocation(invocation);
             compiler.createDiagnostics(new LabDiagnostics(diagnostics), true);
-            const char *args[] = {
-                "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", "c",
-                "-std=c17", "-ffreestanding", "-nobuiltininc", "-nostdsysteminc",
+            const char *baseArgs[] = {
+                "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", cpp ? "c++" : "c",
+                standard, "-ffreestanding", "-nobuiltininc", "-nostdsysteminc",
                 "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
-                "-ferror-limit", "20", "-o", out.fileSystemRepresentation,
-                input.fileSystemRepresentation
+                "-ferror-limit", "20", "-o", out.fileSystemRepresentation
             };
+            llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
+            if (cpp) { args.push_back("-fno-exceptions"); args.push_back("-fno-rtti"); }
+            args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
                 clang::EmitObjAction action;
@@ -88,7 +95,7 @@ NSString *GenerateC(NSString *source, NSURL *dir) {
         BOOL valid = success && h.magic == MH_MAGIC_64 &&
             h.cputype == CPU_TYPE_ARM64 && h.filetype == MH_OBJECT;
         if (valid) {
-            result = [NSString stringWithFormat:@"PASS: Clang C17 -> ARM64 Mach-O object, %lu bytes\n%@", (unsigned long)data.length, out.path];
+            result = [NSString stringWithFormat:@"PASS: Clang %@ -> ARM64 Mach-O object, %lu bytes\n%@", label, (unsigned long)data.length, out.path];
         } else {
             [fm removeItemAtURL:out error:nullptr];
             result = @"FAIL: Clang did not produce a valid ARM64 Mach-O object.";
@@ -98,6 +105,6 @@ NSString *GenerateC(NSString *source, NSURL *dir) {
             if (details) result = [result stringByAppendingFormat:@"\n\n%@", details];
         }
     }
-    [result writeToURL:[dir URLByAppendingPathComponent:@"result-c.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
+    [result writeToURL:[dir URLByAppendingPathComponent:[stem stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
 }
