@@ -81,7 +81,8 @@ NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSStri
                 "-ferror-limit", "20", "-o", out.fileSystemRepresentation
             };
             llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
-            if (cpp) { args.push_back("-fno-exceptions"); args.push_back("-fno-rtti"); }
+            // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
+            if (cpp) args.push_back("-fno-rtti");
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
