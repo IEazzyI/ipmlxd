@@ -35,10 +35,10 @@ static NSString *RealPath(NSString *path) {
     if (!p) return nil;
     NSString *s = [NSString stringWithUTF8String:p]; free(p); return s;
 }
-static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links, NSString **reason) {
+static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links, NSString **reason, BOOL project=NO) {
     NSNumber *size = nil;
     if (![archive getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] ||
-        size.unsignedLongLongValue > MaxArchive) return Fail(reason, @"ZIP exceeds 512 MB or is unreadable.");
+        size.unsignedLongLongValue > (project ? 32ULL*1024*1024 : MaxArchive)) return Fail(reason, @"ZIP exceeds 512 MB or is unreadable.");
     NSData *data = [NSData dataWithContentsOfURL:archive options:NSDataReadingMappedIfSafe error:nullptr];
     if (!data || data.length < 22 || data.length > MaxArchive) return Fail(reason, @"Invalid ZIP size.");
     const uint8_t *p = (const uint8_t *)data.bytes;
@@ -51,7 +51,7 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
     uint16_t count = R16(p+end+10);
     uint32_t cdSize = R32(p+end+12), cd = R32(p+end+16);
     if (R16(p+end+4) || R16(p+end+6) || R16(p+end+8)!=count ||
-        !count || count==65535 || !Fits(cd,cdSize,end) || (uint64_t)cd+cdSize!=end)
+        !count || count==65535 || (project && count>120) || !Fits(cd,cdSize,end) || (uint64_t)cd+cdSize!=end)
         return Fail(reason, @"Only single-volume ZIP32 is supported.");
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -66,11 +66,12 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
             uint16_t kind=(R32(h+38)>>16)&0170000;
             uint64_t next=pos+46+nl+xl+cl;
             if (next>end || R16(h+34) || (flags & ~(uint16_t)0x080e) || (method!=0 && method!=8) ||
-                plain>MaxEntry || total+plain>MaxTotal || !nl)
+                plain>MaxEntry || total+plain>MaxTotal || (project && (plain>4*1024*1024 || total+plain>32ULL*1024*1024)) || !nl)
                 return Fail(reason, @"Unsupported ZIP entry or extraction size limit exceeded.");
             NSString *name=[[NSString alloc] initWithBytes:h+46 length:nl encoding:NSUTF8StringEncoding];
             BOOL directory=[name hasSuffix:@"/"] || kind==0040000;
             BOOL symlink=kind==0120000;
+            if (project && symlink) return Fail(reason,@"Project ZIP cannot contain symbolic links.");
             if ([name hasSuffix:@"/"]) name=[name substringToIndex:name.length-1];
             if (!SafePath(name) || (kind && kind!=0040000 && kind!=0100000 && !symlink) ||
                 (directory && (plain || symlink))) return Fail(reason, @"Unsafe ZIP path or file type.");
@@ -201,4 +202,36 @@ NSURL *InstallSDKArchive(NSURL *archive, NSURL *root, NSString **reason) {
     }
     [fm removeItemAtURL:stage error:nullptr]; [fm removeItemAtURL:dest error:nullptr];
     return nil;
+}
+
+extern BOOL ProjectSettingsValid(NSDictionary *);
+extern BOOL ProjectFileNameValid(NSString *);
+NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if (![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]) {
+        Fail(reason,@"Cannot create import staging directory."); return nil;
+    }
+    NSDictionary *result=nil;
+    if (Extract(archive,stage,[NSMutableArray array],reason,YES)) {
+        NSMutableDictionary *sources=[NSMutableDictionary dictionary];
+        BOOL ok=YES;
+        for (NSURL *file in [fm contentsOfDirectoryAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:0 error:nullptr]) {
+            NSString *name=file.lastPathComponent;
+            if ([name isEqualToString:@"project.json"]) continue;
+            NSNumber *regular=nil;
+            [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+            if (!regular.boolValue || !ProjectFileNameValid(name)) { ok=NO; break; }
+            NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+            if (!source || source.length>2*1024*1024) { ok=NO; break; }
+            sources[name]=source;
+        }
+        NSData *data=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
+        id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+        if (ok && sources[@"main.m"] && sources.count<=100 && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
+            result=@{@"sources":sources,@"settings":settings};
+        else Fail(reason,@"Invalid project ZIP: expected main.m, flat .m/.h files and project.json.");
+    }
+    [fm removeItemAtURL:stage error:nullptr];
+    return result;
 }
