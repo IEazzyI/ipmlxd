@@ -1,4 +1,4 @@
-name: Baseline v4.2 Automatic SDK Setup
+name: Baseline v4.3 SDK Progress
 on:
   workflow_dispatch:
   push:
