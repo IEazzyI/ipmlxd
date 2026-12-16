@@ -1,0 +1,114 @@
+name: Swift Lab 0.1 - Native Frontend Experiment
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'SwiftExperiment/**'
+      - '.github/workflows/swift-experiment.yml'
+permissions:
+  contents: read
+concurrency:
+  group: swift-lab-native
+  cancel-in-progress: true
+jobs:
+  native-probe:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      JOBS_N: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check matching host toolchain and sample Swift targets
+        shell: bash
+        run: |
+          set -euxo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          xcrun swiftc --version | grep 'Swift version 6.4.2'
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p smoke
+          cat > smoke/Basic.swift <<'EOF'
+          public func calculate() -> Int { 21 * 2 }
+          EOF
+          cat > smoke/Demo.swift <<'EOF'
+          import SwiftUI
+          @main struct Demo: App {
+              var body: some Scene { WindowGroup { Text("SwiftUI built on iPhone!") } }
+          }
+          EOF
+          for sample in Basic Demo; do
+            xcrun swiftc -frontend -emit-object -parse-as-library -target arm64-apple-ios17.0 -sdk "$sdk" -module-name "$sample" "smoke/$sample.swift" -o "smoke/$sample.o"
+            xcrun lipo "smoke/$sample.o" -verify_arch arm64
+            xcrun otool -hv "smoke/$sample.o"
+          done
+          echo "Host cross-target smoke check passed; this is NOT device compiler validation."
+      - name: Check resources for native toolchain build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          cmake --version
+          ninja --version
+          df -h .
+          free_kb="$(df -Pk . | tail -1 | awk '{print $4}')"
+          if [ "$free_kb" -lt 36700160 ]; then
+            echo "::error::Insufficient disk for Swift/LLVM source and build trees. Upstream recommends 60 GB free. Use a runner with sufficient storage."
+            exit 1
+          fi
+      - name: Fetch pinned upstream sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git init swift-upstream
+          git -C swift-upstream remote add origin https://github.com/blackpaw-studio/appwright.git
+          git -C swift-upstream fetch --depth 1 origin ff7a8c7ac4ee30b76c5ba04ae414f54d06307728
+          git -C swift-upstream checkout --detach FETCH_HEAD
+          test "$(git -C swift-upstream rev-parse HEAD)" = ff7a8c7ac4ee30b76c5ba04ae414f54d06307728
+          mkdir -p swift-upstream/work/src swift-upstream/notes
+          cd swift-upstream/work/src
+          clone_pin() {
+            git clone --depth 1 --branch "$2" "$1" "$3"
+            git -C "$3" rev-parse HEAD | grep "^$4"
+          }
+          clone_pin https://github.com/swiftlang/swift.git swift-6.4.2-RELEASE swift 83eb12448e4
+          clone_pin https://github.com/swiftlang/llvm-project.git swift-6.4.2-RELEASE llvm-project fb5f84d903a3
+          clone_pin https://github.com/swiftlang/swift-corelibs-libdispatch.git swift-6.4.2-RELEASE swift-corelibs-libdispatch 2017c8a
+          clone_pin https://github.com/swiftlang/swift-cmark.git swift-6.4.x-DEVELOPMENT-SNAPSHOT-2026-09-15-a cmark 924936d0
+          clone_pin https://github.com/swiftlang/swift-syntax.git swift-6.4.x-DEVELOPMENT-SNAPSHOT-2026-11-19-a swift-syntax 050f1a346
+          clone_pin https://github.com/swiftlang/swift-experimental-string-processing.git swift-6.4.x-DEVELOPMENT-SNAPSHOT-2026-10-23-a swift-experimental-string-processing 7581e7b
+          git -C swift apply "$GITHUB_WORKSPACE/swift-upstream/patches/swift-0001-compiler-swiftsyntax-static-option.patch"
+          git -C llvm-project apply "$GITHUB_WORKSPACE/swift-upstream/patches/llvm-0001-lld-macho-remove-platform-killswitch.patch"
+      - name: Build native host bootstrap tools
+        shell: bash
+        run: |
+          set -o pipefail
+          bash swift-upstream/scripts/build-host.sh 2>&1 | tee swift-host.log
+      - name: Cross-build Swift frontend and LLVM for iPhone
+        shell: bash
+        run: |
+          set -o pipefail
+          bash swift-upstream/scripts/build-ios.sh ios 2>&1 | tee swift-ios.log
+      - name: Package static toolchain and standalone device probe
+        shell: bash
+        run: |
+          set -o pipefail
+          bash swift-upstream/scripts/package-toolchain.sh ios 2>&1 | tee swift-package.log
+          SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-probe.sh 2>&1 | tee -a swift-package.log
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-experiment-logs
+          path: |
+            swift-host.log
+            swift-ios.log
+            swift-package.log
+          if-no-files-found: ignore
+      - name: Upload experimental unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipmlxd-swift-lab-unsigned
+          path: swift-probe-dist/ipmlxd-swift-lab-unsigned.ipa
+          if-no-files-found: error
