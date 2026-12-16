@@ -27,3 +27,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 }
+
+// SDK-only test does not link the project builder.
+BOOL ProjectSettingsValid(NSDictionary *) { return NO; }
+BOOL ProjectFileNameValid(NSString *) { return NO; }
