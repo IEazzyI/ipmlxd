@@ -9,6 +9,7 @@
 #include <mach/machine.h>
 #include <string.h>
 #include <stdlib.h>
+#include <dlfcn.h>
 
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
@@ -22,6 +23,54 @@ extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSErro
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
+
+// The Swift compiler is a signed framework inside the same app bundle.
+// Local loading plus hidden framework exports keeps the LLVM 21 and 19 symbol sets separate.
+static NSURL *SwiftCompilerURL(void) {
+    return [NSBundle.mainBundle.privateFrameworksURL URLByAppendingPathComponent:@"IPMLXDSwiftCompiler.framework/IPMLXDSwiftCompiler"];
+}
+static BOOL SwiftCompilerPresent(void) {
+    return [NSFileManager.defaultManager fileExistsAtPath:SwiftCompilerURL().path];
+}
+static BOOL SwiftSDKReady(NSURL *sdk) {
+    return SDKIsValid(sdk) && [NSFileManager.defaultManager fileExistsAtPath:[sdk.path stringByAppendingPathComponent:@"usr/lib/swift/Swift.swiftmodule"]];
+}
+static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk) {
+    if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
+    if (!SwiftSDKReady(sdk)) return @"FAIL: Import a matching iPhoneOS SDK with Swift modules (Xcode 27.2 / Swift 6.4.2).";
+    static void *handle=nullptr;
+    static int (*frontend)(int,const char *const *,const char *)=nullptr;
+    if (!frontend) {
+        if (!handle) handle=dlopen(SwiftCompilerURL().fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+        if (!handle) { const char *err=dlerror(); return [NSString stringWithFormat:@"FAIL: Swift module: %s",err ?: "dlopen failed"]; }
+        frontend=reinterpret_cast<decltype(frontend)>(dlsym(handle,"ipmlxd_swift_frontend"));
+        if (!frontend) return @"FAIL: Swift module ABI is missing.";
+    }
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *out=[dir URLByAppendingPathComponent:@"output-swift.o"];
+    NSURL *input=[dir URLByAppendingPathComponent:@"input.swift"];
+    NSURL *log=[dir URLByAppendingPathComponent:@"swift-frontend.log"];
+    NSURL *cache=[dir URLByAppendingPathComponent:@"SwiftModuleCache" isDirectory:YES];
+    NSURL *resources=[NSBundle.mainBundle URLForResource:@"SwiftResources" withExtension:nil];
+    [fm removeItemAtURL:out error:nullptr]; [fm removeItemAtURL:log error:nullptr];
+    if (!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
+        ![source writeToURL:input atomically:YES encoding:NSUTF8StringEncoding error:nullptr])
+        return @"FAIL: Cannot stage Swift sources or resources.";
+    NSString *swiftModules=[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"];
+    const char *args[]={"-emit-object","-parse-as-library","-module-name","Demo","-target","arm64-apple-ios17.0",
+        "-sdk",sdk.fileSystemRepresentation,"-resource-dir",resources.fileSystemRepresentation,
+        "-I",swiftModules.fileSystemRepresentation,"-module-cache-path",cache.fileSystemRepresentation,
+        input.fileSystemRepresentation,"-o",out.fileSystemRepresentation};
+    int rc=frontend(sizeof(args)/sizeof(args[0]),args,log.fileSystemRepresentation);
+    NSString *diagnostics=[NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:nullptr] ?: @"";
+    NSData *data=rc==0 ? [NSData dataWithContentsOfURL:out] : nil;
+    struct mach_header_64 h={};
+    if (data.length>=sizeof(h)) [data getBytes:&h length:sizeof(h)];
+    BOOL valid=rc==0 && h.magic==MH_MAGIC_64 && h.cputype==CPU_TYPE_ARM64 && h.filetype==MH_OBJECT;
+    if (!valid) [fm removeItemAtURL:out error:nullptr];
+    return valid ? [NSString stringWithFormat:@"PASS: Swift -> ARM64 Mach-O object, %lu bytes\n%@\n%@",(unsigned long)data.length,out.path,diagnostics] :
+        [NSString stringWithFormat:@"FAIL: Swift frontend exit %d or invalid object.\n%@",rc,diagnostics];
+}
 
 static NSString *Generate(NSString *ir, NSURL *dir) {
     LLVMInitializeAArch64TargetInfo();
@@ -157,6 +206,13 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
             @"Language": @"Язык",
+            @"Import Swift SDK": @"Импорт Swift SDK",
+            @"Swift SDK ready": @"Swift SDK готов",
+            @"Swift SDK installed": @"Swift SDK установлен",
+            @"Swift compiler module not included.": @"Модуль компилятора Swift отсутствует в этой сборке.",
+            @"Ready: experimental Swift object compilation.": @"Готово: экспериментальная компиляция Swift в объектный файл.",
+            @"Swift SDK required. Select a compatible SDK.": @"Требуется совместимый Swift SDK.",
+            @"Compile Swift": @"Компилировать Swift",
             @"Full screen": @"На весь экран",
             @"Exit full screen": @"Выйти из полноэкранного режима",
             @"Undo": @"Отменить",
@@ -270,6 +326,7 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UIButton *sdkButton;
 @property (nonatomic, strong) UIButton *projectsButton;
 @property (nonatomic, strong) NSURL *sdkURL;
+@property (nonatomic, strong) NSURL *swiftSDKURL;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -421,10 +478,13 @@ static NSString *L(NSString *english) {
         @"extern int helper(int);\nint main(void) { return helper(21); }\n",
         @"#import <UIKit/UIKit.h>\n@interface DemoDelegate : UIResponder <UIApplicationDelegate>\n@property (nonatomic, strong) UIWindow *window;\n@end\n@implementation DemoDelegate\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {\n    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];\n    UIViewController *vc = [UIViewController new];\n    vc.view.backgroundColor = UIColor.systemBackgroundColor;\n    UILabel *label = [[UILabel alloc] initWithFrame:vc.view.bounds];\n    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;\n    label.text = @\"Built on iPhone!\";\n    label.textAlignment = NSTextAlignmentCenter;\n    [vc.view addSubview:label];\n    self.window.rootViewController = vc;\n    [self.window makeKeyAndVisible];\n    return YES;\n}\n@end\nint main(int argc, char **argv) {\n    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(DemoDelegate.class)); }\n}\n"
     ] mutableCopy];
+    [self.drafts addObject:@"public func calculate() -> Int { 21 * 2 }\n"];
+    [self.drafts addObject:@"import SwiftUI\n@main struct Demo: App {\n    var body: some Scene {\n        WindowGroup { Text(\"SwiftUI built on iPhone!\") }\n    }\n}\n"];
     self.editor = [self codeEditor];
     self.helper = [self codeEditor];
     self.helper.text = @"int helper(int x) { return x * 2; }\n";
-    self.mode = [[UISegmentedControl alloc] initWithItems:@[@"IR", @"C17", @"C++17", @"C++20", @"LLD", @"UIKit"]];
+    self.mode = [[UISegmentedControl alloc] initWithItems:@[@"IR", @"C17", @"C++17", @"C++20", @"LLD", @"UIKit", @"Swift", @"SwiftUI"]];
+    [self.mode setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
     self.mode.selectedSegmentIndex = 1; self.activeMode = 1;
     self.editor.text = self.drafts[1]; self.helper.hidden = YES;
     [self highlight:self.editor]; [self highlight:self.helper];
@@ -448,7 +508,12 @@ static NSString *L(NSString *english) {
         NSURL *candidate = [root URLByAppendingPathComponent:savedSDK isDirectory:YES];
         if (SDKIsValid(candidate)) self.sdkURL = candidate;
     }
-    [self.sdkButton setTitle:self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
+    NSString *savedSwiftSDK=[NSUserDefaults.standardUserDefaults stringForKey:@"SwiftSDKDirectory"];
+    if (savedSwiftSDK) {
+        NSURL *candidate=[[self swiftSDKRoot] URLByAppendingPathComponent:savedSwiftSDK isDirectory:YES];
+        if (SwiftSDKReady(candidate)) self.swiftSDKURL=candidate;
+    }
+    [self refreshSDKButton];
     self.projectsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.projectsButton addTarget:self action:@selector(projects:) forControlEvents:UIControlEventTouchUpInside];
@@ -535,7 +600,7 @@ static NSString *L(NSString *english) {
     [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
-    [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
+    [self refreshSDKButton];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
     self.findButton.accessibilityLabel = L(@"Find / replace");
@@ -543,7 +608,7 @@ static NSString *L(NSString *english) {
     [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
     [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal];
-    [self.runButton setTitle:self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
+    [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self updateProjectLabel];
     // Translate only exact known UI status messages, never compiler diagnostics.
     NSString *status = self.logView.text;
@@ -584,13 +649,16 @@ static NSString *L(NSString *english) {
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
     self.findHelperButton.hidden = !link;
     if (link) self.equalEditors.active = YES;
-    [self.runButton setTitle:link ? L(@"Compile + link") : self.activeMode == 5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
+    [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : link ? L(@"Compile + link") : self.activeMode == 5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
+    [self refreshSDKButton];
     self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
+    if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift object compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
     self.exportButton.enabled = NO; self.exportFiles = nil;
 }
 - (void)run:(UIButton *)sender {
     [self closeCodeSearch];
     [self.view endEditing:YES];
+    if (self.activeMode>=6 && (!SwiftCompilerPresent() || !SwiftSDKReady([self activeSwiftSDK]))) { self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : L(@"Swift SDK required. Select a compatible SDK."); return; }
     if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = L(@"FAIL: SDK not installed. Tap Import SDK."); return; }
     if (self.activeMode==5) { [self captureProjectEdit]; if (![self saveProject]) return; }
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
@@ -600,7 +668,7 @@ static NSString *L(NSString *english) {
     [self refreshUndo];
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
-    NSURL *sdk = self.sdkURL;
+    NSURL *sdk = mode>=6 ? [self activeSwiftSDK] : self.sdkURL;
     NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
     NSString *source = [self.editor.text copy], *helper = [self.helper.text copy];
     NSString *buildName=mode==5 ? (self.projectURL.lastPathComponent ?: settings[@"name"]) : [self.mode titleForSegmentAtIndex:mode];
@@ -610,8 +678,8 @@ static NSString *L(NSString *english) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSString *stem = mode == 1 ? @"output-c" : mode == 2 ? @"output-cpp17" : @"output-cpp20";
-            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : CompileSource(source,dir,mode,stem);
-            NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
+            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : mode>=6 ? CompileSwiftSource(source,dir,sdk) : CompileSource(source,dir,mode,stem);
+            NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : mode>=6 ? @[@"output-swift.o",@"swift-frontend.log"] : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
             NSMutableArray<NSURL *> *files = [NSMutableArray array];
             if ([result hasPrefix:@"PASS:"]) {
                 for (NSString *name in names) {
@@ -632,6 +700,19 @@ static NSString *L(NSString *english) {
             });
         }
     });
+}
+- (NSURL *)swiftSDKRoot {
+    NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    return [base URLByAppendingPathComponent:@"SwiftSDKs" isDirectory:YES];
+}
+- (NSURL *)activeSwiftSDK {
+    return self.swiftSDKURL ?: (SwiftSDKReady(self.sdkURL) ? self.sdkURL : nil);
+}
+- (void)refreshSDKButton {
+    NSString *label=self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.activeMode>=6 ?
+        (SwiftSDKReady([self activeSwiftSDK]) ? L(@"Swift SDK ready") : L(@"Import Swift SDK")) :
+        (self.sdkURL ? L(@"SDK ready") : L(@"Import SDK"));
+    [self.sdkButton setTitle:label forState:UIControlStateNormal];
 }
 - (NSURL *)sdkRoot {
     NSURL *base = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
@@ -666,8 +747,7 @@ static NSString *L(NSString *english) {
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
     if (busy) self.exportButton.enabled = NO;
     else self.exportButton.enabled = self.exportFiles.count > 0;
-    [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : busy ? L(@"Installing SDK...") :
-        self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
+    [self refreshSDKButton];
 }
 - (void)finishSDK:(NSURL *)installed message:(NSString *)message {
     BOOL failedAutomatic = self.sdkAutomaticDownload && !installed && !self.sdkURL;
@@ -721,7 +801,7 @@ static NSString *L(NSString *english) {
 }
 - (void)showSDKPicker {
     if (self.sdkInstalling) return;
-    self.pickerPurpose=0;
+    self.pickerPurpose=self.activeMode>=6 ? 4 : 0;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder, UTTypeZIP] asCopy:NO];
     picker.delegate = self; picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -791,10 +871,11 @@ static NSString *L(NSString *english) {
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
     if (purpose==1 || purpose==3) { [self importProjectZIP:url fromXcode:purpose==3]; return; }
     if (purpose==2) { [self importAppIcon:url]; return; }
+    BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
     self.logView.text = L(@"Importing SDK locally...");
-    NSURL *root = [self sdkRoot];
+    NSURL *root = swift ? [self swiftSDKRoot] : [self sdkRoot];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             BOOL access = [url startAccessingSecurityScopedResource];
@@ -818,7 +899,19 @@ static NSString *L(NSString *english) {
             if (access) [url stopAccessingSecurityScopedResource];
             NSString *message = installed ? L(@"SDK installed. Choose UIKit and Build IPA.") :
                 [NSString stringWithFormat:L(@"FAIL: %@"),reason ?: error.localizedDescription ?: L(@"Invalid SDK.")];
-            dispatch_async(dispatch_get_main_queue(), ^{ [self finishSDK:installed message:message]; });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!swift) { [self finishSDK:installed message:message]; return; }
+                if (SwiftSDKReady(installed)) {
+                    NSURL *old=self.swiftSDKURL; self.swiftSDKURL=installed;
+                    [NSUserDefaults.standardUserDefaults setObject:installed.lastPathComponent forKey:@"SwiftSDKDirectory"];
+                    if (old && ![old isEqual:installed]) [NSFileManager.defaultManager removeItemAtURL:old error:nullptr];
+                    self.logView.text=L(@"Swift SDK installed");
+                } else {
+                    if (installed) [NSFileManager.defaultManager removeItemAtURL:installed error:nullptr];
+                    self.logView.text=installed ? L(@"Swift SDK required. Select a compatible SDK.") : message;
+                }
+                [self setSDKBusy:NO];
+            });
         }
     });
 }
@@ -868,6 +961,7 @@ static NSString *L(NSString *english) {
 - (void)activateUIKitFile:(NSString *)file {
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
     self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
+    [self refreshSDKButton];
     self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
     self.findHelperButton.hidden=YES;
     [self.runButton setTitle:L(@"Build IPA") forState:UIControlStateNormal];
