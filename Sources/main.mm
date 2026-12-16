@@ -757,7 +757,7 @@ static NSString *L(NSString *english) {
     if (action==@selector(kFiles:)) return self.activeMode==5 && self.fileButton.enabled;
     if (action==@selector(kProjects:)) return self.projectsButton.enabled;
     if (action==@selector(kBuild:)) return self.runButton.enabled;
-    if(self.workspaceTab==3 && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
+    if((self.workspaceTab==3 || (self.workspaceTab==4 && self.previewExpanded)) && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
     if (action==@selector(kFormat:)) return self.activeMode!=0 && self.activeMode<6;
     if (action==@selector(kUndo:)) return [self focusedCode].undoManager.canUndo;
     if (action==@selector(kRedo:)) return [self focusedCode].undoManager.canRedo;
@@ -1294,7 +1294,7 @@ static NSString *L(NSString *english) {
     __weak Lab *weak=self;
     BOOL ready=self.editor.editable && self.projectsButton.enabled && !self.sdkInstalling;
     BOOL project=ready && self.activeMode==5;
-    BOOL editing=ready && self.workspaceTab!=3;
+    BOOL editing=ready && self.workspaceTab!=3 && !(self.workspaceTab==4 && self.previewExpanded);
     UIAction *(^item)(NSString *,NSString *,BOOL,BOOL,void(^)(Lab *))=^UIAction *(NSString *title,NSString *symbol,BOOL enabled,BOOL destructive,void(^handler)(Lab *)){
         UIAction *action=[UIAction actionWithTitle:L(title) image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__kindof UIAction *a){Lab *strong=weak; if(strong) handler(strong);}];
         action.attributes=(UIMenuElementAttributes)((enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0)); return action;
@@ -1418,7 +1418,7 @@ static NSString *L(NSString *english) {
     self.buildIssues=nil;
     [self highlight:view];
     [self scheduleCompletion];
-    if(view==self.editor && self.workspaceTab==4){[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reloadSourcePreview) object:nil];[self performSelector:@selector(reloadSourcePreview) withObject:nil afterDelay:0.45];}
+    if(view==self.editor && self.workspaceTab==4 && !view.markedTextRange){[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reloadSourcePreview) object:nil];[self performSelector:@selector(reloadSourcePreview) withObject:nil afterDelay:0.45];}
     if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
         [self invalidateBuildExport];[self refreshWorkspaceMenus];
