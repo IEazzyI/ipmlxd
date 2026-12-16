@@ -153,7 +153,12 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"FAIL: Invalid name, Bundle ID, version or build number.": @"Ошибка: некорректное имя, Bundle ID, версия или номер сборки.",
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
-            @"Language": @"Язык"
+            @"Language": @"Язык",
+            @"Save project": @"Сохранить проект",
+            @"Project saved": @"Проект сохранён",
+            @"Draft saved": @"Черновик сохранён",
+            @"FAIL: Cannot save draft.": @"Ошибка: не удалось сохранить черновик.",
+            @"FAIL: Project already exists.": @"Ошибка: проект уже существует."
         };
     });
     return strings;
@@ -242,6 +247,19 @@ static NSString *L(NSString *english) {
 }
 - (void)textViewDidChange:(UITextView *)view {
     [self highlight:view];
+    if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
+        [self captureProjectEdit];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
+        [self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];
+    }
+}
+- (void)autosaveProject {
+    [self captureProjectEdit];
+    [self saveProject];
+}
+- (void)saveBeforeBackground:(NSNotification *)notification {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
+    [self autosaveProject];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -354,6 +372,8 @@ static NSString *L(NSString *english) {
         [self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60]
     ]];
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(saveBeforeBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self restoreProjectSession];
 }
 - (void)applyLanguage {
     self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
@@ -637,7 +657,72 @@ static NSString *L(NSString *english) {
 }
 - (NSURL *)projectRoot {
     NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-    return [docs URLByAppendingPathComponent:L(@"Projects") isDirectory:YES];
+    return [docs URLByAppendingPathComponent:@"Projects" isDirectory:YES];
+}
+- (NSArray<NSURL *> *)projectRoots {
+    NSURL *root=[self projectRoot];
+    // v5.2 accidentally localized the on-disk folder name. Keep both readable.
+    NSURL *legacy=[[root URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Проекты" isDirectory:YES];
+    return @[root,legacy];
+}
+- (NSURL *)draftURL {
+    NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    [NSFileManager.defaultManager createDirectoryAtURL:base withIntermediateDirectories:YES attributes:nil error:nullptr];
+    return [base URLByAppendingPathComponent:@"UIKitDraft.json"];
+}
+- (void)rememberProjectSession {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (self.projectURL) {
+        [defaults setObject:@{@"root":self.projectURL.URLByDeletingLastPathComponent.lastPathComponent,@"name":self.projectURL.lastPathComponent,@"file":self.currentFile ?: @"main.m"} forKey:@"LastUIKitProject"];
+    } else [defaults removeObjectForKey:@"LastUIKitProject"];
+}
+- (void)restoreProjectSession {
+    id last=[NSUserDefaults.standardUserDefaults objectForKey:@"LastUIKitProject"];
+    if ([last isKindOfClass:NSDictionary.class]) {
+        NSString *name=last[@"name"], *rootName=last[@"root"], *file=last[@"file"];
+        if ([name isKindOfClass:NSString.class] && name.length && [name isEqualToString:name.lastPathComponent] && ![name isEqualToString:@"."] && ![name isEqualToString:@".."]) {
+            for (NSURL *root in [self projectRoots]) {
+                if ([root.lastPathComponent isEqualToString:rootName] && [self openProjectAtURL:[root URLByAppendingPathComponent:name isDirectory:YES] file:file]) return;
+            }
+        }
+        // Do not silently replace an inaccessible named project with a new one.
+        return;
+    }
+    NSData *data=[NSData dataWithContentsOfURL:[self draftURL]];
+    if (!data) return;
+    id draft=[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+    if (![draft isKindOfClass:NSDictionary.class]) return;
+    id sources=draft[@"sources"], settings=draft[@"settings"], file=draft[@"file"];
+    if (![sources isKindOfClass:NSDictionary.class] || ![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings) || !sources[@"main.m"] || [sources count]>100) return;
+    for (id key in sources) if (![key isKindOfClass:NSString.class] || !ProjectFileNameValid(key) || ![sources[key] isKindOfClass:NSString.class]) return;
+    self.projectSources=[sources mutableCopy]; self.projectSettings=settings;
+    [self activateUIKitFile:[file isKindOfClass:NSString.class] && sources[file] ? file : @"main.m"];
+}
+- (void)activateUIKitFile:(NSString *)file {
+    if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
+    self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
+    self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
+    self.findHelperButton.hidden=YES;
+    [self.runButton setTitle:L(@"Build IPA") forState:UIControlStateNormal];
+    [self showProjectFile:file];
+}
+- (BOOL)openProjectAtURL:(NSURL *)folder file:(NSString *)fileName {
+    NSMutableDictionary *sources=[NSMutableDictionary dictionary];
+    for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
+        if (!ProjectFileNameValid(file.lastPathComponent)) continue;
+        NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+        if (!source) { self.logView.text=L(@"FAIL: Cannot read project file."); return NO; }
+        sources[file.lastPathComponent]=source;
+    }
+    if (!sources[@"main.m"] || sources.count>100) { self.logView.text=L(@"FAIL: Invalid project."); return NO; }
+    NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
+    id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+    if (data && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=L(@"FAIL: Invalid project settings."); return NO; }
+    self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
+    [self activateUIKitFile:[fileName isKindOfClass:NSString.class] && sources[fileName] ? fileName : @"main.m"];
+    [self rememberProjectSession];
+    self.logView.text=[L(@"Opened project: ") stringByAppendingString:folder.lastPathComponent];
+    return YES;
 }
 - (void)captureProjectEdit {
     if (self.activeMode==5 && self.currentFile) self.projectSources[self.currentFile]=self.editor.text ?: @"";
@@ -646,8 +731,16 @@ static NSString *L(NSString *english) {
     self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",self.projectURL.lastPathComponent ?: L(@"Untitled"),self.currentFile ?: @"main.m"];
 }
 - (BOOL)saveProject {
-    if (!self.projectURL) return YES;
     NSError *error=nil;
+    if (!self.projectURL) {
+        // A draft also survives app termination, even before it is named.
+        if (self.activeMode!=5) return YES;
+        NSData *draft=[NSJSONSerialization dataWithJSONObject:@{@"sources":self.projectSources,@"settings":self.projectSettings,@"file":self.currentFile ?: @"main.m"} options:0 error:&error];
+        if (!draft || ![draft writeToURL:[self draftURL] options:NSDataWritingAtomic error:&error]) {
+            self.logView.text=error.localizedDescription ?: L(@"FAIL: Cannot save draft."); return NO;
+        }
+        [self rememberProjectSession]; return YES;
+    }
     for (NSString *name in self.projectSources) {
         if (!ProjectFileNameValid(name) || ![self.projectSources[name] writeToURL:[self.projectURL URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
             self.logView.text=[NSString stringWithFormat:L(@"FAIL: Save project: %@"),error.localizedDescription ?: L(@"invalid filename")]; return NO;
@@ -657,11 +750,13 @@ static NSString *L(NSString *english) {
     if (!settings || ![settings writeToURL:[self.projectURL URLByAppendingPathComponent:@"project.json"] options:NSDataWritingAtomic error:&error]) {
         self.logView.text=[NSString stringWithFormat:L(@"FAIL: Save settings: %@"),error.localizedDescription]; return NO;
     }
+    [self rememberProjectSession];
     return YES;
 }
 - (void)showProjectFile:(NSString *)name {
     [self closeCodeSearch];
     self.currentFile=name; self.editor.text=self.projectSources[name];
+    [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     self.exportFiles=nil; self.exportButton.enabled=NO;
 }
@@ -671,6 +766,11 @@ static NSString *L(NSString *english) {
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Save project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        if (self.activeMode!=5 && !self.projectURL) [self activateUIKitFile:self.currentFile ?: @"main.m"];
+        [self captureProjectEdit];
+        if ([self saveProject]) self.logView.text=L(self.projectURL ? @"Project saved" : @"Draft saved");
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Save as new project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         UIAlertController *name=[UIAlertController alertControllerWithTitle:L(@"Project name") message:nil preferredStyle:UIAlertControllerStyleAlert];
         [name addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"MyApp"; }];
@@ -680,6 +780,7 @@ static NSString *L(NSString *english) {
             if (!value.length || value.length>60 || [value rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) { self.logView.text=L(@"FAIL: Use letters, digits, hyphen or underscore."); return; }
             NSURL *folder=[root URLByAppendingPathComponent:value isDirectory:YES];
             NSError *err=nil;
+            if ([NSFileManager.defaultManager fileExistsAtPath:folder.path]) { self.logView.text=L(@"FAIL: Project already exists."); return; }
             if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err]) { self.logView.text=[NSString stringWithFormat:L(@"FAIL: %@"),err.localizedDescription]; return; }
             NSURL *old=self.projectURL; self.projectURL=folder;
             if (![self saveProject]) { self.projectURL=old; [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; return; }
@@ -687,28 +788,18 @@ static NSString *L(NSString *english) {
         }]];
         [self presentViewController:name animated:YES completion:nil];
     }]];
-    for (NSURL *folder in [NSFileManager.defaultManager contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
-        if (![NSFileManager.defaultManager fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"main.m"]]) continue;
-        [menu addAction:[UIAlertAction actionWithTitle:folder.lastPathComponent style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            NSMutableDictionary *sources=[NSMutableDictionary dictionary];
-            for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
-                if (!ProjectFileNameValid(file.lastPathComponent)) continue;
-                NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-                if (!source) { self.logView.text=L(@"FAIL: Cannot read project file."); return; }
-                sources[file.lastPathComponent]=source;
+    for (NSURL *projectRoot in [self projectRoots]) {
+        NSArray<NSURL *> *folders=[NSFileManager.defaultManager contentsOfDirectoryAtURL:projectRoot includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
+        for (NSURL *folder in folders) {
+            if (![NSFileManager.defaultManager fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"main.m"]]) continue;
+            NSString *title=folder.lastPathComponent;
+            if (![projectRoot isEqual:root] && [NSFileManager.defaultManager fileExistsAtPath:[[root URLByAppendingPathComponent:title] path]]) {
+                title=[title stringByAppendingString:@" (Проекты)"];
             }
-            if (!sources[@"main.m"] || sources.count>100) { self.logView.text=L(@"FAIL: Invalid project."); return; }
-            NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
-            id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
-            if (settings && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=L(@"FAIL: Invalid project settings."); return; }
-            if (self.activeMode!=5) { self.drafts[self.activeMode]=self.editor.text; }
-            self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
-            self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
-            self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
-            self.findHelperButton.hidden=YES;
-            [self.runButton setTitle:L(@"Build IPA") forState:UIControlStateNormal];
-            [self showProjectFile:@"main.m"]; self.logView.text=[L(@"Opened project: ") stringByAppendingString:folder.lastPathComponent];
-        }]];
+            [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [self openProjectAtURL:folder file:@"main.m"];
+            }]];
+        }
     }
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
