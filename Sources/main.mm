@@ -335,6 +335,8 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Counter": @"Счётчик",
             @"Build configuration": @"Конфигурация сборки",
             @"Frameworks": @"Фреймворки",
+            @"Export IPA": @"Экспорт IPA",
+            @"Copy log": @"Копировать лог",
             @"Resources": @"Ресурсы",
             @"Add resource": @"Добавить ресурс",
             @"Import local sources": @"Импорт локальных исходников",
@@ -498,6 +500,9 @@ static NSString *L(NSString *english) {
 @property (nonatomic) BOOL keyboardVisible;
 @property (nonatomic) NSInteger workspaceTab;
 @property (nonatomic,strong) UIButton *dockPreview;
+@property (nonatomic,strong) UIStackView *workspaceHeader;
+@property (nonatomic,strong) UIButton *copyBuildLogButton;
+@property (nonatomic) NSInteger previewReturnTab;
 @property (nonatomic,strong) UIStackView *previewPanel;
 @property (nonatomic,strong) UIView *previewHost;
 @property (nonatomic,strong) UILabel *previewTitle;
@@ -911,25 +916,29 @@ static NSString *L(NSString *english) {
     self.dockPreview.enabled=self.activeMode==5 && self.editor.editable;
 }
 - (void)refreshWorkspaceVisibility {
-    BOOL settings=self.workspaceTab==3 && !self.fullEditor;
-    BOOL preview=self.workspaceTab==4 && self.activeMode==5 && !self.fullEditor;
-    BOOL tree=self.workspaceTab==1 && self.activeMode==5 && !self.fullEditor && !self.keyboardVisible;
-    BOOL compact=self.fullEditor || self.keyboardVisible;
-    self.projectBar.hidden=compact || settings;
-    self.buildButtons.hidden=compact || settings;
-    self.bottomDock.hidden=compact;
-    self.fileTabs.hidden=self.fullEditor || settings;
+    BOOL editor=self.workspaceTab==0;
+    BOOL settings=self.workspaceTab==3;
+    BOOL preview=self.workspaceTab==4 && self.activeMode==5;
+    BOOL tree=self.workspaceTab==1 && self.activeMode==5;
+    BOOL build=self.workspaceTab==2;
+    self.workspaceHeader.hidden=!tree;
+    self.projectBar.hidden=!tree;
+    self.quickBuildButton.hidden=YES;
+    self.buildButtons.hidden=!build;
+    self.bottomDock.hidden=preview || (editor && self.keyboardVisible);
+    self.fileTabs.hidden=YES;
     self.preferencesScroll.hidden=!settings;
-    self.navigatorHeight.active=tree;
+    self.navigatorHeight.active=NO;
     self.navigatorPanel.hidden=!tree;
-    self.previewHeight.active=preview && !self.previewExpanded && !self.keyboardVisible;
+    self.previewHeight.active=NO;
     self.previewPanel.hidden=!preview;
-    self.editor.hidden=settings || (preview && (self.previewExpanded || self.keyboardVisible));
-    BOOL link=self.activeMode==4 && !settings;
+    self.editor.hidden=!editor;
+    BOOL link=editor && self.activeMode==4;
     self.equalEditors.active=link;
-    self.helper.hidden=!link; self.sourceLabel.hidden=!link; self.helperLabel.hidden=!link;
-    self.monitorLabel.hidden=settings || !self.monitorTimer;
-    [self refreshConsole]; [self updateDock];
+    self.helper.hidden=!link;self.sourceLabel.hidden=!link;self.helperLabel.hidden=!link;
+    self.monitorLabel.hidden=YES;
+    self.logHeight.active=NO;
+    [self refreshConsole];[self updateDock];
 }
 - (void)selectWorkspaceTab:(NSInteger)tab {
     if(tab<0 || tab>4 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
@@ -938,13 +947,14 @@ static NSString *L(NSString *english) {
     if(self.activeMode==5 && self.editor.editable) {
         [self captureProjectEdit]; if(![self saveProject]) return;
     }
+    if(tab==4 && self.workspaceTab!=4)self.previewReturnTab=self.workspaceTab;
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
-    if(tab!=4) self.previewExpanded=NO;
+    self.previewExpanded=tab==4;
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     [self refreshWorkspaceVisibility];
     if(tab==1) [self reloadNavigator];
     if(tab==3) [self reloadPreferences];
-    if(tab==4) [self reloadSourcePreview];
+    if(tab==4){self.previewDark=self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark;[self reloadSourcePreview];}
     [self refreshWorkspaceMenus];
 }
 - (void)keyboardAppeared:(NSNotification *)note { self.keyboardVisible=YES; [self refreshWorkspaceVisibility]; }
@@ -971,8 +981,9 @@ static NSString *L(NSString *english) {
 - (void)previewRefresh:(UIButton *)sender { [self reloadSourcePreview]; }
 - (void)previewThemeTapped:(UIButton *)sender { self.previewDark=!self.previewDark;[self reloadSourcePreview]; }
 - (void)previewExpandTapped:(UIButton *)sender {
-    [self hideCodeKeyboard:nil];[self.previewHost endEditing:YES];self.previewExpanded=!self.previewExpanded;
-    [sender setImage:[UIImage systemImageNamed:self.previewExpanded ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];[self refreshWorkspaceVisibility];
+    [self.previewHost endEditing:YES];
+    NSInteger tab=self.previewReturnTab;
+    [self selectWorkspaceTab:tab>=0 && tab<=3 ? tab:0];
 }
 - (UIScrollView *)workspaceScrollWithRows:(UIStackView **)rows {
     UIScrollView *scroll=[UIScrollView new]; scroll.alwaysBounceVertical=YES;
@@ -1047,7 +1058,7 @@ static NSString *L(NSString *english) {
             if(!files.count) [self appendTreeRow:L(@"No files") icon:@"doc" depth:3 node:nil selected:NO action:nil];
             for(NSString *file in files) {
                 void(^open)(void)=nil;
-                if(ready) open=^{Lab *s=weak;if(!s || !s.editor.editable || !s.projectSources[file] || [file isEqualToString:s.currentFile]) return;[s captureProjectEdit];if([s saveProject]) [s showProjectFile:file];};
+                if(ready) open=^{Lab *s=weak;if(!s || !s.editor.editable || !s.projectSources[file])return;[s captureProjectEdit];if(![s saveProject])return;if(![file isEqualToString:s.currentFile])[s showProjectFile:file];[s selectWorkspaceTab:0];};
                 [self appendTreeRow:file icon:@"doc.text" depth:3 node:nil selected:[file isEqualToString:self.currentFile] action:open];
             }
         }
@@ -1385,9 +1396,10 @@ static NSString *L(NSString *english) {
 - (void)refreshConsole {
     BOOL visible=self.workspaceTab==2 && !self.consoleCollapsed && !self.fullEditor;
     visible=visible && !self.keyboardVisible;
-    self.logHeight.active=visible;
+    self.logHeight.active=NO;
     self.logView.hidden=!visible;
-    self.consoleHeader.hidden=!visible;
+    self.consoleHeader.hidden=YES;
+    self.copyBuildLogButton.enabled=visible;
     [self.consoleToggleButton setTitle:L(visible ? @"Hide console" : @"Show console") forState:UIControlStateNormal];
     [self.consoleToggleButton setImage:[UIImage systemImageNamed:visible ? @"chevron.down" : @"chevron.up"] forState:UIControlStateNormal];
     [self updateDock];
@@ -1479,6 +1491,7 @@ static NSString *L(NSString *english) {
     UIStackView *branding=[[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,subtitle]];
     branding.axis=UILayoutConstraintAxisVertical; branding.spacing=0;
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[brand,branding,self.overflowButton]];
+    self.workspaceHeader=header;
     header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=8;
     self.drafts = [@[
         @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n",
@@ -1509,11 +1522,13 @@ static NSString *L(NSString *english) {
     [self.runButton addTarget:self action:@selector(run:) forControlEvents:UIControlEventTouchUpInside];
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal]; self.exportButton.enabled = NO;
-    [self.exportButton addTarget:self action:@selector(shareFiles:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.modePickerButton,self.runButton,self.exportButton]];
-    buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFill; buttons.spacing=8;
-    [self.modePickerButton.widthAnchor constraintEqualToAnchor:self.runButton.widthAnchor multiplier:0.72].active=YES;
-    [self.exportButton.widthAnchor constraintEqualToConstant:44].active=YES;
+    [self.exportButton addTarget:self action:@selector(exportBuildProduct:) forControlEvents:UIControlEventTouchUpInside];
+    self.copyBuildLogButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.copyBuildLogButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
+    [self.copyBuildLogButton addTarget:self action:@selector(copyBuildLog:) forControlEvents:UIControlEventTouchUpInside];
+    [self styleToolbarButton:self.copyBuildLogButton];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton,self.copyBuildLogButton]];
+    buttons.axis=UILayoutConstraintAxisHorizontal;buttons.distribution=UIStackViewDistributionFillEqually;buttons.spacing=6;
     [self styleToolbarButton:self.runButton]; [self styleToolbarButton:self.exportButton];
     self.runButton.backgroundColor=[self workspaceColor:3];
     [self.runButton setBackgroundImage:[self buildGradient] forState:UIControlStateNormal];
@@ -1692,15 +1707,19 @@ static NSString *L(NSString *english) {
     UIStackView *settingsRows=nil;self.preferencesScroll=[self workspaceScrollWithRows:&settingsRows];self.preferencesRows=settingsRows;self.preferencesRows.spacing=6;self.preferencesScroll.hidden=YES;
     self.previewTitle=[UILabel new];self.previewTitle.text=L(@"Live source preview");self.previewTitle.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     self.previewNote=[UILabel new];self.previewNote.text=L(@"Interactive preview · simulated actions, no user-code execution.");self.previewNote.font=[UIFont systemFontOfSize:11];self.previewNote.numberOfLines=3;self.previewNote.textColor=UIColor.secondaryLabelColor;
-    NSMutableArray *previewControls=[NSMutableArray arrayWithObject:self.previewTitle];
-    NSArray *symbols=@[@"arrow.clockwise",@"circle.lefthalf.filled",@"arrow.up.left.and.arrow.down.right"];
-    NSArray *actions=@[NSStringFromSelector(@selector(previewRefresh:)),NSStringFromSelector(@selector(previewThemeTapped:)),NSStringFromSelector(@selector(previewExpandTapped:))];
-    NSArray *labels=@[@"Refresh preview",@"Preview theme",@"Expand preview"];
-    for(NSUInteger i=0;i<3;i++){
-        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];b.accessibilityLabel=L(labels[i]);[b addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside];[b.widthAnchor constraintEqualToConstant:32].active=YES;[previewControls addObject:b];
-    }
-    UIStackView *previewHeader=[[UIStackView alloc] initWithArrangedSubviews:previewControls];previewHeader.axis=UILayoutConstraintAxisHorizontal;previewHeader.alignment=UIStackViewAlignmentCenter;previewHeader.spacing=4;
-    self.previewHost=[UIView new];self.previewPanel=[[UIStackView alloc] initWithArrangedSubviews:@[previewHeader,self.previewNote,self.previewHost]];self.previewPanel.axis=UILayoutConstraintAxisVertical;self.previewPanel.spacing=5;self.previewPanel.backgroundColor=[self workspaceColor:1];self.previewPanel.layer.cornerRadius=12;self.previewPanel.layoutMarginsRelativeArrangement=YES;self.previewPanel.layoutMargins=UIEdgeInsetsMake(8,8,8,8);self.previewPanel.hidden=YES;
+    UIButton *closePreview=[UIButton buttonWithType:UIButtonTypeSystem];
+    [closePreview setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    closePreview.accessibilityLabel=L(@"Close");
+    [closePreview addTarget:self action:@selector(previewExpandTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [closePreview.widthAnchor constraintEqualToConstant:44].active=YES;
+    [closePreview.heightAnchor constraintEqualToConstant:44].active=YES;
+    UIStackView *previewHeader=[[UIStackView alloc] initWithArrangedSubviews:@[[UIView new],closePreview]];
+    previewHeader.axis=UILayoutConstraintAxisHorizontal;
+    self.previewHost=[UIView new];
+    self.previewPanel=[[UIStackView alloc] initWithArrangedSubviews:@[previewHeader,self.previewHost]];
+    self.previewPanel.axis=UILayoutConstraintAxisVertical;
+    self.previewPanel.spacing=0;
+    self.previewPanel.hidden=YES;
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.projectBar,self.monitorLabel,self.sdkProgressPanel,self.fileTabs,self.navigatorPanel,self.previewPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,self.consoleHeader,self.logView,buttons,self.preferencesScroll,self.bottomDock]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 7; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
@@ -1751,7 +1770,8 @@ static NSString *L(NSString *english) {
     [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
     [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
-    [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal];
+    [self.exportButton setTitle:L(self.activeMode==5 ? @"Export IPA" : @"Export") forState:UIControlStateNormal];
+    [self.copyBuildLogButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
     [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self updateProjectLabel];
     ((UILabel *)[self.view viewWithTag:7252]).text=L(@"Mobile IDE");
@@ -1804,7 +1824,7 @@ static NSString *L(NSString *english) {
     [self refreshSDKButton];
     self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
     if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift object compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
-    self.exportButton.enabled = NO; self.exportFiles = nil;
+    [self invalidateBuildExport];
     [self refreshModeMenu]; [self updateProjectLabel]; [self refreshUndo];
     if(self.workspaceTab==3) [self reloadPreferences];
 }
@@ -1826,7 +1846,7 @@ static NSString *L(NSString *english) {
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.quickBuildButton.enabled=NO; self.addSourceButton.enabled=NO; self.mode.enabled = NO; self.modePickerButton.enabled=NO; self.editor.editable = NO; self.helper.editable = NO;
     [self refreshUndo];
-    self.exportButton.enabled = NO; self.exportFiles = nil;
+    [self invalidateBuildExport];
     [self refreshWorkspaceMenus];
     NSInteger mode = self.activeMode;
     NSURL *sdk = mode>=6 ? [self activeSwiftSDK] : self.sdkURL;
@@ -1858,7 +1878,7 @@ static NSString *L(NSString *english) {
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.quickBuildButton.enabled=YES; self.addSourceButton.enabled=YES; self.mode.enabled = YES; self.modePickerButton.enabled=YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
-                self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
+                self.exportFiles = [files copy]; self.exportButton.enabled = [self buildProducts].count > 0;
                 [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
             });
         }
@@ -1910,7 +1930,7 @@ static NSString *L(NSString *english) {
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
     [self refreshUndo];
     if (busy) self.exportButton.enabled = NO;
-    else self.exportButton.enabled = self.exportFiles.count > 0;
+    else self.exportButton.enabled = [self buildProducts].count > 0;
     [self refreshSDKButton]; [self refreshWorkspaceMenus]; if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (void)finishSDK:(NSURL *)installed message:(NSString *)message {
@@ -2127,6 +2147,7 @@ static NSString *L(NSString *english) {
     [self activateUIKitFile:[file isKindOfClass:NSString.class] && sources[file] ? file : @"main.m"];
 }
 - (void)activateUIKitFile:(NSString *)file {
+    [self invalidateBuildExport];
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
     self.activeMode=5; self.mode.selectedSegmentIndex=5; self.workspaceTab=0; self.consoleCollapsed=YES; [self refreshWorkspaceVisibility];
     [self refreshModeMenu];
@@ -2170,7 +2191,7 @@ static NSString *L(NSString *english) {
     self.addSourceButton.hidden=self.activeMode!=5;
     self.addSourceButton.enabled=self.editor.editable;
     [self.runButton setTitle:L(self.activeMode==5 ? @"Build" : @"Compile") forState:UIControlStateNormal];
-    [self.exportButton setTitle:@"" forState:UIControlStateNormal];
+    [self.exportButton setTitle:L(self.activeMode==5 ? @"Export IPA" : @"Export") forState:UIControlStateNormal];
     self.exportButton.accessibilityLabel=L(@"Export");
     [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
 }
@@ -2203,7 +2224,7 @@ static NSString *L(NSString *english) {
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
-    self.exportFiles=nil; self.exportButton.enabled=NO; [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
+    [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
 }
 - (BOOL)isManagedProjectFolder:(NSURL *)folder {
     if (!folder.isFileURL || !folder.lastPathComponent.length || [folder.lastPathComponent hasPrefix:@"."]) return NO;
@@ -2373,7 +2394,7 @@ static NSString *L(NSString *english) {
             if (!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100) { self.logView.text=L(@"FAIL: Invalid, duplicate or too many files."); return; }
             self.projectSources[name]=@"";
             if (![self saveProject]) { [self.projectSources removeObjectForKey:name]; return; }
-            [self showProjectFile:name];
+            [self invalidateBuildExport];[self showProjectFile:name];
         }]];
         [self presentViewController:prompt animated:YES completion:nil];
 }
@@ -2412,7 +2433,7 @@ static NSString *L(NSString *english) {
         for (NSUInteger i=0;i<keys.count;i++) settings[keys[i]]=[form.textFields[i].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
         if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"FAIL: Invalid name, Bundle ID, version or build number."); return; }
         self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
-        self.exportFiles=nil; self.exportButton.enabled=NO; if(self.workspaceTab==3) [self reloadPreferences];
+        [self invalidateBuildExport]; if(self.workspaceTab==3) [self reloadPreferences];
     }]];
     [self presentViewController:form animated:YES completion:nil];
 }
@@ -2620,6 +2641,8 @@ static NSString *L(NSString *english) {
 }
 - (void)invalidateBuildExport {
     self.exportFiles=nil; self.exportButton.enabled=NO;
+    if(self.signedIPA)[NSFileManager.defaultManager removeItemAtURL:self.signedIPA.URLByDeletingLastPathComponent error:nullptr];
+    self.signedIPA=nil;self.signedMetadata=nil;
 }
 - (BOOL)applyProjectSettings:(NSDictionary *)settings {
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid or duplicate file"); return NO; }
@@ -2711,7 +2734,7 @@ static NSString *L(NSString *english) {
     }
     NSMutableDictionary *previous=self.projectSources; self.projectSources=next;
     if (![self saveProject]) {self.projectSources=previous;return;}
-    [self showProjectFile:urls.firstObject.lastPathComponent];
+    [self invalidateBuildExport];[self showProjectFile:urls.firstObject.lastPathComponent];
 }
 - (void)showNavigator { [self selectWorkspaceTab:1]; }
 
@@ -2812,7 +2835,7 @@ static NSString *L(NSString *english) {
             self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
         }
         self.projectSources[name]=self.projectSources[old]; [self.projectSources removeObjectForKey:old];
-        [self showProjectFile:name]; [self saveProject];
+        [self invalidateBuildExport];[self showProjectFile:name]; [self saveProject];
     }]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
@@ -2827,7 +2850,7 @@ static NSString *L(NSString *english) {
         if (self.projectURL && ![NSFileManager.defaultManager removeItemAtURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
             self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
         }
-        [self.projectSources removeObjectForKey:name]; [self showProjectFile:@"main.m"]; [self saveProject];
+        [self.projectSources removeObjectForKey:name];[self invalidateBuildExport]; [self showProjectFile:@"main.m"]; [self saveProject];
     }]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
@@ -2888,7 +2911,7 @@ static NSString *L(NSString *english) {
     if (self.projectSettings[@"icons"]) [menu addAction:[UIAlertAction actionWithTitle:L(@"Remove icon") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
         NSMutableDictionary *settings=[self.projectSettings mutableCopy]; [settings removeObjectForKey:@"icons"]; self.projectSettings=settings;
         if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
-        self.exportFiles=nil; self.exportButton.enabled=NO;
+        [self invalidateBuildExport];
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
@@ -2917,7 +2940,7 @@ static NSString *L(NSString *english) {
     NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"icons"]=icons;
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid image"); return; }
     self.projectSettings=settings; if ([self saveProject]) self.logView.text=L(@"Icon saved");
-    self.exportFiles=nil; self.exportButton.enabled=NO; if(self.workspaceTab==3) [self reloadPreferences];
+    [self invalidateBuildExport]; if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (NSURL *)historyRoot {
     NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
@@ -2957,6 +2980,25 @@ static NSString *L(NSString *english) {
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)closeHistory:(id)sender { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSArray<NSURL *> *)buildProducts {
+    NSMutableArray<NSURL *> *products=[NSMutableArray array];
+    for(NSURL *url in self.exportFiles){
+        NSString *ext=url.pathExtension.lowercaseString;
+        if(self.activeMode==5 ? ![ext isEqualToString:@"ipa"] : ([ext isEqualToString:@"log"] || [ext isEqualToString:@"txt"]))continue;
+        if([NSFileManager.defaultManager fileExistsAtPath:url.path])[products addObject:url];
+    }
+    return products;
+}
+- (void)copyBuildLog:(UIButton *)sender {
+    if(self.logView.text.length)UIPasteboard.generalPasteboard.string=self.logView.text;
+}
+- (void)exportBuildProduct:(UIButton *)sender {
+    NSArray<NSURL *> *files=[self buildProducts];
+    if(!files.count)return;
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+    share.popoverPresentationController.sourceView=sender;share.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+}
 - (void)shareFiles:(UIButton *)sender {
     if (!self.exportFiles.count) return;
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:self.exportFiles applicationActivities:nil];
