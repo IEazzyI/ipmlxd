@@ -246,6 +246,22 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"No build issues": @"Нет ошибок в последней сборке",
             @"Source format is available for C, C++ and Objective-C.": @"Форматирование доступно для C, C++ и Objective-C.",
             @"New from template": @"Новый по шаблону",
+            @"General": @"Основное",
+            @"Compilation": @"Компиляция",
+            @"Font size": @"Размер шрифта",
+            @"Syntax highlighting": @"Подсветка синтаксиса",
+            @"Automatic suggestions": @"Автоподсказки",
+            @"About": @"О приложении",
+            @"Source group": @"Исходники",
+            @"Header group": @"Заголовки",
+            @"Products group": @"Результаты сборки",
+            @"No files": @"Нет файлов",
+            @"No build products": @"Нет результатов сборки",
+            @"Project settings": @"Настройки проекта",
+            @"Not installed": @"Не установлен",
+            @"Installed": @"Установлен",
+            @"File actions": @"Действия с файлами",
+            @"Editor settings": @"Настройки редактора",
             @"Compiler mode": @"Режим компиляции",
             @"App projects": @"Приложения",
             @"Native languages": @"Нативные языки",
@@ -441,6 +457,19 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UIStackView *editingTools;
 @property (nonatomic) BOOL consoleCollapsed;
 @property (nonatomic) BOOL keyboardVisible;
+@property (nonatomic) NSInteger workspaceTab;
+@property (nonatomic,strong) UIStackView *navigatorPanel;
+@property (nonatomic,strong) UIStackView *navigatorRows;
+@property (nonatomic,strong) NSLayoutConstraint *navigatorHeight;
+@property (nonatomic,strong) NSMutableSet<NSString *> *expandedNodes;
+@property (nonatomic,strong) UILabel *navigatorTitle;
+@property (nonatomic,strong) UIButton *navigatorAdd;
+@property (nonatomic,strong) UIButton *navigatorActions;
+@property (nonatomic,strong) UIScrollView *preferencesScroll;
+@property (nonatomic,strong) UIStackView *preferencesRows;
+@property (nonatomic) CGFloat editorPointSize;
+@property (nonatomic) BOOL syntaxHighlighting;
+@property (nonatomic) BOOL automaticSuggestions;
 @property (nonatomic,strong) UIButton *overflowButton;
 @property (nonatomic,strong) UIButton *quickBuildButton;
 @property (nonatomic,strong) UIButton *addSourceButton;
@@ -516,7 +545,7 @@ static NSString *L(NSString *english) {
     v.textContainerInset=UIEdgeInsetsMake(8,42,8,8);
     LineGutter *gutter=[LineGutter new]; gutter.code=v; gutter.userInteractionEnabled=NO; gutter.accessibilityElementsHidden=YES;
     gutter.backgroundColor=[self workspaceColor:1]; v.gutter=gutter; [v addSubview:gutter];
-    v.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
+    v.font = [UIFont monospacedSystemFontOfSize:self.editorPointSize>0 ? self.editorPointSize : 15 weight:UIFontWeightRegular];
     v.autocorrectionType = UITextAutocorrectionTypeNo;
     v.autocapitalizationType = UITextAutocapitalizationTypeNone;
     v.smartQuotesType = UITextSmartQuotesTypeNo;
@@ -568,7 +597,7 @@ static NSString *L(NSString *english) {
     [storage removeAttribute:NSUnderlineStyleAttributeName range:all];
     [storage removeAttribute:NSUnderlineColorAttributeName range:all];
     NSRegularExpression *keywords = [NSRegularExpression regularExpressionWithPattern:@"\\b(int|void|char|long|bool|return|if|else|for|while|struct|class|template|typename|constexpr|consteval|auto|const|extern|static|define|i32|i64|ret|add|call|br|entry)\\b" options:0 error:nullptr];
-    [keywords enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+    if(self.syntaxHighlighting) [keywords enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
     for (NSDictionary *issue in self.buildIssues) {
@@ -744,7 +773,7 @@ static NSString *L(NSString *english) {
 - (void)kBuild:(id)sender { if([self keyboardActionAvailable:_cmd]) [self run:self.runButton]; }
 - (void)kIssues:(id)sender { if([self keyboardActionAvailable:_cmd]) [self showIssues]; }
 - (void)kProjects:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self projects:self.projectsButton]; } }
-- (void)kFiles:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self projectFiles:self.fullEditor ? self.overflowButton : self.fileButton]; } }
+- (void)kFiles:(id)sender { if([self keyboardActionAvailable:_cmd]) [self showNavigator]; }
 - (void)kHistory:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self showHistory:self.overflowButton]; } }
 - (void)findCode:(UIButton *)sender {
     UITextView *target = sender == self.findHelperButton ? self.helper : self.editor;
@@ -815,43 +844,232 @@ static NSString *L(NSString *english) {
 }
 - (void)updateDock {
     if(!self.bottomDock) return;
-    BOOL console=!self.consoleCollapsed && !self.fullEditor && !self.keyboardVisible;
-    self.dockEditor.backgroundColor=console ? UIColor.clearColor : [self workspaceColor:3];
-    self.dockBuild.backgroundColor=console ? [self workspaceColor:3] : UIColor.clearColor;
     NSArray *names=@[@"Editor",@"Files",@"Build tab",@"Settings"];
     NSArray *buttons=@[self.dockEditor,self.dockFiles,self.dockBuild,self.dockSettings];
     for(NSUInteger i=0;i<buttons.count;i++) {
         UIButton *button=buttons[i]; UIButtonConfiguration *configuration=button.configuration;
         configuration.title=L(names[i]);
-        configuration.attributedTitle=[[NSAttributedString alloc] initWithString:L(names[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}]; button.configuration=configuration;
+        configuration.attributedTitle=[[NSAttributedString alloc] initWithString:L(names[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}];
+        button.configuration=configuration;
+        button.backgroundColor=self.workspaceTab==(NSInteger)i ? [self workspaceColor:3] : UIColor.clearColor;
+        button.accessibilityTraits=self.workspaceTab==(NSInteger)i ? (UIAccessibilityTraitButton|UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
     }
-    self.dockFiles.enabled=self.editor.editable && self.activeMode==5;
-    self.dockSettings.enabled=self.editor.editable || self.sdkTask!=nil;
+    self.dockFiles.enabled=self.activeMode==5 && self.editor.editable;
+    self.dockSettings.enabled=YES;
 }
 - (void)refreshWorkspaceVisibility {
+    BOOL settings=self.workspaceTab==3 && !self.fullEditor;
+    BOOL tree=self.workspaceTab==1 && self.activeMode==5 && !self.fullEditor && !self.keyboardVisible;
     BOOL compact=self.fullEditor || self.keyboardVisible;
-    self.projectBar.hidden=compact;
-    self.buildButtons.hidden=compact;
+    self.projectBar.hidden=compact || settings;
+    self.buildButtons.hidden=compact || settings;
     self.bottomDock.hidden=compact;
-    self.fileTabs.hidden=self.fullEditor;
+    self.fileTabs.hidden=self.fullEditor || settings;
+    self.preferencesScroll.hidden=!settings;
+    self.navigatorHeight.active=tree;
+    self.navigatorPanel.hidden=!tree;
+    self.editor.hidden=settings;
+    BOOL link=self.activeMode==4 && !settings;
+    self.equalEditors.active=link;
+    self.helper.hidden=!link; self.sourceLabel.hidden=!link; self.helperLabel.hidden=!link;
+    self.monitorLabel.hidden=settings || !self.monitorTimer;
     [self refreshConsole]; [self updateDock];
 }
-- (void)keyboardAppeared:(NSNotification *)note {
-    self.keyboardVisible=YES;
+- (void)selectWorkspaceTab:(NSInteger)tab {
+    if(tab<0 || tab>3 || (tab==1 && (self.activeMode!=5 || !self.editor.editable))) return;
+    if(tab!=0) [self hideCodeKeyboard:nil];
+    if(self.activeMode==5 && self.editor.editable) {
+        [self captureProjectEdit]; if(![self saveProject]) return;
+    }
+    self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
     [self refreshWorkspaceVisibility];
+    if(tab==1) [self reloadNavigator];
+    if(tab==3) [self reloadPreferences];
+    [self refreshWorkspaceMenus];
 }
-- (void)keyboardDisappeared:(NSNotification *)note {
-    self.keyboardVisible=NO;
-    [self refreshWorkspaceVisibility];
+- (void)keyboardAppeared:(NSNotification *)note { self.keyboardVisible=YES; [self refreshWorkspaceVisibility]; }
+- (void)keyboardDisappeared:(NSNotification *)note { self.keyboardVisible=NO; [self refreshWorkspaceVisibility]; }
+- (void)dockEditorTapped:(UIButton *)sender { [self selectWorkspaceTab:0]; }
+- (void)dockFilesTapped:(UIButton *)sender { [self selectWorkspaceTab:1]; }
+- (void)dockBuildTapped:(UIButton *)sender { [self selectWorkspaceTab:2]; }
+- (void)dockSettingsTapped:(UIButton *)sender { [self selectWorkspaceTab:3]; }
+- (UIScrollView *)workspaceScrollWithRows:(UIStackView **)rows {
+    UIScrollView *scroll=[UIScrollView new]; scroll.alwaysBounceVertical=YES;
+    UIStackView *list=[UIStackView new]; list.axis=UILayoutConstraintAxisVertical; list.spacing=2; list.translatesAutoresizingMaskIntoConstraints=NO;
+    [scroll addSubview:list];
+    [NSLayoutConstraint activateConstraints:@[
+        [list.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:6],
+        [list.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-6],
+        [list.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:6],
+        [list.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-6],
+        [list.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-12]
+    ]]; *rows=list; return scroll;
 }
-- (void)dockEditorTapped:(UIButton *)sender {
-    self.consoleCollapsed=YES; [self refreshConsole];
+- (void)clearWorkspaceRows:(UIStackView *)list {
+    for(UIView *row in [list.arrangedSubviews copy]) { [list removeArrangedSubview:row]; [row removeFromSuperview]; }
 }
-- (void)dockFilesTapped:(UIButton *)sender {
-    if(self.activeMode==5 && self.editor.editable) [self projectFiles:sender];
+- (void)appendTreeRow:(NSString *)title icon:(NSString *)symbol depth:(NSUInteger)depth node:(NSString *)node selected:(BOOL)selected action:(void(^)(void))handler {
+    BOOL folder=node!=nil, expanded=folder && [self.expandedNodes containsObject:node];
+    UIButton *row=[UIButton buttonWithType:UIButtonTypeSystem]; row.layer.cornerRadius=7;
+    if(selected) row.backgroundColor=[self workspaceColor:3];
+    row.accessibilityLabel=title;
+    if(folder) row.accessibilityValue=expanded ? @"−" : @"+";
+    if(selected) row.accessibilityTraits|=UIAccessibilityTraitSelected;
+    UIStackView *line=[UIStackView new]; line.axis=UILayoutConstraintAxisHorizontal; line.spacing=6; line.alignment=UIStackViewAlignmentCenter;
+    line.translatesAutoresizingMaskIntoConstraints=NO; line.userInteractionEnabled=NO; line.accessibilityElementsHidden=YES;
+    for(NSUInteger i=0;i<depth;i++) {
+        UIView *indent=[UIView new]; [indent.widthAnchor constraintEqualToConstant:13].active=YES;
+        UIView *guide=[UIView new];guide.backgroundColor=UIColor.separatorColor;guide.translatesAutoresizingMaskIntoConstraints=NO;
+        [indent addSubview:guide];[NSLayoutConstraint activateConstraints:@[
+            [guide.widthAnchor constraintEqualToConstant:1],[guide.centerXAnchor constraintEqualToAnchor:indent.centerXAnchor],
+            [guide.topAnchor constraintEqualToAnchor:indent.topAnchor],[guide.bottomAnchor constraintEqualToAnchor:indent.bottomAnchor],
+            [indent.heightAnchor constraintEqualToConstant:30]
+        ]]; [line addArrangedSubview:indent];
+    }
+    UIImageView *arrow=[[UIImageView alloc] initWithImage:folder ? [UIImage systemImageNamed:expanded ? @"chevron.down" : @"chevron.right"] : nil];
+    arrow.tintColor=UIColor.secondaryLabelColor; arrow.contentMode=UIViewContentModeScaleAspectFit;
+    [arrow.widthAnchor constraintEqualToConstant:12].active=YES;[arrow.heightAnchor constraintEqualToConstant:12].active=YES;[line addArrangedSubview:arrow];
+    UIImageView *glyph=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol]];
+    glyph.contentMode=UIViewContentModeScaleAspectFit;glyph.tintColor=folder ? [self workspaceColor:2] : UIColor.secondaryLabelColor;
+    [glyph.widthAnchor constraintEqualToConstant:19].active=YES;[glyph.heightAnchor constraintEqualToConstant:19].active=YES;[line addArrangedSubview:glyph];
+    UILabel *label=[UILabel new];label.text=title;label.font=[UIFont systemFontOfSize:13 weight:folder || selected ? UIFontWeightSemibold : UIFontWeightRegular];label.lineBreakMode=NSLineBreakByTruncatingMiddle;
+    [line addArrangedSubview:label];[row addSubview:line];[NSLayoutConstraint activateConstraints:@[
+        [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:5],[line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-5],
+        [line.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],[row.heightAnchor constraintEqualToConstant:32]
+    ]];
+    __weak Lab *weak=self;
+    if(folder || handler) [row addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){
+        Lab *s=weak;if(!s)return;
+        if(folder) {if([s.expandedNodes containsObject:node]) [s.expandedNodes removeObject:node];else [s.expandedNodes addObject:node];[s reloadNavigator];}
+        else if(handler) handler();
+    }] forControlEvents:UIControlEventTouchUpInside];else row.enabled=NO;
+    [self.navigatorRows addArrangedSubview:row];
 }
-- (void)dockBuildTapped:(UIButton *)sender {
-    [self hideCodeKeyboard:nil]; self.consoleCollapsed=NO; [self refreshConsole];
+- (void)reloadNavigator {
+    if(!self.navigatorRows || self.activeMode!=5) return;
+    [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=L(@"Project navigator");
+    BOOL ready=self.editor.editable && !self.sdkInstalling;
+    self.navigatorAdd.enabled=ready;self.navigatorActions.enabled=ready;
+    [self appendTreeRow:self.projectURL.lastPathComponent ?: L(@"Untitled") icon:@"folder.fill" depth:0 node:@"root" selected:NO action:nil];
+    if(![self.expandedNodes containsObject:@"root"]) return;
+    __weak Lab *weak=self;
+    NSArray *keys=[self.projectSources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+    [self appendTreeRow:L(@"Source group") icon:@"folder.fill" depth:1 node:@"sources" selected:NO action:nil];
+    if([self.expandedNodes containsObject:@"sources"]) {
+        for(NSString *ext in @[@"m",@"h"]) {
+            NSString *node=[@"sources." stringByAppendingString:ext];NSMutableArray *files=[NSMutableArray array];
+            for(NSString *file in keys) if([file.pathExtension.lowercaseString isEqualToString:ext]) [files addObject:file];
+            NSString *group=[ext isEqualToString:@"m"] ? @"Objective-C (.m)" : L(@"Header group");
+            [self appendTreeRow:[NSString stringWithFormat:@"%@ (%lu)",group,(unsigned long)files.count] icon:@"folder.fill" depth:2 node:node selected:NO action:nil];
+            if(![self.expandedNodes containsObject:node]) continue;
+            if(!files.count) [self appendTreeRow:L(@"No files") icon:@"doc" depth:3 node:nil selected:NO action:nil];
+            for(NSString *file in files) {
+                void(^open)(void)=nil;
+                if(ready) open=^{Lab *s=weak;if(!s || !s.editor.editable || !s.projectSources[file] || [file isEqualToString:s.currentFile]) return;[s captureProjectEdit];if([s saveProject]) [s showProjectFile:file];};
+                [self appendTreeRow:file icon:@"doc.text" depth:3 node:nil selected:[file isEqualToString:self.currentFile] action:open];
+            }
+        }
+    }
+    NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};
+    [self appendTreeRow:[NSString stringWithFormat:@"%@ (%lu)",L(@"Resources"),(unsigned long)resources.count] icon:@"folder.fill" depth:1 node:@"resources" selected:NO action:nil];
+    if([self.expandedNodes containsObject:@"resources"]) {
+        for(NSString *resource in [resources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+            void(^open)(void)=nil;if(ready) open=^{[weak showResources];};
+            [self appendTreeRow:resource icon:@"doc" depth:2 node:nil selected:NO action:open];
+        }
+        if(ready) [self appendTreeRow:L(@"Add resource") icon:@"plus.circle" depth:2 node:nil selected:NO action:^{[weak pickMoreFiles:5];}];
+    }
+    NSArray *frameworks=[@[@"UIKit",@"Foundation"] arrayByAddingObjectsFromArray:self.projectSettings[@"frameworks"] ?: @[]];
+    [self appendTreeRow:L(@"Frameworks") icon:@"folder.fill" depth:1 node:@"frameworks" selected:NO action:nil];
+    if([self.expandedNodes containsObject:@"frameworks"]) for(NSString *framework in frameworks) {
+        void(^open)(void)=nil;if(ready) open=^{[weak showFrameworks];};
+        [self appendTreeRow:[framework stringByAppendingString:@".framework"] icon:@"square.stack.3d.up" depth:2 node:nil selected:NO action:open];
+    }
+    [self appendTreeRow:L(@"Products group") icon:@"folder.fill" depth:1 node:@"products" selected:NO action:nil];
+    if([self.expandedNodes containsObject:@"products"]) {
+        BOOL hasProduct=NO;
+        for(NSURL *url in self.exportFiles) if(![url.pathExtension.lowercaseString isEqualToString:@"txt"] && ![url.pathExtension.lowercaseString isEqualToString:@"log"]) {
+            hasProduct=YES;[self appendTreeRow:url.lastPathComponent icon:@"shippingbox" depth:2 node:nil selected:NO action:^{Lab *s=weak;if(s.exportButton.enabled) [s shareFiles:s.overflowButton];}];
+        }
+        if(!hasProduct) [self appendTreeRow:L(@"No build products") icon:@"shippingbox" depth:2 node:nil selected:NO action:nil];
+    }
+}
+- (void)appendPreferenceSection:(NSString *)title {
+    UILabel *label=[UILabel new];label.text=L(title);label.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];label.textColor=UIColor.secondaryLabelColor;
+    [label.heightAnchor constraintEqualToConstant:28].active=YES;[self.preferencesRows addArrangedSubview:label];
+}
+- (void)appendPreference:(NSString *)title value:(NSString *)value icon:(NSString *)symbol enabled:(BOOL)enabled action:(void(^)(UIButton *))handler {
+    UIButton *row=[UIButton buttonWithType:UIButtonTypeSystem];row.layer.cornerRadius=10;row.backgroundColor=[self workspaceColor:1];
+    UIButtonConfiguration *config=[UIButtonConfiguration plainButtonConfiguration];
+    config.title=L(title);config.subtitle=value;config.image=[UIImage systemImageNamed:symbol];config.imagePadding=12;config.titlePadding=3;
+    config.contentInsets=NSDirectionalEdgeInsetsMake(10,12,10,12);config.baseForegroundColor=UIColor.labelColor;
+    config.titleAlignment=UIButtonConfigurationTitleAlignmentLeading;row.configuration=config;row.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    row.enabled=enabled && handler!=nil;row.accessibilityLabel=L(title);row.accessibilityValue=value;
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:49].active=YES;
+    __weak UIButton *weakRow=row;
+    if(handler)[row addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){handler(weakRow);}] forControlEvents:UIControlEventTouchUpInside];
+    [self.preferencesRows addArrangedSubview:row];
+}
+- (void)appendPreferenceSwitch:(NSString *)title enabled:(BOOL)enabled value:(BOOL)value action:(void(^)(BOOL))handler {
+    UILabel *label=[UILabel new];label.text=L(title);label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.numberOfLines=2;
+    UISwitch *toggle=[UISwitch new];toggle.on=value;toggle.enabled=enabled;toggle.onTintColor=[self workspaceColor:2];toggle.accessibilityLabel=L(title);
+    __weak UISwitch *weakToggle=toggle;
+    [toggle addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){handler(weakToggle.on);}] forControlEvents:UIControlEventValueChanged];
+    UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,toggle]];
+    row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.alignment=UIStackViewAlignmentCenter;row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=10;row.layoutMarginsRelativeArrangement=YES;row.layoutMargins=UIEdgeInsetsMake(8,12,8,12);
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:49].active=YES;[self.preferencesRows addArrangedSubview:row];
+}
+- (void)chooseEditorFont {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Font size") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    for(NSNumber *size in @[@12,@13,@14,@15,@16,@17,@18,@20,@22]) [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@%@ pt",self.editorPointSize==size.doubleValue ? @"✓ " : @"",size] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        self.editorPointSize=size.doubleValue;[NSUserDefaults.standardUserDefaults setDouble:self.editorPointSize forKey:@"IDEEditorFontSize"];
+        for(CodeView *v in @[(CodeView *)self.editor,(CodeView *)self.helper]) {v.font=[UIFont monospacedSystemFontOfSize:self.editorPointSize weight:UIFontWeightRegular];[self highlight:v];[v.gutter setNeedsDisplay];}
+        [self reloadPreferences];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
+- (void)chooseWorkspaceTheme {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Appearance") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *names=@[@"System theme",@"Light theme",@"Dark theme"];
+    for(NSInteger i=0;i<3;i++) [menu addAction:[UIAlertAction actionWithTitle:L(names[i]) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"IDEAppearance"];[self refreshAppearanceMenu];[self highlight:self.editor];[self highlight:self.helper];[self reloadPreferences];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
+- (void)reloadPreferences {
+    if(!self.preferencesRows)return;
+    [self clearWorkspaceRows:self.preferencesRows];__weak Lab *weak=self;
+    BOOL ready=self.editor.editable && !self.sdkInstalling,project=ready && self.activeMode==5;
+    UILabel *heading=[UILabel new];heading.text=L(@"Settings");heading.font=[UIFont boldSystemFontOfSize:27];[self.preferencesRows addArrangedSubview:heading];
+    [self appendPreferenceSection:@"Project"];
+    [self appendPreference:@"Project settings" value:self.projectSettings[@"name"] icon:@"doc.badge.gearshape" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
+    [self appendPreference:@"Bundle identifier" value:self.projectSettings[@"identifier"] icon:@"number" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
+    [self appendPreference:@"Version" value:[NSString stringWithFormat:@"%@ (%@)",self.projectSettings[@"version"] ?: @"—",self.projectSettings[@"build"] ?: @"—"] icon:@"tag" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
+    [self appendPreference:@"App icon" value:nil icon:@"app" enabled:project action:^(UIButton *b){[weak showIconMenu];}];
+    [self appendPreference:@"Resources" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"resources"] count]] icon:@"photo.on.rectangle" enabled:project action:^(UIButton *b){[weak showResources];}];
+    [self appendPreferenceSection:@"Compilation"];
+    [self appendPreference:@"Compiler mode" value:[self.mode titleForSegmentAtIndex:self.activeMode] icon:@"hammer" enabled:ready action:^(UIButton *b){
+        Lab *s=weak;if(!s || !s.mode.enabled)return;
+        UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Compiler mode") message:nil preferredStyle:UIAlertControllerStyleAlert];
+        for(NSInteger i=0;i<8;i++) [menu addAction:[UIAlertAction actionWithTitle:[s.mode titleForSegmentAtIndex:i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){s.mode.selectedSegmentIndex=i;[s changeMode:s.mode];[s reloadPreferences];}]];
+        [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:menu animated:YES completion:nil];
+    }];
+    [self appendPreference:self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK" value:L(self.activeMode>=6 ? (SwiftSDKReady([self activeSwiftSDK]) ? @"Installed" : @"Not installed") : (self.sdkURL ? @"Installed" : @"Not installed")) icon:@"shippingbox" enabled:self.sdkButton.enabled action:^(UIButton *b){[weak importSDK:b];}];
+    [self appendPreference:@"Build configuration" value:self.projectSettings[@"configuration"] ?: @"Debug" icon:@"slider.horizontal.3" enabled:project action:^(UIButton *b){[weak showConfiguration];}];
+    [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
+    [self appendPreferenceSection:@"Editor settings"];
+    [self appendPreference:@"Font size" value:[NSString stringWithFormat:@"%.0f pt",self.editorPointSize] icon:@"textformat.size" enabled:ready action:^(UIButton *b){[weak chooseEditorFont];}];
+    [self appendPreferenceSwitch:@"Syntax highlighting" enabled:ready value:self.syntaxHighlighting action:^(BOOL on){Lab *s=weak;s.syntaxHighlighting=on;[NSUserDefaults.standardUserDefaults setBool:on forKey:@"IDESyntaxHighlighting"];[s highlight:s.editor];[s highlight:s.helper];}];
+    [self appendPreferenceSwitch:@"Automatic suggestions" enabled:ready value:self.automaticSuggestions action:^(BOOL on){Lab *s=weak;if(!s)return;s.automaticSuggestions=on;[NSUserDefaults.standardUserDefaults setBool:on forKey:@"IDEAutomaticSuggestions"];[NSObject cancelPreviousPerformRequestsWithTarget:s selector:@selector(refreshCompletion) object:nil];for(CodeView *v in @[(CodeView *)s.editor,(CodeView *)s.helper]) [v.suggestionButton setTitle:L(@"Complete") forState:UIControlStateNormal];}];
+    [self appendPreferenceSection:@"Appearance"];
+    NSInteger appearance=[NSUserDefaults.standardUserDefaults objectForKey:@"IDEAppearance"] ? [NSUserDefaults.standardUserDefaults integerForKey:@"IDEAppearance"] : 2;appearance=MAX(0,MIN(2,appearance));
+    [self appendPreference:@"Appearance" value:L((@[@"System theme",@"Light theme",@"Dark theme"])[appearance]) icon:@"circle.lefthalf.filled" enabled:YES action:^(UIButton *b){[weak chooseWorkspaceTheme];}];
+    [self appendPreferenceSection:@"General"];
+    [self appendPreference:@"Language" value:RussianUI() ? @"Русский" : @"English" icon:@"globe" enabled:YES action:^(UIButton *b){[weak selectLanguage:b];}];
+    [self appendPreference:@"About" value:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] icon:@"info.circle" enabled:YES action:^(UIButton *b){
+        Lab *s=weak;UIAlertController *info=[UIAlertController alertControllerWithTitle:@"ipmlxd" message:[NSString stringWithFormat:@"%@ %@\nClang / LLVM / Swift\nUIKit → IPA",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],L(@"Mobile IDE")] preferredStyle:UIAlertControllerStyleAlert];
+        [info addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:info animated:YES completion:nil];
+    }];
 }
 - (void)quickBuildTapped:(UIButton *)sender { [self run:self.runButton]; }
 - (void)refreshWorkspaceMenus {
@@ -886,15 +1104,6 @@ static NSString *L(NSString *english) {
         [UIMenu menuWithTitle:L(@"Editing") image:nil identifier:nil options:UIMenuOptionsDisplayInline children:editActions],
         [UIMenu menuWithTitle:L(@"Build") image:nil identifier:nil options:UIMenuOptionsDisplayInline children:buildActions]
     ]];
-    NSMutableArray<UIMenuElement *> *settings=[NSMutableArray arrayWithArray:@[
-        item(@"Settings",@"gearshape",project,NO,^(Lab *s){[s editProjectSettings:s.dockSettings];}),
-        item(@"Frameworks",@"square.stack.3d.up",project,NO,^(Lab *s){[s showFrameworks];}),
-        item(@"Resources",@"photo.on.rectangle",project,NO,^(Lab *s){[s showResources];}),
-        item(@"Language",@"globe",YES,NO,^(Lab *s){[s selectLanguage:s.dockSettings];}),
-        item(self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK",@"shippingbox",self.sdkButton.enabled,NO,^(Lab *s){[s importSDK:s.sdkButton];})
-    ]];
-    if(self.appearanceButton.menu) [settings addObject:self.appearanceButton.menu];
-    self.dockSettings.menu=[UIMenu menuWithTitle:L(@"Settings") children:settings];
     [self updateDock];
 }
 - (void)refreshModeMenu {
@@ -953,19 +1162,17 @@ static NSString *L(NSString *english) {
     self.appearanceButton.menu=[UIMenu menuWithTitle:L(@"Appearance") children:items];
 }
 - (void)refreshConsole {
-    BOOL visible=!self.consoleCollapsed && !self.fullEditor;
+    BOOL visible=self.workspaceTab==2 && !self.consoleCollapsed && !self.fullEditor;
     visible=visible && !self.keyboardVisible;
     self.logHeight.active=visible;
     self.logView.hidden=!visible;
-    self.consoleHeader.hidden=self.fullEditor || self.keyboardVisible || self.consoleCollapsed;
+    self.consoleHeader.hidden=!visible;
     [self.consoleToggleButton setTitle:L(visible ? @"Hide console" : @"Show console") forState:UIControlStateNormal];
     [self.consoleToggleButton setImage:[UIImage systemImageNamed:visible ? @"chevron.down" : @"chevron.up"] forState:UIControlStateNormal];
     [self updateDock];
 }
 - (void)toggleConsole:(UIButton *)sender {
-    self.consoleCollapsed=!self.consoleCollapsed;
-    [NSUserDefaults.standardUserDefaults setBool:self.consoleCollapsed forKey:@"IDEConsoleCollapsed"];
-    [self refreshConsole];
+    [self selectWorkspaceTab:self.workspaceTab==2 ? 0 : 2];
 }
 - (void)styleToolbarButton:(UIButton *)button {
     button.backgroundColor=[self workspaceColor:1];
@@ -978,6 +1185,7 @@ static NSString *L(NSString *english) {
 }
 - (void)toggleFullEditor:(UIButton *)sender {
     self.fullEditor=!self.fullEditor;
+    if(self.fullEditor) self.workspaceTab=0;
     [self refreshWorkspaceVisibility];
     [self refreshWorkspaceMenus];
     [self.fullButton setImage:[UIImage systemImageNamed:self.fullEditor ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
@@ -1010,6 +1218,12 @@ static NSString *L(NSString *english) {
     [super viewDidLoad];
     self.view.backgroundColor = [self workspaceColor:0];
     self.view.tintColor=[self workspaceColor:2];
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    self.editorPointSize=[defaults doubleForKey:@"IDEEditorFontSize"];
+    if(self.editorPointSize<12 || self.editorPointSize>22) self.editorPointSize=15;
+    self.syntaxHighlighting=![defaults objectForKey:@"IDESyntaxHighlighting"] || [defaults boolForKey:@"IDESyntaxHighlighting"];
+    self.automaticSuggestions=![defaults objectForKey:@"IDEAutomaticSuggestions"] || [defaults boolForKey:@"IDEAutomaticSuggestions"];
+    self.expandedNodes=[NSMutableSet setWithArray:@[@"root",@"sources",@"sources.m"]];
     self.titleLabel = [UILabel new]; self.titleLabel.text = @"ipmlxd";
     self.titleLabel.font = [UIFont boldSystemFontOfSize:24];
     self.titleLabel.adjustsFontSizeToFitWidth = YES; self.titleLabel.minimumScaleFactor = 0.65;
@@ -1180,7 +1394,7 @@ static NSString *L(NSString *english) {
     self.projectLabel.text = L(@"Untitled / main.m"); self.projectLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.fileButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
-    [self.fileButton addTarget:self action:@selector(projectFiles:) forControlEvents:UIControlEventTouchUpInside];
+    [self.fileButton addTarget:self action:@selector(dockFilesTapped:) forControlEvents:UIControlEventTouchUpInside];
     self.settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
     [self.settingsButton addTarget:self action:@selector(editProjectSettings:) forControlEvents:UIControlEventTouchUpInside];
@@ -1234,9 +1448,7 @@ static NSString *L(NSString *english) {
     self.dockEditor=[self dockButton:@"Editor" symbol:@"chevron.left.forwardslash.chevron.right" action:@selector(dockEditorTapped:)];
     self.dockFiles=[self dockButton:@"Files" symbol:@"folder" action:@selector(dockFilesTapped:)];
     self.dockBuild=[self dockButton:@"Build tab" symbol:@"hammer" action:@selector(dockBuildTapped:)];
-    self.dockSettings=[self dockButton:@"Settings" symbol:@"gearshape" action:@selector(dockEditorTapped:)];
-    [self.dockSettings removeTarget:self action:@selector(dockEditorTapped:) forControlEvents:UIControlEventTouchUpInside];
-    self.dockSettings.showsMenuAsPrimaryAction=YES;
+    self.dockSettings=[self dockButton:@"Settings" symbol:@"gearshape" action:@selector(dockSettingsTapped:)];
     self.bottomDock=[[UIStackView alloc] initWithArrangedSubviews:@[self.dockEditor,self.dockFiles,self.dockBuild,self.dockSettings]];
     self.bottomDock.axis=UILayoutConstraintAxisHorizontal; self.bottomDock.distribution=UIStackViewDistributionFillEqually;
     self.bottomDock.spacing=4; self.bottomDock.backgroundColor=[self workspaceColor:1];
@@ -1245,18 +1457,30 @@ static NSString *L(NSString *english) {
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
     self.monitorLabel=[UILabel new]; self.monitorLabel.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium]; self.monitorLabel.textColor=UIColor.secondaryLabelColor; self.monitorLabel.hidden=YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.projectBar,self.monitorLabel,self.sdkProgressPanel,self.fileTabs,self.sourceLabel,self.editor,self.helperLabel,self.helper,self.consoleHeader,self.logView,buttons,self.bottomDock]];
+    self.navigatorTitle=[UILabel new];self.navigatorTitle.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];self.navigatorTitle.text=L(@"Project navigator");
+    self.navigatorAdd=[UIButton buttonWithType:UIButtonTypeSystem];[self.navigatorAdd setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];self.navigatorAdd.accessibilityLabel=L(@"Add file (.m / .h)");[self.navigatorAdd addTarget:self action:@selector(addSourceTapped:) forControlEvents:UIControlEventTouchUpInside];
+    self.navigatorActions=[UIButton buttonWithType:UIButtonTypeSystem];[self.navigatorActions setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];self.navigatorActions.accessibilityLabel=L(@"File actions");[self.navigatorActions addTarget:self action:@selector(projectFiles:) forControlEvents:UIControlEventTouchUpInside];
+    for(UIButton *b in @[self.navigatorAdd,self.navigatorActions]) [b.widthAnchor constraintEqualToConstant:38].active=YES;
+    UIStackView *treeHeader=[[UIStackView alloc] initWithArrangedSubviews:@[self.navigatorTitle,self.navigatorAdd,self.navigatorActions]];treeHeader.axis=UILayoutConstraintAxisHorizontal;treeHeader.alignment=UIStackViewAlignmentCenter;treeHeader.spacing=6;
+    [treeHeader.heightAnchor constraintEqualToConstant:35].active=YES;
+    UIStackView *treeRows=nil;UIScrollView *treeScroll=[self workspaceScrollWithRows:&treeRows];self.navigatorRows=treeRows;
+    self.navigatorPanel=[[UIStackView alloc] initWithArrangedSubviews:@[treeHeader,treeScroll]];self.navigatorPanel.axis=UILayoutConstraintAxisVertical;self.navigatorPanel.spacing=2;self.navigatorPanel.backgroundColor=[self workspaceColor:1];self.navigatorPanel.layer.cornerRadius=12;self.navigatorPanel.layoutMarginsRelativeArrangement=YES;self.navigatorPanel.layoutMargins=UIEdgeInsetsMake(4,8,4,8);self.navigatorPanel.hidden=YES;
+    UIStackView *settingsRows=nil;self.preferencesScroll=[self workspaceScrollWithRows:&settingsRows];self.preferencesRows=settingsRows;self.preferencesRows.spacing=6;self.preferencesScroll.hidden=YES;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.projectBar,self.monitorLabel,self.sdkProgressPanel,self.fileTabs,self.navigatorPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,self.consoleHeader,self.logView,buttons,self.preferencesScroll,self.bottomDock]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 7; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
     self.logHeight.priority=UILayoutPriorityDefaultHigh;
+    self.navigatorHeight=[self.navigatorPanel.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.47];
+    self.navigatorHeight.priority=UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *editorMinimum=[self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60];editorMinimum.priority=UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8],
         [stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12],
         [stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12],
         self.logHeight,
-        [self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60]
+        editorMinimum
     ]];
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(saveBeforeBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -1297,6 +1521,7 @@ static NSString *L(NSString *english) {
     ((UILabel *)[self.view viewWithTag:7252]).text=L(@"Mobile IDE");
     [self refreshWorkspaceMenus];
     [self refreshKeyboardMenus];
+    [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
     // Translate only exact known UI status messages, never compiler diagnostics.
     NSString *status = self.logView.text;
     for (NSString *key in RussianStrings()) {
@@ -1327,6 +1552,7 @@ static NSString *L(NSString *english) {
     } else self.drafts[self.activeMode] = self.editor.text;
     self.buildIssues=nil;
     self.activeMode = sender.selectedSegmentIndex;
+    if(self.workspaceTab==1 && self.activeMode!=5) self.workspaceTab=0;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
     [self refreshWorkspaceVisibility];
@@ -1336,19 +1562,21 @@ static NSString *L(NSString *english) {
     if (!link) self.equalEditors.active = NO;
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
     self.findHelperButton.hidden = !link;
-    if (link) self.equalEditors.active = YES;
+    if (link && self.workspaceTab!=3) self.equalEditors.active = YES;
+    [self refreshWorkspaceVisibility];
     [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : link ? L(@"Compile + link") : self.activeMode == 5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self refreshSDKButton];
     self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
     if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift object compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
     self.exportButton.enabled = NO; self.exportFiles = nil;
     [self refreshModeMenu]; [self updateProjectLabel]; [self refreshUndo];
+    if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (void)run:(UIButton *)sender {
     if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
     sender=self.runButton;
     if(self.fullEditor) [self toggleFullEditor:self.fullButton];
-    self.consoleCollapsed=NO; [self refreshConsole];
+    self.workspaceTab=2; self.consoleCollapsed=NO; [self refreshWorkspaceVisibility];
     [self closeCodeSearch];
     [self.view endEditing:YES];
     if (self.activeMode>=6 && (!SwiftCompilerPresent() || !SwiftSDKReady([self activeSwiftSDK]))) { self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : L(@"Swift SDK required. Select a compatible SDK."); return; }
@@ -1395,7 +1623,7 @@ static NSString *L(NSString *english) {
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
-                [self refreshUndo];
+                [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
             });
         }
     });
@@ -1447,7 +1675,7 @@ static NSString *L(NSString *english) {
     [self refreshUndo];
     if (busy) self.exportButton.enabled = NO;
     else self.exportButton.enabled = self.exportFiles.count > 0;
-    [self refreshSDKButton]; [self refreshWorkspaceMenus];
+    [self refreshSDKButton]; [self refreshWorkspaceMenus]; if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (void)finishSDK:(NSURL *)installed message:(NSString *)message {
     BOOL failedAutomatic = self.sdkAutomaticDownload && !installed && !self.sdkURL;
@@ -1477,6 +1705,7 @@ static NSString *L(NSString *english) {
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if(self.workspaceTab==3) [self reloadPreferences]; if(self.workspaceTab==1) [self reloadNavigator];
     if (!self.sdkURL && !self.sdkAutoAttempted && !self.sdkInstalling) {
         self.sdkAutoAttempted = YES;
         [self startAutomaticSDK];
@@ -1662,13 +1891,13 @@ static NSString *L(NSString *english) {
 }
 - (void)activateUIKitFile:(NSString *)file {
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
-    self.activeMode=5; self.mode.selectedSegmentIndex=5; [self refreshWorkspaceVisibility];
+    self.activeMode=5; self.mode.selectedSegmentIndex=5; self.workspaceTab=0; self.consoleCollapsed=YES; [self refreshWorkspaceVisibility];
     [self refreshModeMenu];
     [self refreshSDKButton];
     self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
     self.findHelperButton.hidden=YES;
     [self.runButton setTitle:L(@"Build IPA") forState:UIControlStateNormal];
-    [self showProjectFile:file];
+    [self showProjectFile:file]; [self refreshWorkspaceVisibility];
 }
 - (BOOL)openProjectAtURL:(NSURL *)folder file:(NSString *)fileName {
     NSMutableDictionary *sources=[NSMutableDictionary dictionary];
@@ -1706,7 +1935,7 @@ static NSString *L(NSString *english) {
     [self.runButton setTitle:L(self.activeMode==5 ? @"Build" : @"Compile") forState:UIControlStateNormal];
     [self.exportButton setTitle:@"" forState:UIControlStateNormal];
     self.exportButton.accessibilityLabel=L(@"Export");
-    [self refreshWorkspaceMenus];
+    [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
 }
 - (BOOL)saveProject {
     NSError *error=nil;
@@ -1737,7 +1966,7 @@ static NSString *L(NSString *english) {
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
-    self.exportFiles=nil; self.exportButton.enabled=NO; [self refreshWorkspaceMenus];
+    self.exportFiles=nil; self.exportButton.enabled=NO; [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
 }
 - (BOOL)isManagedProjectFolder:(NSURL *)folder {
     if (!folder.isFileURL || !folder.lastPathComponent.length || [folder.lastPathComponent hasPrefix:@"."]) return NO;
@@ -1949,7 +2178,7 @@ static NSString *L(NSString *english) {
         for (NSUInteger i=0;i<keys.count;i++) settings[keys[i]]=[form.textFields[i].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
         if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"FAIL: Invalid name, Bundle ID, version or build number."); return; }
         self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
-        self.exportFiles=nil; self.exportButton.enabled=NO;
+        self.exportFiles=nil; self.exportButton.enabled=NO; if(self.workspaceTab==3) [self reloadPreferences];
     }]];
     [self presentViewController:form animated:YES completion:nil];
 }
@@ -2031,10 +2260,12 @@ static NSString *L(NSString *english) {
     return matches;
 }
 - (void)scheduleCompletion {
+    if(!self.automaticSuggestions) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshCompletion) object:nil];
     [self performSelector:@selector(refreshCompletion) withObject:nil afterDelay:0.25];
 }
 - (void)refreshCompletion {
+    if(!self.automaticSuggestions) return;
     CodeView *v=(CodeView *)[self focusedCode];
     if (!v.isFirstResponder || !v.editable) return;
     NSString *first=[self completionsForView:v prefixRange:nullptr].firstObject;
@@ -2160,7 +2391,7 @@ static NSString *L(NSString *english) {
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid or duplicate file"); return NO; }
     NSDictionary *previous=self.projectSettings; self.projectSettings=settings;
     if (![self saveProject]) { self.projectSettings=previous; return NO; }
-    [self invalidateBuildExport]; return YES;
+    [self invalidateBuildExport]; if(self.workspaceTab==1) [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences]; return YES;
 }
 - (void)showConfiguration {
     NSString *current=self.projectSettings[@"configuration"] ?: @"Debug";
@@ -2248,24 +2479,8 @@ static NSString *L(NSString *english) {
     if (![self saveProject]) {self.projectSources=previous;return;}
     [self showProjectFile:urls.firstObject.lastPathComponent];
 }
-- (void)showNavigator {
-    [self captureProjectEdit]; if(![self saveProject]) return;
-    UIAlertController *tree=[UIAlertController alertControllerWithTitle:L(@"Project navigator") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleAlert];
-    for (NSString *extension in @[@"m",@"h"]) {
-        NSMutableArray *names=[NSMutableArray array];
-        for(NSString *name in [self.projectSources.allKeys sortedArrayUsingSelector:@selector(compare:)]) if([name.pathExtension isEqual:extension]) [names addObject:name];
-        NSString *group=L([extension isEqual:@"m"] ? @"Source files (.m)" : @"Headers (.h)");
-        [tree addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"▸ %@ (%lu)",group,(unsigned long)names.count] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-            UIAlertController *list=[UIAlertController alertControllerWithTitle:group message:nil preferredStyle:UIAlertControllerStyleAlert];
-            for(NSString *name in names) [list addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){[self showProjectFile:name];}]];
-            [list addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
-            [self presentViewController:list animated:YES completion:nil];
-        }]];
-    }
-    [tree addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"▸ %@ (%lu)",L(@"Resources"),(unsigned long)[self.projectSettings[@"resources"] count]] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showResources];}]];
-    [tree addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:tree animated:YES completion:nil];
-}
+- (void)showNavigator { [self selectWorkspaceTab:1]; }
+
 - (void)showTemplates {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"New from template") message:nil preferredStyle:UIAlertControllerStyleAlert];
     for(NSString *name in @[@"Blank UIKit",@"Counter"]) [menu addAction:[UIAlertAction actionWithTitle:L(name) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self templateOptions:name];}]];
