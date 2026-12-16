@@ -79,6 +79,7 @@ NSDictionary *DefaultProjectSettings(void) {
     return @{@"name":@"ipmlxd Demo", @"identifier":@"com.ipmlxd.generated.demo", @"version":@"1.0", @"build":@"1"};
 }
 BOOL ProjectSettingsValid(NSDictionary *settings) {
+    if (![settings isKindOfClass:NSDictionary.class]) return NO;
     for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
         id v=settings[key]; if (![v isKindOfClass:NSString.class] || ![v length] || [v length]>120) return NO;
     }
@@ -93,13 +94,19 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
             if (![value isKindOfClass:NSString.class] || [value length]>512*1024) return NO;
             NSData *png=[[NSData alloc] initWithBase64EncodedString:value options:0];
             const uint8_t signature[]={137,80,78,71,13,10,26,10};
-            if (png.length<24 || memcmp(png.bytes,signature,8)!=0) return NO;
+            if (png.length<33 || memcmp(png.bytes,signature,8)!=0) return NO;
+            const uint8_t *p=(const uint8_t *)png.bytes;
+            if (memcmp(p+12,"IHDR",4)!=0) return NO;
+            uint32_t w=((uint32_t)p[16]<<24)|((uint32_t)p[17]<<16)|((uint32_t)p[18]<<8)|p[19];
+            uint32_t h=((uint32_t)p[20]<<24)|((uint32_t)p[21]<<16)|((uint32_t)p[22]<<8)|p[23];
+            NSDictionary *sizes=@{@"AppIcon60x60@2x.png":@120,@"AppIcon60x60@3x.png":@180,@"AppIcon76x76@2x.png":@152,@"AppIcon83.5x83.5@2x.png":@167};
+            if (w!=[sizes[name] unsignedIntValue] || h!=w) return NO;
         }
     }
     return YES;
 }
 BOOL ProjectFileNameValid(NSString *name) {
-    if (name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     return YES;
 }
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
