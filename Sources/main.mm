@@ -18,6 +18,8 @@ extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
+extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
+extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 
 static NSString *Generate(NSString *ir, NSURL *dir) {
@@ -154,6 +156,33 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
             @"Language": @"Язык",
+            @"Full screen": @"На весь экран",
+            @"Exit full screen": @"Выйти из полноэкранного режима",
+            @"Undo": @"Отменить",
+            @"Redo": @"Повторить",
+            @"Find / replace": @"Поиск / замена",
+            @"Rename file": @"Переименовать файл",
+            @"Delete file": @"Удалить файл",
+            @"Delete": @"Удалить",
+            @"Rename": @"Переименовать",
+            @"Rename does not update imports automatically.": @"Импорты нужно обновить вручную.",
+            @"Delete this source file?": @"Удалить этот исходный файл?",
+            @"Import ZIP": @"Импорт ZIP",
+            @"Export ZIP": @"Экспорт ZIP",
+            @"App icon": @"Иконка приложения",
+            @"Choose image": @"Выбрать изображение",
+            @"Remove icon": @"Убрать иконку",
+            @"Icon saved": @"Иконка сохранена",
+            @"Build history": @"История сборок",
+            @"No builds yet": @"Сборок пока нет",
+            @"Close": @"Закрыть",
+            @"ZIP imported": @"ZIP импортирован",
+            @"Invalid image": @"Некорректное изображение",
+            @"ZIP export failed": @"Не удалось экспортировать ZIP",
+            @"Import project failed": @"Не удалось импортировать проект",
+            @"Choose PNG or JPEG": @"Выберите PNG или JPEG",
+            @"File operation failed": @"Не удалось изменить файл",
+            @"History": @"История",
             @"Save project": @"Сохранить проект",
             @"Project saved": @"Проект сохранён",
             @"Draft saved": @"Черновик сохранён",
@@ -166,6 +195,61 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
 static NSString *L(NSString *english) {
     return RussianUI() ? (RussianStrings()[english] ?: english) : english;
 }
+
+// TextKit 1 gutter. Wrapped fragments retain their logical source line number.
+@interface CodeView : UITextView
+@property(nonatomic,strong) UIView *gutter;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *lineStarts;
+@property(nonatomic,copy) NSString *numberedText;
+@end
+@interface LineGutter : UIView
+@property(nonatomic,weak) CodeView *code;
+@end
+@implementation LineGutter
+- (void)drawRect:(CGRect)rect {
+    CodeView *v=self.code; if (!v) return;
+    NSLayoutManager *layout=v.layoutManager;
+    [layout ensureLayoutForTextContainer:v.textContainer];
+    NSString *source=v.text ?: @"";
+    if (![source isEqualToString:v.numberedText]) {
+        v.numberedText=[source copy]; v.lineStarts=[NSMutableArray arrayWithObject:@0];
+        NSUInteger i=0;
+        while (i<source.length) {
+            NSRange r=[source lineRangeForRange:NSMakeRange(i,0)];
+            NSUInteger next=NSMaxRange(r);
+            if (next<=i) break;
+            if (next<source.length || [source characterAtIndex:next-1]=='\n' || [source characterAtIndex:next-1]=='\r') [v.lineStarts addObject:@(next)];
+            i=next;
+        }
+    }
+    NSDictionary *attrs=@{NSFontAttributeName:[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular],NSForegroundColorAttributeName:UIColor.secondaryLabelColor};
+    CGFloat top=v.contentOffset.y-v.textContainerInset.top;
+    CGRect visible=CGRectMake(0,top,v.textContainer.size.width,v.bounds.size.height);
+    NSRange glyphs=[layout glyphRangeForBoundingRect:visible inTextContainer:v.textContainer];
+    [layout enumerateLineFragmentsForGlyphRange:glyphs usingBlock:^(CGRect lineRect,CGRect used,NSTextContainer *container,NSRange range,BOOL *stop) {
+        NSUInteger index=[layout characterIndexForGlyphAtIndex:range.location];
+        NSUInteger lo=0,hi=v.lineStarts.count;
+        while(lo+1<hi){NSUInteger mid=(lo+hi)/2;if(v.lineStarts[mid].unsignedIntegerValue<=index)lo=mid;else hi=mid;}
+        if (v.lineStarts[lo].unsignedIntegerValue!=index) return;
+        NSString *number=[NSString stringWithFormat:@"%lu",(unsigned long)lo+1];
+        CGSize size=[number sizeWithAttributes:attrs];
+        [number drawAtPoint:CGPointMake(MAX(0,self.bounds.size.width-5-size.width),lineRect.origin.y-top+(lineRect.size.height-size.height)/2) withAttributes:attrs];
+    }];
+    if (!source.length || v.lineStarts.lastObject.unsignedIntegerValue==source.length) {
+        CGRect extra=layout.extraLineFragmentRect;
+        NSString *number=[NSString stringWithFormat:@"%lu",(unsigned long)v.lineStarts.count];
+        CGSize size=[number sizeWithAttributes:attrs];
+        [number drawAtPoint:CGPointMake(MAX(0,self.bounds.size.width-5-size.width),extra.origin.y-top) withAttributes:attrs];
+    }
+}
+@end
+@implementation CodeView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.gutter.frame=CGRectMake(self.contentOffset.x,self.contentOffset.y,39,self.bounds.size.height);
+    [self bringSubviewToFront:self.gutter]; [self.gutter setNeedsDisplay];
+}
+@end
 
 @interface Lab : UIViewController <UITextViewDelegate, UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) UITextView *editor;
@@ -205,11 +289,24 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UIButton *languageButton;
 @property (nonatomic, strong) UIButton *findButton;
 @property (nonatomic, strong) UIButton *findHelperButton;
+@property (nonatomic, strong) UIButton *fullButton;
+@property (nonatomic, strong) UIButton *undoButton;
+@property (nonatomic, strong) UIButton *redoButton;
+@property (nonatomic, strong) UIButton *historyButton;
+@property (nonatomic, strong) UIStackView *buildButtons;
+@property (nonatomic, strong) NSLayoutConstraint *logHeight;
+@property (nonatomic) BOOL fullEditor;
+@property (nonatomic, weak) UITextView *lastEditor;
+@property (nonatomic) NSInteger pickerPurpose; // 0 SDK, 1 project ZIP, 2 icon
+
 @end
 
 @implementation Lab
 - (UITextView *)codeEditor {
-    UITextView *v = [UITextView new];
+    CodeView *v = [[CodeView alloc] initUsingTextLayoutManager:NO];
+    v.textContainerInset=UIEdgeInsetsMake(8,42,8,8);
+    LineGutter *gutter=[LineGutter new]; gutter.code=v; gutter.userInteractionEnabled=NO; gutter.accessibilityElementsHidden=YES;
+    gutter.backgroundColor=UIColor.tertiarySystemBackgroundColor; v.gutter=gutter; [v addSubview:gutter];
     v.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
     v.autocorrectionType = UITextAutocorrectionTypeNo;
     v.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -232,6 +329,8 @@ static NSString *L(NSString *english) {
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
     [storage endEditing];
+    [view setNeedsLayout];
+    [self refreshUndo];
 }
 - (void)findCode:(UIButton *)sender {
     UITextView *target = sender == self.findHelperButton ? self.helper : self.editor;
@@ -239,7 +338,33 @@ static NSString *L(NSString *english) {
     UITextView *other = target == self.editor ? self.helper : self.editor;
     [other.findInteraction dismissFindNavigator];
     [target becomeFirstResponder];
-    [target.findInteraction presentFindNavigatorShowingReplace:NO];
+    self.lastEditor=target;
+    [target.findInteraction presentFindNavigatorShowingReplace:YES];
+}
+- (UITextView *)focusedCode {
+    return self.activeMode==4 && self.lastEditor==self.helper ? self.helper : self.editor;
+}
+- (void)refreshUndo {
+    UITextView *v=[self focusedCode];
+    self.undoButton.enabled=v.editable && v.undoManager.canUndo;
+    self.redoButton.enabled=v.editable && v.undoManager.canRedo;
+}
+- (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; }
+- (void)undoCode:(UIButton *)sender {
+    UITextView *v=[self focusedCode]; if (!v.editable || !v.undoManager.canUndo) return;
+    [v.undoManager undo]; [self textViewDidChange:v]; [self refreshUndo];
+}
+- (void)redoCode:(UIButton *)sender {
+    UITextView *v=[self focusedCode]; if (!v.editable || !v.undoManager.canRedo) return;
+    [v.undoManager redo]; [self textViewDidChange:v]; [self refreshUndo];
+}
+- (void)toggleFullEditor:(UIButton *)sender {
+    self.fullEditor=!self.fullEditor;
+    self.logHeight.active=!self.fullEditor;
+    self.logView.hidden=self.fullEditor; self.buildButtons.hidden=self.fullEditor;
+    self.mode.hidden=self.fullEditor;
+    [self.fullButton setImage:[UIImage systemImageNamed:self.fullEditor ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
+    self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
 }
 - (void)closeCodeSearch {
     [self.editor.findInteraction dismissFindNavigator];
@@ -272,7 +397,11 @@ static NSString *L(NSString *english) {
     self.languageButton.accessibilityLabel = L(@"Language");
     [self.languageButton addTarget:self action:@selector(selectLanguage:) forControlEvents:UIControlEventTouchUpInside];
     [self.languageButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,self.languageButton]];
+    self.fullButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
+    self.fullButton.accessibilityLabel=L(@"Full screen");
+    [self.fullButton addTarget:self action:@selector(toggleFullEditor:) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,self.fullButton,self.languageButton]];
     header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=8;
     self.drafts = [@[
         @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n",
@@ -298,6 +427,7 @@ static NSString *L(NSString *english) {
     [self.exportButton addTarget:self action:@selector(shareFiles:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFillEqually;
+    self.buildButtons=buttons;
     self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = L(@"Ready: C17. No system headers or execution.");
     self.logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     self.sdkButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -315,7 +445,7 @@ static NSString *L(NSString *english) {
     self.findButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
     [self.findButton setImage:[UIImage systemImageNamed:@"magnifyingglass"] forState:UIControlStateNormal];
-    self.findButton.accessibilityLabel = L(@"Find in source code");
+    self.findButton.accessibilityLabel = L(@"Find / replace");
     [self.findButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
     self.findHelperButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
@@ -323,6 +453,18 @@ static NSString *L(NSString *english) {
     self.findHelperButton.hidden = YES;
     UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton,self.findButton,self.findHelperButton]];
     tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually;
+    self.undoButton=[UIButton buttonWithType:UIButtonTypeSystem]; self.redoButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.undoButton setImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] forState:UIControlStateNormal];
+    [self.redoButton setImage:[UIImage systemImageNamed:@"arrow.uturn.forward"] forState:UIControlStateNormal];
+    self.undoButton.accessibilityLabel=L(@"Undo"); self.redoButton.accessibilityLabel=L(@"Redo");
+    [self.undoButton addTarget:self action:@selector(undoCode:) forControlEvents:UIControlEventTouchUpInside];
+    [self.redoButton addTarget:self action:@selector(redoCode:) forControlEvents:UIControlEventTouchUpInside];
+    self.historyButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
+    [self.historyButton addTarget:self action:@selector(showHistory:) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[self.undoButton,self.redoButton,self.historyButton]];
+    editTools.axis=UILayoutConstraintAxisHorizontal; editTools.distribution=UIStackViewDistributionFillEqually;
+    [self refreshUndo];
     self.sdkProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.sdkProgress.progressTintColor = UIColor.systemBlueColor;
     self.sdkProgress.trackTintColor = UIColor.systemGray5Color;
@@ -360,15 +502,16 @@ static NSString *L(NSString *english) {
     self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,editTools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12],
         [stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12],
         [stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12],
-        [self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25],
+        self.logHeight,
         [self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60]
     ]];
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
@@ -377,6 +520,9 @@ static NSString *L(NSString *english) {
 }
 - (void)applyLanguage {
     self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
+    self.undoButton.accessibilityLabel=L(@"Undo"); self.redoButton.accessibilityLabel=L(@"Redo");
+    self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
+    [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
     [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
@@ -418,6 +564,7 @@ static NSString *L(NSString *english) {
         if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
     } else self.drafts[self.activeMode] = self.editor.text;
     self.activeMode = sender.selectedSegmentIndex;
+    self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
     self.projectBar.hidden = self.activeMode!=5;
     [self updateProjectLabel]; [self highlight:self.editor];
@@ -440,6 +587,7 @@ static NSString *L(NSString *english) {
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
+    [self refreshUndo];
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
     NSURL *sdk = self.sdkURL;
@@ -467,6 +615,7 @@ static NSString *L(NSString *english) {
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
+                [self refreshUndo];
             });
         }
     });
@@ -500,6 +649,7 @@ static NSString *L(NSString *english) {
     self.projectsButton.enabled = !busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
+    [self refreshUndo];
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
     if (busy) self.exportButton.enabled = NO;
     else self.exportButton.enabled = self.exportFiles.count > 0;
@@ -756,6 +906,7 @@ static NSString *L(NSString *english) {
 - (void)showProjectFile:(NSString *)name {
     [self closeCodeSearch];
     self.currentFile=name; self.editor.text=self.projectSources[name];
+    self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     self.exportFiles=nil; self.exportButton.enabled=NO;
