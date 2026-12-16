@@ -1,9 +1,13 @@
-name: Swift Lab 0.1 - Native Frontend Experiment
+name: ipmlxd v5.6 - Unified Clang and Swift
 on:
   workflow_dispatch:
   push:
     paths:
+      - 'Sources/**'
+      - 'Scripts/**'
+      - 'Tests/**'
       - 'SwiftExperiment/**'
+      - '.github/workflows/build.yml'
       - '.github/workflows/swift-experiment.yml'
 permissions:
   contents: read
@@ -11,7 +15,10 @@ concurrency:
   group: swift-lab-native
   cancel-in-progress: true
 jobs:
-  native-probe:
+  base:
+    uses: ./.github/workflows/build.yml
+  unified:
+    needs: base
     runs-on: xcode-27
     timeout-minutes: 350
     env:
@@ -90,12 +97,16 @@ jobs:
         run: |
           set -o pipefail
           bash swift-upstream/scripts/build-ios.sh ios 2>&1 | tee swift-ios.log
-      - name: Package static toolchain and standalone device probe
+      - name: Download internally built base application
+        uses: actions/download-artifact@v4
+        with:
+          name: ipmlxd-base-for-unified
+          path: base-ipa
+      - name: Embed Swift compiler framework in the existing app
         shell: bash
         run: |
           set -o pipefail
-          bash swift-upstream/scripts/package-toolchain.sh ios 2>&1 | tee swift-package.log
-          SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-probe.sh 2>&1 | tee -a swift-package.log
+          SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-probe.sh "$GITHUB_WORKSPACE/base-ipa/ipmlxd-unsigned.ipa" 2>&1 | tee swift-package.log
       - name: Upload diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,9 +117,9 @@ jobs:
             swift-ios.log
             swift-package.log
           if-no-files-found: ignore
-      - name: Upload experimental unsigned IPA
+      - name: Upload unified unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ipmlxd-swift-lab-unsigned
-          path: swift-probe-dist/ipmlxd-swift-lab-unsigned.ipa
+          name: ipmlxd-unified-unsigned
+          path: unified-dist/ipmlxd-unified-unsigned.ipa
           if-no-files-found: error
