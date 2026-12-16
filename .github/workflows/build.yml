@@ -1,4 +1,4 @@
-name: Baseline v5.1 Code Search
+name: Baseline v5.2 Russian and English
 on:
   workflow_dispatch:
   push:
