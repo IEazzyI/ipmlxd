@@ -92,5 +92,5 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert 'Payload/ipmlxd.app/Frameworks/IPMLXDSwiftCompiler.framework/IPMLXDSwiftCompiler' in z.namelist()
     p=plistlib.loads(z.read('Payload/ipmlxd.app/Info.plist'))
     assert p['CFBundleIdentifier']=='com.ipmlxd.lab'
-    assert p['CFBundleShortVersionString']=='0.5.6'
+    assert p['CFBundleShortVersionString']=='0.5.7'
 PY
