@@ -23,7 +23,10 @@ concurrency:
 jobs:
   base:
     uses: ./.github/workflows/build.yml
+    with:
+      reuse_swift: ${{ inputs.rebuild_swift != true }}
   unified:
+    if: inputs.rebuild_swift == true
     needs: base
     runs-on: xcode-27
     timeout-minutes: 350
@@ -34,7 +37,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check matching host toolchain and sample Swift targets
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -euxo pipefail
@@ -59,7 +61,6 @@ jobs:
           done
           echo "Host cross-target smoke check passed; this is NOT device compiler validation."
       - name: Check resources for native toolchain build
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -euxo pipefail
@@ -73,7 +74,6 @@ jobs:
             exit 1
           fi
       - name: Fetch pinned upstream sources
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -euxo pipefail
@@ -97,13 +97,11 @@ jobs:
           git -C swift apply "$GITHUB_WORKSPACE/swift-upstream/patches/swift-0001-compiler-swiftsyntax-static-option.patch"
           git -C llvm-project apply "$GITHUB_WORKSPACE/swift-upstream/patches/llvm-0001-lld-macho-remove-platform-killswitch.patch"
       - name: Build native host bootstrap tools
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -o pipefail
           bash swift-upstream/scripts/build-host.sh 2>&1 | tee swift-host.log
       - name: Cross-build Swift frontend and LLVM for iPhone
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -o pipefail
@@ -114,27 +112,10 @@ jobs:
           name: ipmlxd-base-for-unified
           path: base-ipa
       - name: Embed Swift compiler framework in the existing app
-        if: inputs.rebuild_swift == true
         shell: bash
         run: |
           set -o pipefail
           SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-probe.sh "$GITHUB_WORKSPACE/base-ipa/ipmlxd-unsigned.ipa" 2>&1 | tee swift-package.log
-      - name: Reuse verified native Swift module from v5.6
-        if: inputs.rebuild_swift != true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p prior-ipa
-          curl --fail --silent --show-error --location --retry 3 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/IEazzyI/ipmlxd/actions/artifacts/17028233341/zip" \
-            -o prior-ipa/artifact.zip
-          echo '36a1163c7213dd35a5d488a479ae0d5cff17813f7fc090980386606d1aab3188  prior-ipa/artifact.zip' | shasum -a 256 -c
-          unzip -q prior-ipa/artifact.zip -d prior-ipa
-          bash SwiftExperiment/reuse-compiler.sh base-ipa/ipmlxd-unsigned.ipa prior-ipa/ipmlxd-unified-unsigned.ipa 2>&1 | tee swift-package.log
       - name: Upload diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
