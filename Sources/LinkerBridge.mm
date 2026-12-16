@@ -4,6 +4,10 @@
 #include <mach-o/loader.h>
 #include <mach/machine.h>
 #include <string>
+#include "llvm/ADT/SmallVector.h"
+#include <iterator>
+
+static bool linkerUsable = true;
 
 LLD_HAS_DRIVER(macho)
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
@@ -17,9 +21,8 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
     NSString *b = CompileSource(second, dir, 1, @"link-helper");
     NSString *result = [NSString stringWithFormat:@"%@\n%@", a, b];
     if ([a hasPrefix:@"PASS:"] && [b hasPrefix:@"PASS:"]) {
-        static bool usable = true;
-        if (!usable) {
-            result = [result stringByAppendingString:@"\nFAIL: Restart the app before using LLD again."];
+        if (!linkerUsable) {
+            result = [@"FAIL: Restart the app before using LLD again.\n" stringByAppendingString:result];
         } else {
             NSURL *main = [dir URLByAppendingPathComponent:@"link-main.o"];
             NSURL *helper = [dir URLByAppendingPathComponent:@"link-helper.o"];
@@ -32,7 +35,7 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
             llvm::raw_string_ostream stdoutOS(log), stderrOS(errors);
             auto status = lld::lldMain(args, stdoutOS, stderrOS,
                                        {{lld::Darwin, &lld::macho::link}});
-            usable = status.canRunAgain;
+            linkerUsable = status.canRunAgain;
             stdoutOS.flush(); stderrOS.flush();
             NSData *data = status.retCode == 0 ? [NSData dataWithContentsOfURL:out] : nil;
             struct mach_header_64 h = {};
@@ -49,11 +52,42 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
                 NSString *msg = [[NSString alloc] initWithBytes:all.data() length:all.size() encoding:NSUTF8StringEncoding];
                 if (msg) result = [result stringByAppendingFormat:@"\n%@", msg];
             }
-            if (!usable) result = [result stringByAppendingString:@"\nLLD requires an app restart before another link."];
+            if (!linkerUsable) result = [result stringByAppendingString:@"\nLLD requires an app restart before another link."];
         }
     } else {
         result = [@"FAIL: One or both C sources failed.\n" stringByAppendingString:result];
     }
     [result writeToURL:[dir URLByAppendingPathComponent:@"link-result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
+}
+
+NSString *LinkUIKitApp(NSURL *object, NSURL *out, NSURL *sdk) {
+    if (!linkerUsable) return @"FAIL: Restart the app before using LLD again.";
+    [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
+    NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
+    NSString *libs = [sdk.path stringByAppendingPathComponent:@"usr/lib"];
+    const char *args[] = {"ld64.lld", "-arch", "arm64", "-platform_version", "ios",
+        "16.0", "16.0", "-e", "_main", "-syslibroot", sdk.fileSystemRepresentation,
+        "-o", out.fileSystemRepresentation, object.fileSystemRepresentation,
+        "-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
+        "-framework", "UIKit", "-framework", "Foundation", "-lobjc", "-lSystem"};
+    std::string log, errors;
+    llvm::raw_string_ostream os(log), es(errors);
+    auto status = lld::lldMain(args, os, es, {{lld::Darwin, &lld::macho::link}});
+    linkerUsable = status.canRunAgain;
+    os.flush(); es.flush();
+    NSData *data = status.retCode == 0 ? [NSData dataWithContentsOfURL:out] : nil;
+    struct mach_header_64 h = {};
+    if (data.length >= sizeof(h)) [data getBytes:&h length:sizeof(h)];
+    bool valid = status.retCode == 0 && h.magic == MH_MAGIC_64 &&
+                 h.cputype == CPU_TYPE_ARM64 && h.filetype == MH_EXECUTE;
+    if (!valid) [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
+    NSString *summary = valid ? [NSString stringWithFormat:@"PASS: UIKit Mach-O, %lu bytes", (unsigned long)data.length] :
+        [NSString stringWithFormat:@"FAIL: UIKit link (exit %d).", status.retCode];
+    std::string all = log + errors;
+    if (!all.empty()) {
+        NSString *msg = [[NSString alloc] initWithBytes:all.data() length:all.size() encoding:NSUTF8StringEncoding];
+        if (msg) summary = [summary stringByAppendingFormat:@"\n%@", msg];
+    }
+    return summary;
 }
