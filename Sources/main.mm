@@ -87,6 +87,10 @@ cleanup:
 @property (nonatomic) BOOL sdkInstalling;
 @property (nonatomic) BOOL sdkAutoAttempted;
 @property (nonatomic) BOOL sdkAutomaticDownload;
+@property (nonatomic, strong) UIStackView *sdkProgressPanel;
+@property (nonatomic, strong) UIProgressView *sdkProgress;
+@property (nonatomic, strong) UILabel *sdkProgressLabel;
+@property (nonatomic, strong) UIActivityIndicatorView *sdkSpinner;
 @property (nonatomic, strong) UILabel *helperLabel;
 @property (nonatomic, strong) UILabel *sourceLabel;
 @end
@@ -163,9 +167,29 @@ cleanup:
     [self.projectsButton addTarget:self action:@selector(projects:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton]];
     tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually;
+    self.sdkProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.sdkProgress.progressTintColor = UIColor.systemBlueColor;
+    self.sdkProgress.trackTintColor = UIColor.systemGray5Color;
+    self.sdkProgress.hidden = YES;
+    self.sdkProgressLabel = [UILabel new];
+    self.sdkProgressLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.sdkProgressLabel.textColor = UIColor.secondaryLabelColor;
+    self.sdkProgressLabel.numberOfLines = 2;
+    self.sdkSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    self.sdkSpinner.hidesWhenStopped = YES;
+    UIStackView *progressStatus = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkSpinner,self.sdkProgressLabel]];
+    progressStatus.axis = UILayoutConstraintAxisHorizontal;
+    progressStatus.alignment = UIStackViewAlignmentCenter;
+    progressStatus.spacing = 8;
+    self.sdkProgressPanel = [[UIStackView alloc] initWithArrangedSubviews:@[progressStatus,self.sdkProgress]];
+    self.sdkProgressPanel.axis = UILayoutConstraintAxisVertical;
+    self.sdkProgressPanel.spacing = 6;
+    self.sdkProgressPanel.hidden = YES;
+    [self.sdkProgressPanel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [self.sdkProgressPanel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,tools,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,tools,self.sdkProgressPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -225,8 +249,25 @@ cleanup:
     NSURL *base = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
     return [base URLByAppendingPathComponent:@"SDKs" isDirectory:YES];
 }
+- (void)showSDKProgress:(NSString *)message fraction:(double)fraction {
+    self.sdkProgressPanel.hidden = NO;
+    self.sdkProgressLabel.text = message;
+    BOOL determinate = fraction >= 0.0;
+    self.sdkProgress.hidden = !determinate;
+    if (determinate) {
+        [self.sdkSpinner stopAnimating];
+        [self.sdkProgress setProgress:(float)MIN(1.0,MAX(0.0,fraction)) animated:NO];
+    } else {
+        [self.sdkSpinner startAnimating];
+    }
+}
 - (void)setSDKBusy:(BOOL)busy {
     self.sdkInstalling = busy;
+    if (!busy) {
+        [self.sdkSpinner stopAnimating];
+        self.sdkProgressPanel.hidden = YES;
+        [self.sdkProgress setProgress:0 animated:NO];
+    }
     self.runButton.enabled = !busy; self.mode.enabled = !busy;
     self.projectsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
@@ -282,6 +323,7 @@ cleanup:
     self.sdkSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
     self.sdkTask = [self.sdkSession downloadTaskWithURL:url];
     [self setSDKBusy:YES];
+    [self showSDKProgress:@"Connecting to SDK server..." fraction:-1];
     self.logView.text = @"Automatically downloading iPhoneOS 18.4 SDK (airnativeextensions.com)...";
     [self.sdkTask resume];
 }
@@ -310,9 +352,12 @@ cleanup:
     if (total > 512LL*1024*1024 || expected > 512LL*1024*1024) {
         self.sdkDownloadRejected = YES; [task cancel]; return;
     }
-    self.logView.text = expected > 0 ?
-        [NSString stringWithFormat:@"Downloading SDK: %.1f / %.1f MB (%.0f%%)", total/1048576.0, expected/1048576.0, 100.0*total/expected] :
-        [NSString stringWithFormat:@"Downloading SDK: %.1f MB", total/1048576.0];
+    double fraction = expected > 0 ? MIN(1.0, MAX(0.0, (double)total / expected)) : -1.0;
+    NSString *message = expected > 0 ?
+        [NSString stringWithFormat:@"SDK: %.1f / %.1f MiB (%.0f%%)", total/1048576.0, expected/1048576.0, 100.0*fraction] :
+        [NSString stringWithFormat:@"Downloading SDK: %.1f MiB", total/1048576.0];
+    [self showSDKProgress:message fraction:fraction];
+    self.logView.text = message;
 }
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
     if (task != self.sdkTask) return;
@@ -327,6 +372,7 @@ cleanup:
         [self finishSDK:nil message:[NSString stringWithFormat:@"FAIL: %@",error.localizedDescription]]; return;
     }
     self.sdkTask = nil; [self setSDKBusy:YES];
+    [self showSDKProgress:@"Extracting and validating SDK..." fraction:-1];
     self.logView.text = @"Extracting and validating SDK...";
     NSURL *root = [self sdkRoot];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -349,7 +395,9 @@ cleanup:
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url || self.sdkInstalling) return;
-    [self setSDKBusy:YES]; self.logView.text = @"Importing SDK locally...";
+    [self setSDKBusy:YES];
+    [self showSDKProgress:@"Importing SDK from Files..." fraction:-1];
+    self.logView.text = @"Importing SDK locally...";
     NSURL *root = [self sdkRoot];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
