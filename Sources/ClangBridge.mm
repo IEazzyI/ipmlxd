@@ -47,11 +47,12 @@ public:
 };
 }
 
-NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSString *stem) {
+NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {
+    BOOL objc = language == 5;
     BOOL cpp = language == 2 || language == 3;
     const char *standard = language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
-    NSString *label = language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
-    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:cpp ? @".cpp" : @".c"]];
+    NSString *label = objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
+    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objc ? @".m" : cpp ? @".cpp" : @".c"]];
     NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtURL:out error:nullptr];
@@ -75,14 +76,29 @@ NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSStri
             compiler.setInvocation(invocation);
             compiler.createDiagnostics(new LabDiagnostics(diagnostics), true);
             const char *baseArgs[] = {
-                "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", cpp ? "c++" : "c",
-                standard, "-ffreestanding", "-nobuiltininc", "-nostdsysteminc",
+                "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", objc ? "objective-c" : cpp ? "c++" : "c",
+                standard,
                 "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
                 "-ferror-limit", "20", "-o", out.fileSystemRepresentation
             };
             llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
             if (cpp) args.push_back("-fno-rtti");
+            NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClangResources"];
+            NSString *builtins = [resource stringByAppendingPathComponent:@"include"];
+            NSString *headers = [sdk.path stringByAppendingPathComponent:@"usr/include"];
+            NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
+            if (sdk && objc) {
+                const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fobjc-arc", "-fblocks",
+                    "-isysroot", sdk.fileSystemRepresentation, "-resource-dir", resource.fileSystemRepresentation,
+                    "-isystem", builtins.fileSystemRepresentation, "-isystem", headers.fileSystemRepresentation,
+                    "-F", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
+                args.append(std::begin(extra), std::end(extra));
+            } else {
+                args.push_back("-ffreestanding");
+                args.push_back("-nobuiltininc");
+                args.push_back("-nostdsysteminc");
+            }
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
@@ -108,4 +124,8 @@ NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSStri
     }
     [result writeToURL:[dir URLByAppendingPathComponent:[stem stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
+}
+
+NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSString *stem) {
+    return CompileWithSDK(source, dir, language, stem, nil);
 }
