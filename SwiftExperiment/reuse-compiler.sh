@@ -19,7 +19,7 @@ FW="Frameworks/IPMLXDSwiftCompiler.framework"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$OLD/Info.plist")" = com.ipmlxd.lab
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OLD/Info.plist")" = 0.5.6
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = com.ipmlxd.lab
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = 0.5.8
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = 0.5.9
 test -f "$APP/ipmlxd"
 test -f "$OLD/$FW/IPMLXDSwiftCompiler"
 test -f "$OLD/SwiftResources/clang/include/stddef.h"
@@ -46,7 +46,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert prefix+'Frameworks/IPMLXDSwiftCompiler.framework/IPMLXDSwiftCompiler' in z.namelist()
     p=plistlib.loads(z.read(prefix+'Info.plist'))
     assert p['CFBundleIdentifier']=='com.ipmlxd.lab'
-    assert p['CFBundleShortVersionString']=='0.5.8'
+    assert p['CFBundleShortVersionString']=='0.5.9'
     assert p['MinimumOSVersion']=='17.0'
-print('PASS: one fresh ipmlxd v0.5.8 app with byte-identical v5.6 Swift framework')
+print('PASS: one fresh ipmlxd v0.5.9 app with byte-identical v5.6 Swift framework')
 PY
