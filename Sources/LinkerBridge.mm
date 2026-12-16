@@ -61,19 +61,21 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
     return result;
 }
 
-NSString *LinkUIKitApp(NSURL *object, NSURL *out, NSURL *sdk) {
+NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
     if (!linkerUsable) return @"FAIL: Restart the app before using LLD again.";
     [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
     NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
     NSString *libs = [sdk.path stringByAppendingPathComponent:@"usr/lib"];
     const char *args[] = {"ld64.lld", "-arch", "arm64", "-platform_version", "ios",
         "16.0", "16.0", "-e", "_main", "-syslibroot", sdk.fileSystemRepresentation,
-        "-o", out.fileSystemRepresentation, object.fileSystemRepresentation,
+        "-o", out.fileSystemRepresentation,
         "-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
         "-framework", "UIKit", "-framework", "Foundation", "-lobjc", "-lSystem"};
+    llvm::SmallVector<const char *, 32> allArgs(std::begin(args), std::end(args));
+    for (NSURL *object in objects) allArgs.push_back(object.fileSystemRepresentation);
     std::string log, errors;
     llvm::raw_string_ostream os(log), es(errors);
-    auto status = lld::lldMain(args, os, es, {{lld::Darwin, &lld::macho::link}});
+    auto status = lld::lldMain(allArgs, os, es, {{lld::Darwin, &lld::macho::link}});
     linkerUsable = status.canRunAgain;
     os.flush(); es.flush();
     NSData *data = status.retCode == 0 ? [NSData dataWithContentsOfURL:out] : nil;
@@ -91,3 +93,5 @@ NSString *LinkUIKitApp(NSURL *object, NSURL *out, NSURL *sdk) {
     }
     return summary;
 }
+
+NSString *LinkUIKitApp(NSURL *object, NSURL *out, NSURL *sdk) { return LinkUIKitObjects(@[object],out,sdk); }
