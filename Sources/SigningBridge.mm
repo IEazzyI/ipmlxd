@@ -88,7 +88,8 @@ NSString *SignGeneratedIPA(NSURL *input,NSURL *output,NSData *p12,NSData *profil
     NSDictionary *prov=ReadProfile(profile,&reason);
     if(!prov)return [@"FAIL: " stringByAppendingString:reason];
     if(![prov[@"DeveloperCertificates"] containsObject:cert])return @"FAIL: Certificate is not included in the provisioning profile.";
-    if(![prov[@"ProvisionedDevices"] isKindOfClass:NSArray.class] && ![prov[@"ProvisionsAllDevices"] boolValue])return @"FAIL: Profile does not permit direct device distribution.";
+    BOOL allDevices=[prov[@"ProvisionsAllDevices"] isKindOfClass:NSNumber.class] && [prov[@"ProvisionsAllDevices"] boolValue];
+    if(!([prov[@"ProvisionedDevices"] isKindOfClass:NSArray.class] && [prov[@"ProvisionedDevices"] count]) && !allDevices)return @"FAIL: Profile does not permit direct device distribution.";
     NSDictionary *allowed=prov[@"Entitlements"];
     NSString *team=prov[@"TeamIdentifier"][0],*pattern=allowed[@"application-identifier"];
     if(![pattern isKindOfClass:NSString.class] || !team.length || !expectedBundle.length)return @"FAIL: Missing profile application identifier.";
@@ -111,6 +112,7 @@ NSString *SignGeneratedIPA(NSURL *input,NSURL *output,NSData *p12,NSData *profil
             NSURL *app=[stage URLByAppendingPathComponent:@"Payload/Demo.app" isDirectory:YES];
             NSDictionary *info=[NSDictionary dictionaryWithContentsOfURL:[app URLByAppendingPathComponent:@"Info.plist"]];
             if(![info[@"CFBundleIdentifier"] isEqual:expectedBundle] || ![info[@"CFBundleExecutable"] isEqual:@"Demo"]){result=@"FAIL: Generated IPA does not match the current project.";break;}
+            if(![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:[app URLByAppendingPathComponent:@"Demo"].path error:nullptr]){result=@"FAIL: Cannot set executable permissions.";break;}
             NSURL *p12URL=[stage URLByAppendingPathComponent:@"identity.p12"],*provURL=[stage URLByAppendingPathComponent:@"profile.mobileprovision"],*entURL=[stage URLByAppendingPathComponent:@"entitlements.plist"];
             NSData *ent=[NSPropertyListSerialization dataWithPropertyList:entitlements format:NSPropertyListXMLFormat_v1_0 options:0 error:nullptr];
             NSDataWritingOptions opts=NSDataWritingAtomic|NSDataWritingFileProtectionComplete;
@@ -121,8 +123,8 @@ NSString *SignGeneratedIPA(NSURL *input,NSURL *output,NSData *p12,NSData *profil
             ZBundle bundle;std::vector<std::string> empty;
             if(!bundle.SignFolder(&asset,app.fileSystemRepresentation,"","","",empty,empty,true,false,false,false)){result=@"FAIL: zsign could not sign the generated app.";break;}
             if(![fm fileExistsAtPath:[app URLByAppendingPathComponent:@"_CodeSignature/CodeResources"].path] || ![fm fileExistsAtPath:[app URLByAppendingPathComponent:@"embedded.mobileprovision"].path]){result=@"FAIL: Missing signed bundle files.";break;}
-            NSMutableDictionary *entries=[NSMutableDictionary dictionary];BOOL ok=YES;
-            NSDirectoryEnumerator *enumerator=[fm enumeratorAtURL:app includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLIsDirectoryKey,NSURLIsSymbolicLinkKey] options:0 errorHandler:^BOOL(NSURL *u,NSError *e){return NO;}];
+            NSMutableDictionary *entries=[NSMutableDictionary dictionary];__block BOOL ok=YES;
+            NSDirectoryEnumerator *enumerator=[fm enumeratorAtURL:app includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLIsDirectoryKey,NSURLIsSymbolicLinkKey] options:0 errorHandler:^BOOL(NSURL *u,NSError *e){ok=NO;return NO;}];
             for(NSURL *file in enumerator){
                 NSNumber *regular=nil,*directory=nil,*link=nil;
                 [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];[file getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nullptr];
