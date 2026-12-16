@@ -1,4 +1,4 @@
-name: ipmlxd v6.2 - Project Navigator and Settings
+name: ipmlxd v6.3 - Live Preview and Local Signing
 on:
   workflow_dispatch:
     inputs:
