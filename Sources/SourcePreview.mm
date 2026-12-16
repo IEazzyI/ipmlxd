@@ -3,7 +3,7 @@
 // Restricted source preview. It never evaluates Objective-C or Swift, invokes
 // user selectors, loads user dylibs, or attempts to simulate arbitrary code.
 static NSArray<NSTextCheckingResult *> *Matches(NSString *text, NSString *pattern) {
-    NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nullptr];
     return re ? [re matchesInString:text options:0 range:NSMakeRange(0,text.length)] : @[];
 }
 static NSString *Capture(NSString *source,NSTextCheckingResult *m,NSUInteger i) {
