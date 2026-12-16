@@ -1399,11 +1399,11 @@ static NSString *L(NSString *english) {
     view.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:view]; UILayoutGuide *g=vc.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[view.topAnchor constraintEqualToAnchor:g.topAnchor],[view.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[view.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[view.trailingAnchor constraintEqualToAnchor:g.trailingAnchor]]];
     __block BOOL collapsed=YES; __weak UITextView *weakView=view; __weak UIViewController *weakVC=vc;
-    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *action){
+    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") image:nil primaryAction:[UIAction actionWithTitle:L(@"Expand") image:nil identifier:nil handler:^(__kindof UIAction *action){
         collapsed=!collapsed; weakView.text=collapsed ? folded : source;
         weakVC.navigationItem.leftBarButtonItem.title=L(collapsed ? @"Expand" : @"Fold");
         [weakView scrollRangeToVisible:NSMakeRange(MIN(block.location,weakView.text.length),0)];
-    }]];
+    }] menu:nil];
     vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
     [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:^{[view scrollRangeToVisible:NSMakeRange(MIN(block.location,folded.length),0)];}];
 }
@@ -1556,7 +1556,7 @@ static NSString *L(NSString *english) {
     if ([kind isEqual:@"Counter"]) {
         UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:@"Count: 0" forState:UIControlStateNormal];
         __block NSInteger count=0; __weak UIButton *weak=button;
-        [button addAction:[UIAction actionWithHandler:^(__kindof UIAction *a){count++;[weak setTitle:[NSString stringWithFormat:@"Count: %ld",(long)count] forState:UIControlStateNormal];}] forControlEvents:UIControlEventTouchUpInside];
+        [button addAction:[UIAction actionWithTitle:@"Count" image:nil identifier:nil handler:^(__kindof UIAction *a){count++;[weak setTitle:[NSString stringWithFormat:@"Count: %ld",(long)count] forState:UIControlStateNormal];}] forControlEvents:UIControlEventTouchUpInside];
         sample=button;
     } else {
         UILabel *label=[UILabel new];label.text=@"Built on iPhone!";label.textAlignment=NSTextAlignmentCenter; sample=label;
