@@ -17,6 +17,9 @@
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Format/Format.h"
+#include "clang/Tooling/Core/Replacement.h"
+#include "llvm/Support/Error.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include <iterator>
@@ -143,4 +146,16 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
 
 NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSString *stem) {
     return CompileWithSDK(source, dir, language, stem, nil);
+}
+
+NSString *FormatNativeSource(NSString *source, BOOL objc) {
+    NSData *bytes=[source dataUsingEncoding:NSUTF8StringEncoding];
+    if (!bytes.length || bytes.length>2*1024*1024) return source;
+    llvm::StringRef input((const char *)bytes.bytes,bytes.length);
+    auto style=clang::format::getLLVMStyle(objc ? clang::format::FormatStyle::LK_ObjC : clang::format::FormatStyle::LK_Cpp);
+    style.SortIncludes=clang::format::FormatStyle::SI_Never;
+    auto replacements=clang::format::reformat(style,input,{clang::tooling::Range(0,(unsigned)input.size())},objc ? "file.m" : "file.cpp");
+    auto result=clang::tooling::applyAllReplacements(input,replacements);
+    if (!result) { llvm::consumeError(result.takeError()); return nil; }
+    return [[NSString alloc] initWithBytes:result->data() length:result->size() encoding:NSUTF8StringEncoding];
 }
