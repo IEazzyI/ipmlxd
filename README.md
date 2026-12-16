@@ -1,4 +1,4 @@
-# ipmlxd — Compiler Lab v4.1 (experimental)
+# ipmlxd — Compiler Lab v4.2 (experimental)
 
 Native LLVM, Clang and Mach-O LLD 19.1.7 for stock iOS ARM64 (iOS 16+). No JIT, compiler subprocesses or execution of generated code inside the lab.
 
@@ -8,7 +8,7 @@ Native LLVM, Clang and Mach-O LLD 19.1.7 for stock iOS ARM64 (iOS 16+). No JIT, 
 - Build #13: C++17 -> 472 bytes, C++20 -> 376 bytes, and LLD linked two C objects into a 32,976-byte MH_EXECUTE on the user's iPhone 15 Pro Max.
 
 ## New UIKit experiment
-1. Obtain an authorized device iPhoneOS SDK (preferably 18.5). Use SDK Manager -> Download ZIP from URL, enter a trusted HTTPS URL, or choose Import ZIP or folder in Files. No download URL is hardcoded. A simulator SDK is not supported.
+1. On launch, if no SDK is installed, the app automatically tries the iPhoneOS 18.4 ZIP from resources.airnativeextensions.com (third-party, not Apple; no verified publisher signature or pinned digest). If download or validation fails, choose Import SDK to select an authorized ZIP or SDK folder from Files. A simulator SDK is not supported. The download can be cancelled. No URL entry is required. The automatic attempt is made once per app launch while no SDK is installed.
 2. The app downloads with progress and cancellation, extracts ZIP32 stored/deflated archives into a private staging directory, checks CRCs, rejects escaping paths and unsafe symbolic links, and checks the expected SDK structure. ZIP limit: 512 MiB, extracted total: 1.5 GiB, individual entry: 128 MiB. The SDK can be at the archive root or one directory below. Structural and CRC checks are not authenticity checks: use only trusted SDK sources. The installed SDK remains in Application Support across in-place updates with the same app data container; deleting or reinstalling as a different app can remove it. The SDK is not bundled or distributed by this project.
 3. Select UIKit, keep the example Objective-C source and tap Build IPA. Clang uses the SDK and bundled open-source Clang headers; LLD links UIKit/Foundation/libobjc/libSystem. The app writes a local Demo-unsigned.ipa with Payload/Demo.app/Demo and Info.plist.
 4. Export the IPA, sign it with your normal authorized installation method, install, and check for the text "Built on iPhone!". The generated archive is not provisioned or distribution-signed. This whole new path requires device testing.
