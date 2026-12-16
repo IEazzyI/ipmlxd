@@ -254,7 +254,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"New from template": @"Новый по шаблону",
             @"Preview": @"Preview",
             @"Live source preview": @"Предпросмотр исходника",
-            @"Approximate UIKit preview, no code execution.": @"Приблизительный UIKit-предпросмотр, без выполнения кода.",
+            @"Interactive preview · simulated actions, no user-code execution.": @"Интерактивный предпросмотр · имитация действий, без выполнения кода.",
             @"Refresh preview": @"Обновить предпросмотр",
             @"Preview theme": @"Тема предпросмотра",
             @"Expand preview": @"Развернуть предпросмотр",
@@ -922,9 +922,9 @@ static NSString *L(NSString *english) {
     self.preferencesScroll.hidden=!settings;
     self.navigatorHeight.active=tree;
     self.navigatorPanel.hidden=!tree;
-    self.previewHeight.active=preview && !self.previewExpanded;
+    self.previewHeight.active=preview && !self.previewExpanded && !self.keyboardVisible;
     self.previewPanel.hidden=!preview;
-    self.editor.hidden=settings || (preview && self.previewExpanded);
+    self.editor.hidden=settings || (preview && (self.previewExpanded || self.keyboardVisible));
     BOOL link=self.activeMode==4 && !settings;
     self.equalEditors.active=link;
     self.helper.hidden=!link; self.sourceLabel.hidden=!link; self.helperLabel.hidden=!link;
@@ -934,6 +934,7 @@ static NSString *L(NSString *english) {
 - (void)selectWorkspaceTab:(NSInteger)tab {
     if(tab<0 || tab>4 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
     if(tab!=0) [self hideCodeKeyboard:nil];
+    if(tab!=4) [self.previewHost endEditing:YES];
     if(self.activeMode==5 && self.editor.editable) {
         [self captureProjectEdit]; if(![self saveProject]) return;
     }
@@ -955,7 +956,8 @@ static NSString *L(NSString *english) {
 - (void)dockPreviewTapped:(UIButton *)sender { [self selectWorkspaceTab:4]; }
 - (void)reloadSourcePreview {
     if(self.workspaceTab!=4 || self.activeMode!=5 || !self.previewHost) return;
-    self.previewTitle.text=L(@"Live source preview");self.previewNote.text=L(@"Approximate UIKit preview, no code execution.");
+    self.previewTitle.text=L(@"Live source preview");self.previewNote.text=L(@"Interactive preview · simulated actions, no user-code execution.");
+    [self.previewHost endEditing:YES];
     for(UIView *child in [self.previewHost.subviews copy]) [child removeFromSuperview];
     UIView *content=CreateSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI());
     content.translatesAutoresizingMaskIntoConstraints=NO;[self.previewHost addSubview:content];
@@ -969,7 +971,7 @@ static NSString *L(NSString *english) {
 - (void)previewRefresh:(UIButton *)sender { [self reloadSourcePreview]; }
 - (void)previewThemeTapped:(UIButton *)sender { self.previewDark=!self.previewDark;[self reloadSourcePreview]; }
 - (void)previewExpandTapped:(UIButton *)sender {
-    [self hideCodeKeyboard:nil];self.previewExpanded=!self.previewExpanded;
+    [self hideCodeKeyboard:nil];[self.previewHost endEditing:YES];self.previewExpanded=!self.previewExpanded;
     [sender setImage:[UIImage systemImageNamed:self.previewExpanded ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];[self refreshWorkspaceVisibility];
 }
 - (UIScrollView *)workspaceScrollWithRows:(UIStackView **)rows {
@@ -1689,7 +1691,7 @@ static NSString *L(NSString *english) {
     self.navigatorPanel=[[UIStackView alloc] initWithArrangedSubviews:@[treeHeader,treeScroll]];self.navigatorPanel.axis=UILayoutConstraintAxisVertical;self.navigatorPanel.spacing=2;self.navigatorPanel.backgroundColor=[self workspaceColor:1];self.navigatorPanel.layer.cornerRadius=12;self.navigatorPanel.layoutMarginsRelativeArrangement=YES;self.navigatorPanel.layoutMargins=UIEdgeInsetsMake(4,8,4,8);self.navigatorPanel.hidden=YES;
     UIStackView *settingsRows=nil;self.preferencesScroll=[self workspaceScrollWithRows:&settingsRows];self.preferencesRows=settingsRows;self.preferencesRows.spacing=6;self.preferencesScroll.hidden=YES;
     self.previewTitle=[UILabel new];self.previewTitle.text=L(@"Live source preview");self.previewTitle.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    self.previewNote=[UILabel new];self.previewNote.text=L(@"Approximate UIKit preview, no code execution.");self.previewNote.font=[UIFont systemFontOfSize:11];self.previewNote.numberOfLines=2;self.previewNote.textColor=UIColor.secondaryLabelColor;
+    self.previewNote=[UILabel new];self.previewNote.text=L(@"Interactive preview · simulated actions, no user-code execution.");self.previewNote.font=[UIFont systemFontOfSize:11];self.previewNote.numberOfLines=3;self.previewNote.textColor=UIColor.secondaryLabelColor;
     NSMutableArray *previewControls=[NSMutableArray arrayWithObject:self.previewTitle];
     NSArray *symbols=@[@"arrow.clockwise",@"circle.lefthalf.filled",@"arrow.up.left.and.arrow.down.right"];
     NSArray *actions=@[NSStringFromSelector(@selector(previewRefresh:)),NSStringFromSelector(@selector(previewThemeTapped:)),NSStringFromSelector(@selector(previewExpandTapped:))];
