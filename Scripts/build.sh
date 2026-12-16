@@ -26,7 +26,7 @@ else
   echo "ccache unavailable; continuing without compiler object cache"
 fi
 cmake -S upstream/llvm -B build-host "${COMMON[@]}"
-cmake --build build-host --target llvm-tblgen clang-tblgen --parallel "$JOBS"
+cmake --build build-host --target llvm-tblgen clang-tblgen clang-resource-headers --parallel "$JOBS"
 # LLVM releases may split the minimal TableGen tool from the full executable.
 if ninja -C build-host -t targets all | grep -E "^llvm-min-tblgen:" >/dev/null; then
   cmake --build build-host --target llvm-min-tblgen --parallel "$JOBS"
@@ -41,7 +41,11 @@ if [[ "$MODE" == --libraries-only ]]; then exit 0; fi
 rm -rf dist/Payload dist/ipmlxd-unsigned.ipa
 mkdir -p dist/Payload/ipmlxd.app
 APP="$ROOT/dist/Payload/ipmlxd.app"
-xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -std=c++17 -fno-rtti -fno-exceptions -Iupstream/llvm/include -Ibuild-ios/include -Iupstream/clang/include -Ibuild-ios/tools/clang/include -Iupstream/lld/include -Ibuild-ios/tools/lld/include Sources/main.mm Sources/ClangBridge.mm Sources/LinkerBridge.mm -Wl,-dead_strip build-ios/lib/liblldMachO.a build-ios/lib/liblldCommon.a build-ios/lib/libclang*.a build-ios/lib/libLLVM*.a -framework UIKit -framework Foundation -framework CoreFoundation -o "$APP/ipmlxd"
+xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -std=c++17 -fno-rtti -fno-exceptions -Iupstream/llvm/include -Ibuild-ios/include -Iupstream/clang/include -Ibuild-ios/tools/clang/include -Iupstream/lld/include -Ibuild-ios/tools/lld/include Sources/main.mm Sources/ClangBridge.mm Sources/LinkerBridge.mm Sources/AppBuilder.mm -Wl,-dead_strip build-ios/lib/liblldMachO.a build-ios/lib/liblldCommon.a build-ios/lib/libclang*.a build-ios/lib/libLLVM*.a -framework UIKit -framework Foundation -framework CoreFoundation -framework UniformTypeIdentifiers -lz -o "$APP/ipmlxd"
+mkdir -p "$APP/ClangResources/include"
+RESOURCE_HEADERS="$ROOT/build-host/lib/clang/19/include"
+test -f "$RESOURCE_HEADERS/stddef.h"
+cp -R "$RESOURCE_HEADERS/." "$APP/ClangResources/include/"
 cp Sources/Info.plist "$APP/"
 plutil -lint "$APP/Info.plist"
 cp upstream/llvm/LICENSE.TXT "$APP/LLVM-LICENSE.txt"
