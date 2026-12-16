@@ -10,6 +10,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <sys/resource.h>
 
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
@@ -19,6 +21,9 @@ extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
+extern NSString *FormatNativeSource(NSString *, BOOL);
+extern NSArray<NSString *> *AvailableProjectFrameworks(void);
+extern BOOL ProjectResourceNameValid(NSString *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
@@ -206,6 +211,43 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
             @"Language": @"Язык",
+            @"Tools": @"Инструменты",
+            @"Complete": @"Дополнить",
+            @"Format source": @"Форматировать код",
+            @"Find in project": @"Поиск по проекту",
+            @"Go to definition": @"К определению",
+            @"Issues": @"Ошибки сборки",
+            @"Search": @"Искать",
+            @"Symbol": @"Символ",
+            @"No matches": @"Совпадений нет",
+            @"No build issues": @"Нет ошибок в последней сборке",
+            @"Source format is available for C, C++ and Objective-C.": @"Форматирование доступно для C, C++ и Objective-C.",
+            @"New from template": @"Новый по шаблону",
+            @"Blank UIKit": @"Пустой UIKit",
+            @"Counter": @"Счётчик",
+            @"Build configuration": @"Конфигурация сборки",
+            @"Frameworks": @"Фреймворки",
+            @"Resources": @"Ресурсы",
+            @"Add resource": @"Добавить ресурс",
+            @"Import local sources": @"Импорт локальных исходников",
+            @"Import GitHub Xcode ZIP": @"Импорт Xcode из GitHub",
+            @"Repository (owner/name)": @"Репозиторий (owner/name)",
+            @"Branch": @"Ветка",
+            @"Downloading public repository...": @"Загрузка публичного репозитория...",
+            @"Repository download failed": @"Не удалось загрузить репозиторий",
+            @"Project navigator": @"Навигатор проекта",
+            @"Source files (.m)": @"Исходники (.m)",
+            @"Headers (.h)": @"Заголовки (.h)",
+            @"Process monitor": @"Монитор процесса",
+            @"No resources": @"Нет ресурсов",
+            @"File added": @"Файл добавлен",
+            @"Invalid or duplicate file": @"Недопустимый или повторяющийся файл",
+            @"Import": @"Импорт",
+            @"Build configuration saved": @"Конфигурация сохранена",
+            @"No completions": @"Нет вариантов",
+            @"Open file": @"Открыть файл",
+            @"Format failed": @"Не удалось форматировать",
+            @"New project created": @"Новый проект создан",
             @"Import Swift SDK": @"Импорт Swift SDK",
             @"Swift SDK ready": @"Swift SDK готов",
             @"Swift SDK installed": @"Swift SDK установлен",
@@ -359,6 +401,12 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) NSLayoutConstraint *logHeight;
 @property (nonatomic) BOOL fullEditor;
 @property (nonatomic, weak) UITextView *lastEditor;
+@property (nonatomic, strong) UIButton *toolsButton;
+@property (nonatomic, copy) NSArray<NSDictionary *> *buildIssues;
+@property (nonatomic, strong) UILabel *monitorLabel;
+@property (nonatomic, strong) NSTimer *monitorTimer;
+@property (nonatomic) NSTimeInterval previousCPU;
+@property (nonatomic) NSTimeInterval previousSample;
 @property (nonatomic) NSInteger pickerPurpose; // 0 SDK, 1 project ZIP, 2 icon
 
 @end
@@ -391,10 +439,19 @@ static NSString *L(NSString *english) {
     NSRange all = NSMakeRange(0, storage.length);
     [storage beginEditing];
     [storage addAttribute:NSForegroundColorAttributeName value:UIColor.labelColor range:all];
+    [storage removeAttribute:NSUnderlineStyleAttributeName range:all];
+    [storage removeAttribute:NSUnderlineColorAttributeName range:all];
     NSRegularExpression *keywords = [NSRegularExpression regularExpressionWithPattern:@"\\b(int|void|char|long|bool|return|if|else|for|while|struct|class|template|typename|constexpr|consteval|auto|const|extern|static|define|i32|i64|ret|add|call|br|entry)\\b" options:0 error:nullptr];
     [keywords enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
+    for (NSDictionary *issue in self.buildIssues) {
+        if (![self issue:issue matchesView:view]) continue;
+        NSRange range=[self lineRange:[issue[@"line"] unsignedIntegerValue] inText:storage.string];
+        if (range.location==NSNotFound || !range.length) continue;
+        [storage addAttribute:NSUnderlineStyleAttributeName value:@(NSUnderlineStyleSingle|NSUnderlinePatternDot) range:range];
+        [storage addAttribute:NSUnderlineColorAttributeName value:UIColor.systemRedColor range:range];
+    }
     [storage endEditing];
     [view setNeedsLayout];
     [self refreshUndo];
@@ -438,7 +495,9 @@ static NSString *L(NSString *english) {
     [self.helper.findInteraction dismissFindNavigator];
 }
 - (void)textViewDidChange:(UITextView *)view {
+    self.buildIssues=nil;
     [self highlight:view];
+    if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
         [self captureProjectEdit];
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
@@ -537,7 +596,9 @@ static NSString *L(NSString *english) {
     self.historyButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
     [self.historyButton addTarget:self action:@selector(showHistory:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[self.undoButton,self.redoButton,self.historyButton]];
+    self.toolsButton=[UIButton buttonWithType:UIButtonTypeSystem]; [self.toolsButton setTitle:L(@"Tools") forState:UIControlStateNormal];
+    [self.toolsButton addTarget:self action:@selector(showEditorTools:) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[self.undoButton,self.redoButton,self.historyButton,self.toolsButton]];
     editTools.axis=UILayoutConstraintAxisHorizontal; editTools.distribution=UIStackViewDistributionFillEqually;
     [self refreshUndo];
     self.sdkProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
@@ -577,7 +638,8 @@ static NSString *L(NSString *english) {
     self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,editTools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
+    self.monitorLabel=[UILabel new]; self.monitorLabel.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium]; self.monitorLabel.textColor=UIColor.secondaryLabelColor; self.monitorLabel.hidden=YES;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,editTools,self.monitorLabel,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
@@ -598,6 +660,7 @@ static NSString *L(NSString *english) {
     self.undoButton.accessibilityLabel=L(@"Undo"); self.redoButton.accessibilityLabel=L(@"Redo");
     self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
     [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
+    [self.toolsButton setTitle:L(@"Tools") forState:UIControlStateNormal];
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
     [self refreshSDKButton];
@@ -638,6 +701,7 @@ static NSString *L(NSString *english) {
         [self captureProjectEdit];
         if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
     } else self.drafts[self.activeMode] = self.editor.text;
+    self.buildIssues=nil;
     self.activeMode = sender.selectedSegmentIndex;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
@@ -661,6 +725,8 @@ static NSString *L(NSString *english) {
     if (self.activeMode>=6 && (!SwiftCompilerPresent() || !SwiftSDKReady([self activeSwiftSDK]))) { self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : L(@"Swift SDK required. Select a compatible SDK."); return; }
     if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = L(@"FAIL: SDK not installed. Tap Import SDK."); return; }
     if (self.activeMode==5) { [self captureProjectEdit]; if (![self saveProject]) return; }
+    self.buildIssues=nil; [self highlight:self.editor]; [self highlight:self.helper];
+    self.toolsButton.enabled=NO;
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
@@ -691,7 +757,8 @@ static NSString *L(NSString *english) {
             if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
             [self recordBuild:result name:buildName started:started root:historyRoot];
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.fileButton.enabled=YES; self.settingsButton.enabled=YES;
+                self.fileButton.enabled=YES; self.settingsButton.enabled=YES; self.toolsButton.enabled=YES;
+                self.buildIssues=[self issuesFromLog:result]; [self highlight:self.editor]; if (!self.helper.hidden) [self highlight:self.helper];
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
@@ -739,7 +806,7 @@ static NSString *L(NSString *english) {
         self.sdkProgressPanel.hidden = YES;
         [self.sdkProgress setProgress:0 animated:NO];
     }
-    self.runButton.enabled = !busy; self.mode.enabled = !busy;
+    self.runButton.enabled = !busy; self.mode.enabled = !busy; self.toolsButton.enabled=!busy;
     self.projectsButton.enabled = !busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
@@ -871,6 +938,8 @@ static NSString *L(NSString *english) {
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
     if (purpose==1 || purpose==3) { [self importProjectZIP:url fromXcode:purpose==3]; return; }
     if (purpose==2) { [self importAppIcon:url]; return; }
+    if (purpose==5) { [self importResource:url]; return; }
+    if (purpose==6) { [self importLocalSources:urls]; return; }
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
@@ -979,6 +1048,7 @@ static NSString *L(NSString *english) {
     NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
     id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
     if (data && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=L(@"FAIL: Invalid project settings."); return NO; }
+    self.buildIssues=nil;
     self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
     [self activateUIKitFile:[fileName isKindOfClass:NSString.class] && sources[fileName] ? fileName : @"main.m"];
     [self rememberProjectSession];
@@ -1028,6 +1098,8 @@ static NSString *L(NSString *english) {
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"New from template") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showTemplates]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import GitHub Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self githubImport]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self pickProjectFile:3];
     }]];
@@ -1079,6 +1151,8 @@ static NSString *L(NSString *english) {
 - (void)projectFiles:(UIButton *)sender {
     [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Source files") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Project navigator") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showNavigator]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import local sources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self pickMoreFiles:6]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Add file (.m / .h)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"New source file") message:L(@"Example: Helper.m or Helper.h") preferredStyle:UIAlertControllerStyleAlert];
         [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) { field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; }];
@@ -1112,6 +1186,9 @@ static NSString *L(NSString *english) {
     for (NSUInteger i=0;i<keys.count;i++) {
         [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     }
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Build configuration") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showConfiguration]; }]];
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Frameworks") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showFrameworks]; }]];
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Resources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showResources]; }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"App icon") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self showIconMenu];
     }]];
@@ -1124,6 +1201,165 @@ static NSString *L(NSString *english) {
         self.exportFiles=nil; self.exportButton.enabled=NO;
     }]];
     [self presentViewController:form animated:YES completion:nil];
+}
+- (NSRange)lineRange:(NSUInteger)line inText:(NSString *)text {
+    if (!line || !text.length) return NSMakeRange(NSNotFound,0);
+    NSUInteger pos=0;
+    for (NSUInteger i=1;i<line;i++) {
+        if (pos>=text.length) return NSMakeRange(NSNotFound,0);
+        pos=NSMaxRange([text lineRangeForRange:NSMakeRange(pos,0)]);
+    }
+    return pos<text.length ? [text lineRangeForRange:NSMakeRange(pos,0)] : NSMakeRange(NSNotFound,0);
+}
+- (NSArray *)issuesFromLog:(NSString *)log {
+    NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:@"(?m)^([^\\r\\n]+?):([0-9]+):([0-9]+): (?:fatal )?error: ([^\\r\\n]+)" options:0 error:nullptr];
+    NSMutableArray *issues=[NSMutableArray array];
+    [regex enumerateMatchesInString:log options:0 range:NSMakeRange(0,log.length) usingBlock:^(NSTextCheckingResult *match,NSMatchingFlags flags,BOOL *stop){
+        if (!match || issues.count>=100) { *stop=YES; return; }
+        NSString *path=[log substringWithRange:[match rangeAtIndex:1]];
+        NSString *name=path.lastPathComponent;
+        [issues addObject:@{@"file":name,@"line":@([[log substringWithRange:[match rangeAtIndex:2]] integerValue]),@"message":[log substringWithRange:[match rangeAtIndex:4]]}];
+    }];
+    return issues;
+}
+- (BOOL)issue:(NSDictionary *)issue matchesView:(UITextView *)v {
+    NSString *file=issue[@"file"];
+    if (self.activeMode==5) return v==self.editor && [file isEqualToString:self.currentFile];
+    if (self.activeMode==4) return [file isEqualToString:v==self.helper ? @"link-helper.c" : @"link-main.c"];
+    if (self.activeMode>=6) return v==self.editor && [file isEqualToString:@"input.swift"];
+    NSString *stem=self.activeMode==1 ? @"output-c.c" : self.activeMode==2 ? @"output-cpp17.cpp" : @"output-cpp20.cpp";
+    return self.activeMode!=0 && v==self.editor && [file isEqualToString:stem];
+}
+- (void)jumpToRange:(NSRange)range inView:(UITextView *)v {
+    if (range.location==NSNotFound || NSMaxRange(range)>v.text.length) return;
+    self.lastEditor=v; v.selectedRange=range; [v scrollRangeToVisible:range];
+}
+- (void)showIssues {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Issues") message:self.buildIssues.count ? nil : L(@"No build issues") preferredStyle:UIAlertControllerStyleAlert];
+    for (NSDictionary *issue in self.buildIssues) {
+        NSString *title=[NSString stringWithFormat:@"%@:%@ %@",issue[@"file"],issue[@"line"],issue[@"message"]];
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            if (self.activeMode==5 && self.projectSources[issue[@"file"]]) { [self captureProjectEdit]; [self showProjectFile:issue[@"file"]]; }
+            UITextView *v=self.activeMode==4 && [issue[@"file"] isEqual:@"link-helper.c"] ? self.helper : self.editor;
+            if ([self issue:issue matchesView:v]) [self jumpToRange:[self lineRange:[issue[@"line"] unsignedIntegerValue] inText:v.text] inView:v];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)replaceEditorRange:(NSRange)range withText:(NSString *)text view:(UITextView *)v {
+    if (!v.editable || v.markedTextRange || NSMaxRange(range)>v.text.length) return;
+    UITextPosition *a=[v positionFromPosition:v.beginningOfDocument offset:range.location];
+    UITextPosition *b=[v positionFromPosition:a offset:range.length];
+    UITextRange *r=[v textRangeFromPosition:a toPosition:b]; if (!r) return;
+    [v replaceRange:r withText:text]; [self textViewDidChange:v];
+}
+- (void)completeCode {
+    UITextView *v=[self focusedCode]; if (!v.editable) return;
+    NSUInteger end=v.selectedRange.location,start=end;
+    NSString *text=v.text ?: @"";
+    NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy]; [chars addCharactersInString:@"_"];
+    while(start>0 && [chars characterIsMember:[text characterAtIndex:start-1]]) start--;
+    NSString *prefix=[text substringWithRange:NSMakeRange(start,end-start)];
+    NSMutableSet *words=[NSMutableSet setWithArray:@[@"int",@"void",@"return",@"const",@"struct",@"class",@"if",@"else",@"for",@"while",@"static",@"NSString",@"NSInteger",@"NSArray",@"NSDictionary",@"UIView",@"UILabel",@"UIButton",@"UIViewController",@"import",@"func",@"let",@"var",@"public",@"private",@"some",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
+    NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"\\b[A-Za-z_][A-Za-z0-9_]{1,79}\\b" options:0 error:nullptr];
+    NSArray *texts=self.activeMode==5 ? [self.projectSources.allValues arrayByAddingObject:text] : @[text];
+    for (NSString *body in texts) {
+        if (body.length>2*1024*1024) continue;
+        [re enumerateMatchesInString:body options:0 range:NSMakeRange(0,body.length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags f,BOOL *stop){
+            if(words.count>4000){*stop=YES;return;} if(m) [words addObject:[body substringWithRange:m.range]];
+        }];
+    }
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Complete") message:prefix preferredStyle:UIAlertControllerStyleAlert];
+    NSUInteger count=0;
+    for (NSString *word in [words.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![word hasPrefix:prefix] || [word isEqual:prefix] || count>=15) continue;
+        count++; [menu addAction:[UIAlertAction actionWithTitle:word style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            [self replaceEditorRange:NSMakeRange(start,end-start) withText:word view:v];
+        }]];
+    }
+    if (!count) menu.message=L(@"No completions");
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)formatCode {
+    if (self.activeMode==0 || self.activeMode>=6) { self.logView.text=L(@"Source format is available for C, C++ and Objective-C."); return; }
+    UITextView *v=[self focusedCode]; NSString *formatted=FormatNativeSource(v.text ?: @"",self.activeMode==5);
+    if (!formatted) { self.logView.text=L(@"Format failed"); return; }
+    if (![formatted isEqualToString:v.text]) [self replaceEditorRange:NSMakeRange(0,v.text.length) withText:formatted view:v];
+}
+- (void)searchCode:(BOOL)definition {
+    UITextView *v=[self focusedCode]; NSString *selected=v.selectedRange.length && NSMaxRange(v.selectedRange)<=v.text.length ? [v.text substringWithRange:v.selectedRange] : @"";
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){ f.text=selected; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSString *q=prompt.textFields.firstObject.text; if(!q.length || q.length>200) return;
+        [self captureProjectEdit];
+        NSDictionary *sources=self.activeMode==5 ? self.projectSources : self.activeMode==4 ? @{@"main.c":self.editor.text,@"helper.c":self.helper.text} : @{@"current":v.text ?: @""};
+        UIAlertController *results=[UIAlertController alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:q preferredStyle:UIAlertControllerStyleAlert];
+        NSUInteger count=0;
+        for (NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSString *body=sources[name]; if(!body.length) continue;
+            NSRegularExpression *re=nil;
+            if (definition) {
+                NSString *symbol=[NSRegularExpression escapedPatternForString:q];
+                NSString *pattern=[NSString stringWithFormat:@"\\b%@\\s*\\([^;{}]*\\)\\s*(?:const\\s*)?\\{",symbol];
+                re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nullptr];
+            }
+            NSUInteger pos=0;
+            while (pos<body.length && count<50) {
+                NSRange rest=NSMakeRange(pos,body.length-pos);
+                NSRange match=definition ? [re rangeOfFirstMatchInString:body options:0 range:rest] : [body rangeOfString:q options:NSCaseInsensitiveSearch range:rest];
+                if (match.location==NSNotFound || !match.length) break;
+                NSRange line=[body lineRangeForRange:NSMakeRange(match.location,0)];
+                NSString *snippet=[[body substringWithRange:line] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if(snippet.length>100) snippet=[snippet substringWithRange:[snippet rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,100)]];
+                NSString *title=[NSString stringWithFormat:@"%@: %@",name,snippet];
+                [results addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                    UITextView *target=v;
+                    if (self.activeMode==5) { [self showProjectFile:name]; target=self.editor; }
+                    else if (self.activeMode==4) target=[name isEqual:@"helper.c"] ? self.helper : self.editor;
+                    [self jumpToRange:match inView:target];
+                }]];
+                count++; pos=NSMaxRange(match);
+            }
+        }
+        if(!count) results.message=L(@"No matches");
+        [results addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:results animated:YES completion:nil];
+    }]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)showEditorTools:(UIButton *)sender {
+    if (!self.editor.editable) return;
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Complete") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self completeCode];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Format source") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self formatCode];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:NO];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:YES];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showIssues];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self toggleMonitor];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)sampleProcess {
+    struct rusage usage={}; getrusage(RUSAGE_SELF,&usage);
+    NSTimeInterval cpu=usage.ru_utime.tv_sec+usage.ru_utime.tv_usec/1e6+usage.ru_stime.tv_sec+usage.ru_stime.tv_usec/1e6;
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    double percent=self.previousSample>0 && now>self.previousSample ? 100*(cpu-self.previousCPU)/(now-self.previousSample) : 0;
+    self.previousCPU=cpu; self.previousSample=now;
+    mach_task_basic_info_data_t info={}; mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
+    kern_return_t status=task_info(mach_task_self(),MACH_TASK_BASIC_INFO,(task_info_t)&info,&count);
+    NSString *ram=status==KERN_SUCCESS ? [NSString stringWithFormat:@"%.1f MB",info.resident_size/1048576.0] : @"—";
+    self.monitorLabel.text=[NSString stringWithFormat:@"CPU %.0f%% (1 core = 100%%)  •  RAM %@",MAX(0,percent),ram];
+}
+- (void)toggleMonitor {
+    if(self.monitorTimer){[self.monitorTimer invalidate];self.monitorTimer=nil;self.monitorLabel.hidden=YES;return;}
+    self.previousSample=0; self.monitorLabel.hidden=NO; [self sampleProcess];
+    __weak Lab *weak=self;
+    self.monitorTimer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer){Lab *strong=weak;if(strong)[strong sampleProcess];else [timer invalidate];}];
 }
 - (void)renameCurrentFile {
     NSString *old=self.currentFile;
@@ -1203,6 +1439,7 @@ static NSString *L(NSString *english) {
     if ([fm fileExistsAtPath:folder.path]) folder=[root URLByAppendingPathComponent:[stem stringByAppendingFormat:@"-%@",[NSUUID.UUID.UUIDString substringToIndex:8]] isDirectory:YES];
     if (![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { self.logView.text=L(@"Import project failed"); return; }
     NSURL *previous=self.projectURL; NSMutableDictionary *oldSources=self.projectSources; NSDictionary *oldSettings=self.projectSettings; NSString *oldFile=self.currentFile;
+    self.buildIssues=nil;
     self.projectURL=folder; self.projectSources=[project[@"sources"] mutableCopy]; self.projectSettings=project[@"settings"]; self.currentFile=@"main.m";
     if (![self saveProject]) {
         self.projectURL=previous; self.projectSources=oldSources; self.projectSettings=oldSettings; self.currentFile=oldFile;
