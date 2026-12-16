@@ -67,13 +67,13 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
         id v=settings[key]; if (![v isKindOfClass:NSString.class] || ![v length] || [v length]>120) return NO;
     }
-    NSDictionary *patterns=@{@"identifier":@"^[A-Za-z0-9-]+(\\\\.[A-Za-z0-9-]+)+$", @"version":@"^[0-9]+(\\\\.[0-9]+){0,2}$", @"build":@"^[0-9]+(\\\\.[0-9]+){0,2}$"};
+    NSDictionary *patterns=@{@"identifier":@"^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$", @"version":@"^[0-9]+([.][0-9]+){0,2}$", @"build":@"^[0-9]+([.][0-9]+){0,2}$"};
     for (NSString *key in patterns)
         if ([settings[key] rangeOfString:patterns[key] options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     return YES;
 }
 BOOL ProjectFileNameValid(NSString *name) {
-    if (name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*\\\\.(m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    if (name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     return YES;
 }
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
