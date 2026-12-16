@@ -22,7 +22,87 @@ static UIColor *Color(NSString *name) {
       @"systemGroupedBackgroundColor":UIColor.systemGroupedBackgroundColor,@"secondarySystemBackgroundColor":UIColor.secondarySystemBackgroundColor,
       @"labelColor":UIColor.labelColor,@"secondaryLabelColor":UIColor.secondaryLabelColor,@"whiteColor":UIColor.whiteColor,@"blackColor":UIColor.blackColor,@"clearColor":UIColor.clearColor})[name];
 }
+
+// Extract a method body without running code; braces inside strings and comments
+// are not structural. Preserve offsets while masking comments.
+static NSString *WithoutComments(NSString *source) {
+    NSMutableString *out=[source mutableCopy];
+    unichar quote=0;
+    for(NSUInteger i=0;i<source.length;i++){
+        unichar c=[source characterAtIndex:i],n=i+1<source.length?[source characterAtIndex:i+1]:0;
+        if(quote){if(c=='\\' && i+1<source.length){i++;continue;}if(c==quote)quote=0;continue;}
+        if(c=='"' || c=='\''){quote=c;continue;}
+        if(c=='/' && (n=='/' || n=='*')){
+            NSUInteger start=i;BOOL line=n=='/';i+=2;
+            while(i<source.length){
+                unichar x=[source characterAtIndex:i];
+                if(line && (x=='\n' || x=='\r'))break;
+                if(!line && x=='*' && i+1<source.length && [source characterAtIndex:i+1]=='/'){i+=2;break;}
+                i++;
+            }
+            for(NSUInteger j=start;j<i;j++){
+                unichar x=[source characterAtIndex:j];
+                if(x!='\n' && x!='\r')[out replaceCharactersInRange:NSMakeRange(j,1) withString:@" "];
+            }
+            if(i) i--;
+        }
+    }
+    return out;
+}
+static NSString *MethodBody(NSString *source,NSTextCheckingResult *signature) {
+    if(!signature)return nil;
+    NSUInteger start=NSMaxRange(signature.range),depth=1;unichar quote=0;
+    for(NSUInteger i=start;i<source.length;i++){
+        unichar c=[source characterAtIndex:i];
+        if(quote){if(c=='\\' && i+1<source.length){i++;continue;}if(c==quote)quote=0;continue;}
+        if(c=='"' || c=='\''){quote=c;continue;}
+        if(c=='{')depth++;
+        if(c=='}' && --depth==0)return [source substringWithRange:NSMakeRange(start,i-start)];
+    }
+    return nil;
+}
+static NSString *LayoutSource(NSString *source) {
+    source=WithoutComments(source);
+    NSMutableString *layout=[NSMutableString string];
+    for(NSString *method in @[@"loadView",@"viewDidLoad"]){
+        NSString *pattern=[NSString stringWithFormat:@"(?m)^\\s*-\\s*\\(\\s*void\\s*\\)\\s*%@\\s*\\{",method];
+        NSString *body=MethodBody(source,Matches(source,pattern).firstObject);
+        if(body)[layout appendFormat:@"%@\n",body];
+    }
+    if(!layout.length)return source;
+    // Recognize literal calls of simple button factory helpers such as
+    // [self addButton:@"Title" action:@selector(tap)]. Inspect the helper's
+    // body, not its name; never invoke its selector or execute its contents.
+    NSString *callPattern=@"\\[\\s*self\\s+(\\w+)\\s*:\\s*(@\"(?:\\\\.|[^\"\\\\])*\")\\s+(\\w+)\\s*:\\s*@selector\\s*\\([^)]*\\)\\s*\\]";
+    NSArray<NSTextCheckingResult *> *calls=Matches(layout,callPattern);
+    NSUInteger expanded=0;
+    for(NSTextCheckingResult *call in [calls reverseObjectEnumerator]){
+        if(expanded>=24)break;
+        NSString *first=Capture(layout,call,1),*literal=Capture(layout,call,2),*second=Capture(layout,call,3);
+        NSString *sig=[NSString stringWithFormat:@"(?m)^\\s*-\\s*\\(\\s*void\\s*\\)\\s*%@\\s*:\\s*\\(\\s*NSString\\s*\\*\\s*\\)\\s*(\\w+)\\s+%@\\s*:\\s*\\(\\s*SEL\\s*\\)\\s*\\w+\\s*\\{",first,second];
+        NSTextCheckingResult *definition=Matches(source,sig).firstObject;
+        NSString *body=MethodBody(source,definition);
+        if(!body || body.length>12000)continue;
+        NSString *param=Capture(source,definition,1);
+        NSArray *buttons=Matches(body,@"\\bUIButton\\s*\\*\\s*(\\w+)\\s*=");
+        if(buttons.count!=1)continue;
+        NSString *var=Capture(body,buttons.firstObject,1);
+        NSString *titlePattern=[NSString stringWithFormat:@"(\\[\\s*%@\\s+setTitle:\\s*)%@\\b",var,param];
+        NSTextCheckingResult *title=Matches(body,titlePattern).firstObject;
+        if(!title)continue;
+        NSMutableString *copy=[body mutableCopy];
+        [copy replaceCharactersInRange:title.range withString:[Capture(body,title,1) stringByAppendingString:literal]];
+        NSString *unique=[NSString stringWithFormat:@"ipmlxdPreviewButton%lu",(unsigned long)expanded++];
+        NSString *token=[NSString stringWithFormat:@"\\b%@\\b",var];
+        NSString *replaced=[copy stringByReplacingOccurrencesOfString:token withString:unique options:NSRegularExpressionSearch range:NSMakeRange(0,copy.length)];
+        [layout replaceCharactersInRange:call.range withString:replaced];
+    }
+    return layout;
+}
+
 UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
+    if(source.length>160000)source=[source substringToIndex:160000];
+    source=LayoutSource(source ?: @"");
     UIView *screen=[UIView new];screen.overrideUserInterfaceStyle=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
     screen.backgroundColor=UIColor.systemBackgroundColor;screen.layer.cornerRadius=20;screen.clipsToBounds=YES;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[screen addSubview:scroll];
@@ -36,20 +116,33 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
       [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-18],
       [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]
     ]];
-    if(source.length>160000) source=[source substringToIndex:160000];
+    NSTextCheckingResult *spacing=Matches(source,@"\\b(?:self\\.)?\\w+\\.spacing\\s*=\\s*([0-9.]+)").firstObject;
+    if(spacing)stack.spacing=MAX(0,MIN(48,[Capture(source,spacing,1) doubleValue]));
     NSString *title=nil;
     for(NSTextCheckingResult *m in Matches(source,@"\\bself\\.title\\s*=\\s*@\"((?:\\\\.|[^\"\\\\])*)\"")) {title=Literal(Capture(source,m,1));break;}
-    if(title.length)[stack addArrangedSubview:Label(title,26,UIFontWeightBold)];
+
     for(NSTextCheckingResult *m in Matches(source,@"\\b(?:self\\.view|vc\\.view)\\.backgroundColor\\s*=\\s*UIColor\\.([A-Za-z]+)")) {
         UIColor *color=Color(Capture(source,m,1));if(color)screen.backgroundColor=color;break;
     }
     NSUInteger count=0;
-    for(NSTextCheckingResult *m in Matches(source,@"\\b(UILabel|UIButton|UITextField|UISearchBar|UISwitch|UIImageView|UITableView)\\s*\\*\\s*(\\w+)\\s*=")) {
+    NSString *types=@"UILabel|UIButton|UITextField|UISearchBar|UISwitch|UIImageView|UITableView";
+    NSString *declaration=[NSString stringWithFormat:@"\\b(%@)\\s*\\*\\s*(\\w+)\\s*=|\\b(self\\.\\w+)\\s*=\\s*\\[\\s*\\[?\\s*(%@)\\b",types,types];
+    NSArray<NSTextCheckingResult *> *declarations=Matches(source,declaration);
+    for(NSUInteger index=0;index<declarations.count;index++){
+        NSTextCheckingResult *m=declarations[index];
         if(count>=40)break;
         NSString *type=Capture(source,m,1),*var=Capture(source,m,2);
-        NSString *tail=[source substringFromIndex:NSMaxRange(m.range)];
+        if(!type.length){type=Capture(source,m,4);var=Capture(source,m,3);}
+        NSString *escaped=[NSRegularExpression escapedPatternForString:var];
+        NSUInteger begin=NSMaxRange(m.range),end=source.length;
+        for(NSUInteger next=index+1;next<declarations.count;next++){
+            NSTextCheckingResult *other=declarations[next];
+            NSString *otherVar=Capture(source,other,2);if(!otherVar.length)otherVar=Capture(source,other,3);
+            if([otherVar isEqualToString:var]){end=other.range.location;break;}
+        }
+        NSString *tail=[source substringWithRange:NSMakeRange(begin,end-begin)];
         // Bound each declaration's properties to the source after its declaration.
-        NSString *prefix=[NSString stringWithFormat:@"\\b%@\\.",var];
+        NSString *prefix=[NSString stringWithFormat:@"\\b%@\\.",escaped];
         NSString *(^property)(NSString *)=^NSString *(NSString *key){
             NSString *pattern=[NSString stringWithFormat:@"%@%@\\s*=\\s*@\"((?:\\\\.|[^\"\\\\])*)\"",prefix,key];
             NSTextCheckingResult *hit=Matches(tail,pattern).firstObject;return hit?Literal(Capture(tail,hit,1)):nil;
@@ -64,13 +157,22 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
             UILabel *label=Label(value,17,UIFontWeightRegular);
             NSTextCheckingResult *font=Matches(tail,[NSString stringWithFormat:@"%@font\\s*=\\s*\\[UIFont\\s+(boldSystemFontOfSize|systemFontOfSize):([0-9.]+)",prefix]).firstObject;
             if(font) label.font=[UIFont systemFontOfSize:MAX(9,MIN(48,[Capture(tail,font,2) doubleValue])) weight:[Capture(tail,font,1) hasPrefix:@"bold"]?UIFontWeightBold:UIFontWeightRegular];
-            label.textColor=colorProperty(@"textColor")?:UIColor.labelColor;element=label;
+            label.textColor=colorProperty(@"textColor")?:UIColor.labelColor;
+            NSTextCheckingResult *align=Matches(tail,[NSString stringWithFormat:@"%@textAlignment\\s*=\\s*NSTextAlignment(Center|Right|Left|Natural|Justified)",prefix]).firstObject;
+            if(align){NSString *a=Capture(tail,align,1);label.textAlignment=[a isEqual:@"Center"]?NSTextAlignmentCenter:[a isEqual:@"Right"]?NSTextAlignmentRight:[a isEqual:@"Justified"]?NSTextAlignmentJustified:[a isEqual:@"Left"]?NSTextAlignmentLeft:NSTextAlignmentNatural;}
+            element=label;
         }else if([type isEqual:@"UIButton"]){
-            NSTextCheckingResult *hit=Matches(tail,[NSString stringWithFormat:@"\\[%@\\s+setTitle:\\s*@\"((?:\\\\.|[^\"\\\\])*)\"",var]).firstObject;
+            NSTextCheckingResult *hit=Matches(tail,[NSString stringWithFormat:@"\\[%@\\s+setTitle:\\s*@\"((?:\\\\.|[^\"\\\\])*)\"",escaped]).firstObject;
             if(!hit)continue;
             UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:Literal(Capture(tail,hit,1)) forState:UIControlStateNormal];
             button.titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];button.backgroundColor=colorProperty(@"backgroundColor")?:UIColor.systemBlueColor;
-            [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];button.layer.cornerRadius=12;[button.heightAnchor constraintEqualToConstant:45].active=YES;element=button;
+            NSTextCheckingResult *font=Matches(tail,[NSString stringWithFormat:@"%@titleLabel\\.font\\s*=\\s*\\[UIFont\\s+(boldSystemFontOfSize|systemFontOfSize):\\s*([0-9.]+)",prefix]).firstObject;
+            if(font)button.titleLabel.font=[UIFont systemFontOfSize:MAX(9,MIN(48,[Capture(tail,font,2) doubleValue])) weight:[Capture(tail,font,1) hasPrefix:@"bold"]?UIFontWeightBold:UIFontWeightRegular];
+            NSTextCheckingResult *fg=Matches(tail,[NSString stringWithFormat:@"\\[%@\\s+setTitleColor:\\s*UIColor\\.([A-Za-z]+)",escaped]).firstObject;
+            [button setTitleColor:fg?(Color(Capture(tail,fg,1))?:UIColor.whiteColor):UIColor.whiteColor forState:UIControlStateNormal];
+            NSTextCheckingResult *height=Matches(tail,[NSString stringWithFormat:@"\\[%@\\.heightAnchor\\s+constraintEqualToConstant:\\s*([0-9.]+)",escaped]).firstObject;
+            CGFloat h=height?MAX(24,MIN(200,[Capture(tail,height,1) doubleValue])):45;
+            button.layer.cornerRadius=12;[button.heightAnchor constraintEqualToConstant:h].active=YES;button.userInteractionEnabled=NO;element=button;
         }else if([type isEqual:@"UITextField"]){
             UITextField *field=[UITextField new];field.placeholder=property(@"placeholder");field.text=property(@"text");field.borderStyle=UITextBorderStyleRoundedRect;
             // The preview is read-only; no keyboard or application callbacks.
@@ -94,6 +196,11 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
             if(corner){element.layer.cornerRadius=MAX(0,MIN(40,[Capture(tail,corner,1) doubleValue]));element.clipsToBounds=YES;}
             [stack addArrangedSubview:element];count++;
         }
+    }
+    if(title.length){
+        BOOL duplicate=NO;
+        for(UIView *v in stack.arrangedSubviews)if([v isKindOfClass:UILabel.class] && [((UILabel *)v).text isEqualToString:title]){duplicate=YES;break;}
+        if(!duplicate){UILabel *nav=Label(title,17,UIFontWeightSemibold);nav.textAlignment=NSTextAlignmentCenter;[stack insertArrangedSubview:nav atIndex:0];}
     }
     if(!count && !title.length) [stack addArrangedSubview:Label(russian?@"Поддерживаемые элементы не найдены в этом файле.":@"No supported elements found in this file.",16,UIFontWeightMedium)];
     return screen;
