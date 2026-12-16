@@ -2,7 +2,7 @@
 #include <zlib.h>
 #include <stdint.h>
 extern NSString *CompileWithSDK(NSString *, NSURL *, NSInteger, NSString *, NSURL *);
-extern NSString *LinkUIKitApp(NSURL *, NSURL *, NSURL *);
+extern NSString *LinkUIKitObjects(NSArray<NSURL *> *, NSURL *, NSURL *);
 
 BOOL SDKIsValid(NSURL *sdk) {
     if (!sdk) return NO;
@@ -60,7 +60,25 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSError **error) {
     return [zip writeToURL:ipa options:NSDataWritingAtomic error:error];
 }
 
-NSString *BuildUIKitIPA(NSString *source, NSURL *dir, NSURL *sdk) {
+NSDictionary *DefaultProjectSettings(void) {
+    return @{@"name":@"ipmlxd Demo", @"identifier":@"com.ipmlxd.generated.demo", @"version":@"1.0", @"build":@"1"};
+}
+BOOL ProjectSettingsValid(NSDictionary *settings) {
+    for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
+        id v=settings[key]; if (![v isKindOfClass:NSString.class] || ![v length] || [v length]>120) return NO;
+    }
+    NSDictionary *patterns=@{@"identifier":@"^[A-Za-z0-9-]+(\\\\.[A-Za-z0-9-]+)+$", @"version":@"^[0-9]+(\\\\.[0-9]+){0,2}$", @"build":@"^[0-9]+(\\\\.[0-9]+){0,2}$"};
+    for (NSString *key in patterns)
+        if ([settings[key] rangeOfString:patterns[key] options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    return YES;
+}
+BOOL ProjectFileNameValid(NSString *name) {
+    if (name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*\\\\.(m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    return YES;
+}
+NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
+    if (!ProjectSettingsValid(settings)) return @"FAIL: Invalid project settings.";
+    if (!sources.count || sources.count>100) return @"FAIL: Project must contain 1-100 files.";
     if (!SDKIsValid(sdk)) return @"FAIL: Import a device iPhoneOS.sdk folder first.";
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *ipa = [dir URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
@@ -71,17 +89,37 @@ NSString *BuildUIKitIPA(NSString *source, NSURL *dir, NSURL *sdk) {
     NSError *err = nil;
     if (![fm createDirectoryAtURL:app withIntermediateDirectories:YES attributes:nil error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
-    NSString *compiled = CompileWithSDK(source, work, 5, @"main", sdk);
-    if (![compiled hasPrefix:@"PASS:"]) return compiled;
+    NSArray<NSString *> *names = [[sources allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableSet *seen=[NSMutableSet set];
+    NSMutableArray<NSURL *> *objects=[NSMutableArray array];
+    NSMutableString *compiled=[NSMutableString string];
+    for (NSString *name in names) {
+        if (!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString]) return @"FAIL: Invalid or duplicate source filename.";
+        [seen addObject:name.lowercaseString];
+        if ([sources[name] length]>2*1024*1024) return @"FAIL: Source file too large.";
+        if (![sources[name] writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&err])
+            return [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
+    }
+    for (NSString *name in names) {
+        if (![name.pathExtension isEqualToString:@"m"]) continue;
+        @autoreleasepool {
+            NSString *stem=name.stringByDeletingPathExtension;
+            NSString *one=CompileWithSDK(sources[name],work,5,stem,sdk);
+            [compiled appendFormat:@"\n%@\n",one];
+            if (![one hasPrefix:@"PASS:"]) return [@"FAIL: Project compilation stopped.\n" stringByAppendingString:compiled];
+            [objects addObject:[work URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]]];
+        }
+    }
+    if (!objects.count) return @"FAIL: No Objective-C source files.";
     NSURL *exe = [app URLByAppendingPathComponent:@"Demo"];
-    NSString *linked = LinkUIKitApp([work URLByAppendingPathComponent:@"main.o"], exe, sdk);
+    NSString *linked = LinkUIKitObjects(objects, exe, sdk);
     if (![linked hasPrefix:@"PASS:"]) return linked;
     if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
     NSDictionary *plist = @{
-        @"CFBundleIdentifier":@"com.ipmlxd.generated.demo", @"CFBundleExecutable":@"Demo",
-        @"CFBundleName":@"Demo", @"CFBundleDisplayName":@"ipmlxd Demo",
-        @"CFBundlePackageType":@"APPL", @"CFBundleVersion":@"1", @"CFBundleShortVersionString":@"1.0",
+        @"CFBundleIdentifier":settings[@"identifier"], @"CFBundleExecutable":@"Demo",
+        @"CFBundleName":settings[@"name"], @"CFBundleDisplayName":settings[@"name"],
+        @"CFBundlePackageType":@"APPL", @"CFBundleVersion":settings[@"build"], @"CFBundleShortVersionString":settings[@"version"],
         @"MinimumOSVersion":@"16.0", @"LSRequiresIPhoneOS":@YES, @"UIDeviceFamily":@[@1,@2],
         @"UILaunchScreen":@{}, @"CFBundleSupportedPlatforms":@[@"iPhoneOS"]
     };
@@ -91,4 +129,8 @@ NSString *BuildUIKitIPA(NSString *source, NSURL *dir, NSURL *sdk) {
     if (!WriteIPA(ipa, app, &err)) return [NSString stringWithFormat:@"FAIL: IPA packaging: %@", err.localizedDescription ?: @"invalid file size"];
     return [NSString stringWithFormat:@"PASS: local UIKit IPA created (%lu bytes).\n%@\n%@\n%@\nExternal signing and installation required.",
         (unsigned long)[[NSData dataWithContentsOfURL:ipa] length], ipa.path, compiled, linked];
+}
+
+NSString *BuildUIKitIPA(NSString *source, NSURL *dir, NSURL *sdk) {
+    return BuildProjectIPA(@{@"main.m":source},DefaultProjectSettings(),dir,sdk);
 }
