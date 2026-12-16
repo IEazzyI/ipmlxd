@@ -303,6 +303,7 @@ static NSString *L(NSString *english) {
 @property(nonatomic,strong) NSTextStorage *codeStorage;
 @property(nonatomic,strong) NSMutableArray<NSNumber *> *lineStarts;
 @property(nonatomic,copy) NSString *numberedText;
+@property(nonatomic,strong) UIButton *suggestionButton;
 @end
 @interface LineGutter : UIView
 @property(nonatomic,weak) CodeView *code;
@@ -431,6 +432,15 @@ static NSString *L(NSString *english) {
     v.layer.cornerRadius = 8;
     v.delegate = self;
     v.findInteractionEnabled = YES;
+    UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,40)];
+    accessory.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+    accessory.backgroundColor=UIColor.secondarySystemBackgroundColor;
+    v.suggestionButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    v.suggestionButton.frame=CGRectMake(8,0,304,40);
+    v.suggestionButton.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+    [v.suggestionButton setTitle:L(@"Complete") forState:UIControlStateNormal];
+    [v.suggestionButton addTarget:self action:@selector(acceptSuggestion:) forControlEvents:UIControlEventTouchUpInside];
+    [accessory addSubview:v.suggestionButton]; v.inputAccessoryView=accessory;
     return v;
 }
 - (void)highlight:(UITextView *)view {
@@ -473,7 +483,8 @@ static NSString *L(NSString *english) {
     self.undoButton.enabled=v.editable && v.undoManager.canUndo;
     self.redoButton.enabled=v.editable && v.undoManager.canRedo;
 }
-- (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; }
+- (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; [self scheduleCompletion]; }
+- (void)textViewDidChangeSelection:(UITextView *)view { if(view.isFirstResponder && view.editable) [self scheduleCompletion]; }
 - (void)undoCode:(UIButton *)sender {
     UITextView *v=[self focusedCode]; if (!v.editable || !v.undoManager.canUndo) return;
     [v.undoManager undo]; [self textViewDidChange:v]; [self refreshUndo];
@@ -497,6 +508,7 @@ static NSString *L(NSString *english) {
 - (void)textViewDidChange:(UITextView *)view {
     self.buildIssues=nil;
     [self highlight:view];
+    [self scheduleCompletion];
     if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
         [self captureProjectEdit];
@@ -1248,38 +1260,59 @@ static NSString *L(NSString *english) {
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)replaceEditorRange:(NSRange)range withText:(NSString *)text view:(UITextView *)v {
-    if (!v.editable || v.markedTextRange || NSMaxRange(range)>v.text.length) return;
+    if (!v.editable || v.markedTextRange || range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location) return;
     UITextPosition *a=[v positionFromPosition:v.beginningOfDocument offset:range.location];
     UITextPosition *b=[v positionFromPosition:a offset:range.length];
     UITextRange *r=[v textRangeFromPosition:a toPosition:b]; if (!r) return;
     [v replaceRange:r withText:text]; [self textViewDidChange:v];
 }
-- (void)completeCode {
-    UITextView *v=[self focusedCode]; if (!v.editable) return;
-    NSUInteger end=v.selectedRange.location,start=end;
+- (NSArray<NSString *> *)completionsForView:(UITextView *)v prefixRange:(NSRange *)range {
     NSString *text=v.text ?: @"";
-    if (end==NSNotFound || end>text.length) return;
+    NSUInteger end=v.selectedRange.location,start=end;
+    if (!v.editable || v.markedTextRange || v.selectedRange.length || end==NSNotFound || end>text.length) return @[];
     NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy]; [chars addCharactersInString:@"_"];
     while(start>0 && [chars characterIsMember:[text characterAtIndex:start-1]]) start--;
+    if (range) *range=NSMakeRange(start,end-start);
+    if (start==end || end-start>80) return @[];
     NSString *prefix=[text substringWithRange:NSMakeRange(start,end-start)];
     NSMutableSet *words=[NSMutableSet setWithArray:@[@"int",@"void",@"return",@"const",@"struct",@"class",@"if",@"else",@"for",@"while",@"static",@"NSString",@"NSInteger",@"NSArray",@"NSDictionary",@"UIView",@"UILabel",@"UIButton",@"UIViewController",@"import",@"func",@"let",@"var",@"public",@"private",@"some",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
     NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"\\b[A-Za-z_][A-Za-z0-9_]{1,79}\\b" options:0 error:nullptr];
-    NSArray *texts=self.activeMode==5 ? [self.projectSources.allValues arrayByAddingObject:text] : @[text];
+    NSArray *texts=self.activeMode==5 ? [@[text] arrayByAddingObjectsFromArray:self.projectSources.allValues] : @[text];
+    NSUInteger budget=160000;
     for (NSString *body in texts) {
-        if (body.length>2*1024*1024) continue;
-        [re enumerateMatchesInString:body options:0 range:NSMakeRange(0,body.length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags f,BOOL *stop){
+        NSUInteger length=MIN(body.length,budget); if (!length) continue;
+        [re enumerateMatchesInString:body options:0 range:NSMakeRange(0,length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags f,BOOL *stop){
             if(words.count>4000){*stop=YES;return;} if(m) [words addObject:[body substringWithRange:m.range]];
         }];
+        budget-=length; if (!budget) break;
     }
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Complete") message:prefix preferredStyle:UIAlertControllerStyleAlert];
-    NSUInteger count=0;
-    for (NSString *word in [words.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
-        if (![word hasPrefix:prefix] || [word isEqual:prefix] || count>=15) continue;
-        count++; [menu addAction:[UIAlertAction actionWithTitle:word style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-            [self replaceEditorRange:NSMakeRange(start,end-start) withText:word view:v];
-        }]];
-    }
-    if (!count) menu.message=L(@"No completions");
+    NSMutableArray *matches=[NSMutableArray array];
+    for(NSString *word in [words.allObjects sortedArrayUsingSelector:@selector(compare:)])
+        if([word hasPrefix:prefix] && ![word isEqual:prefix] && matches.count<15) [matches addObject:word];
+    return matches;
+}
+- (void)scheduleCompletion {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshCompletion) object:nil];
+    [self performSelector:@selector(refreshCompletion) withObject:nil afterDelay:0.25];
+}
+- (void)refreshCompletion {
+    CodeView *v=(CodeView *)[self focusedCode];
+    if (!v.isFirstResponder || !v.editable) return;
+    NSString *first=[self completionsForView:v prefixRange:nullptr].firstObject;
+    [v.suggestionButton setTitle:first ? [NSString stringWithFormat:@"%@  ·  %@",L(@"Complete"),first] : L(@"Complete") forState:UIControlStateNormal];
+}
+- (void)acceptSuggestion:(UIButton *)sender {
+    UITextView *v=[self focusedCode]; NSRange range=NSMakeRange(NSNotFound,0);
+    NSString *word=[self completionsForView:v prefixRange:&range].firstObject;
+    if(word && range.location!=NSNotFound) [self replaceEditorRange:range withText:word view:v];
+    else [self completeCode];
+}
+- (void)completeCode {
+    UITextView *v=[self focusedCode]; NSRange range=NSMakeRange(NSNotFound,0);
+    NSArray *matches=[self completionsForView:v prefixRange:&range];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Complete") message:matches.count ? nil : L(@"No completions") preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *word in matches)
+        [menu addAction:[UIAlertAction actionWithTitle:word style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self replaceEditorRange:range withText:word view:v];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
