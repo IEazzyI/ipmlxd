@@ -1,4 +1,4 @@
-name: Baseline v5.0 Multi-file IDE
+name: Baseline v5.1 Code Search
 on:
   workflow_dispatch:
   push:
