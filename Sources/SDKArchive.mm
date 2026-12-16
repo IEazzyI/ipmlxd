@@ -419,3 +419,15 @@ NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
     [fm removeItemAtURL:stage error:nullptr];
     return result;
 }
+
+BOOL ExtractGeneratedIPA(NSURL *archive,NSURL *stage,NSString **reason) {
+    // Bounded, symlink-rejecting extraction of a generated single-app IPA.
+    if(!Extract(archive,stage,[NSMutableArray array],reason,YES)) return NO;
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSArray *root=[fm contentsOfDirectoryAtPath:stage.path error:nullptr];
+    NSURL *payload=[stage URLByAppendingPathComponent:@"Payload" isDirectory:YES];
+    NSArray *apps=[fm contentsOfDirectoryAtPath:payload.path error:nullptr];
+    if(root.count!=1 || ![root containsObject:@"Payload"] || apps.count!=1 || ![apps containsObject:@"Demo.app"])
+        return Fail(reason,@"Expected a single ipmlxd-generated app.");
+    return YES;
+}
