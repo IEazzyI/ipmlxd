@@ -34,7 +34,7 @@ fi
 file build-host/bin/llvm-tblgen build-host/bin/clang-tblgen
 ## iOS CMake defaults executables to application bundles. LLVM TableGen requires regular executable targets.
 cmake -S upstream/llvm -B build-ios "${COMMON[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_MACOSX_BUNDLE:BOOL=OFF -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DLLVM_NATIVE_TOOL_DIR="$ROOT/build-host/bin" -DLLVM_TABLEGEN="$ROOT/build-host/bin/llvm-tblgen" -DCLANG_TABLEGEN="$ROOT/build-host/bin/clang-tblgen" -DCLANG_BUILD_TOOLS=OFF -DLLVM_HOST_TRIPLE=arm64-apple-ios16.0 -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_BUILD_TOOLS=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-ios16.0
-cmake --build build-ios --target LLVMAArch64CodeGen LLVMAArch64AsmParser LLVMIRReader LLVMAnalysis clangFrontend clangCodeGen lldMachO --parallel "$JOBS"
+cmake --build build-ios --target LLVMAArch64CodeGen LLVMAArch64AsmParser LLVMIRReader LLVMAnalysis clangFrontend clangCodeGen clangFormat lldMachO --parallel "$JOBS"
 df -h .
 fi
 if [[ "$MODE" == --libraries-only ]]; then exit 0; fi
