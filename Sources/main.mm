@@ -20,6 +20,7 @@ extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
+extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 
 static NSString *Generate(NSString *ir, NSURL *dir) {
@@ -168,6 +169,8 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Rename does not update imports automatically.": @"Импорты нужно обновить вручную.",
             @"Delete this source file?": @"Удалить этот исходный файл?",
             @"Import ZIP": @"Импорт ZIP",
+            @"Import Xcode ZIP": @"Импорт проекта Xcode",
+            @"Xcode source project imported": @"Исходники проекта Xcode импортированы",
             @"Export ZIP": @"Экспорт ZIP",
             @"App icon": @"Иконка приложения",
             @"Choose image": @"Выбрать изображение",
@@ -786,7 +789,7 @@ static NSString *L(NSString *english) {
     NSURL *url = urls.firstObject;
     if (!url || self.sdkInstalling) return;
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
-    if (purpose==1) { [self importProjectZIP:url]; return; }
+    if (purpose==1 || purpose==3) { [self importProjectZIP:url fromXcode:purpose==3]; return; }
     if (purpose==2) { [self importAppIcon:url]; return; }
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
@@ -931,6 +934,9 @@ static NSString *L(NSString *english) {
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self pickProjectFile:3];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Import ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self pickProjectFile:1];
     }]];
@@ -1062,7 +1068,7 @@ static NSString *L(NSString *english) {
 }
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
-    NSArray *types=purpose==1 ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
+    NSArray *types=(purpose==1 || purpose==3) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -1089,10 +1095,10 @@ static NSString *L(NSString *english) {
     share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
     [self presentViewController:share animated:YES completion:nil];
 }
-- (void)importProjectZIP:(NSURL *)url {
+- (void)importProjectZIP:(NSURL *)url fromXcode:(BOOL)xcode {
     [self captureProjectEdit]; if (![self saveProject]) return;
     BOOL access=[url startAccessingSecurityScopedResource];
-    NSString *reason=nil; NSDictionary *project=ReadProjectZIP(url,&reason);
+    NSString *reason=nil; NSDictionary *project=xcode ? ReadXcodeZIP(url,&reason) : ReadProjectZIP(url,&reason);
     if (access) [url stopAccessingSecurityScopedResource];
     if (!project) { self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Import project failed"),reason ?: @"ZIP"]; return; }
     NSString *stem=url.lastPathComponent.stringByDeletingPathExtension;
@@ -1108,7 +1114,7 @@ static NSString *L(NSString *english) {
         self.projectURL=previous; self.projectSources=oldSources; self.projectSettings=oldSettings; self.currentFile=oldFile;
         [self rememberProjectSession]; [fm removeItemAtURL:folder error:nullptr]; return;
     }
-    [self activateUIKitFile:@"main.m"]; self.logView.text=L(@"ZIP imported");
+    [self activateUIKitFile:@"main.m"]; self.logView.text=xcode ? [NSString stringWithFormat:@"%@\n%@",L(@"Xcode source project imported"),project[@"notes"] ?: @""] : L(@"ZIP imported");
 }
 - (void)showIconMenu {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"App icon") message:L(@"Choose PNG or JPEG") preferredStyle:UIAlertControllerStyleAlert];
