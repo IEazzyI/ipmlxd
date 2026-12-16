@@ -204,6 +204,7 @@ NSURL *InstallSDKArchive(NSURL *archive, NSURL *root, NSString **reason) {
     return nil;
 }
 
+extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
@@ -231,6 +232,189 @@ NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
         if (ok && sources[@"main.m"] && sources.count<=100 && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
             result=@{@"sources":sources,@"settings":settings};
         else Fail(reason,@"Invalid project ZIP: expected main.m, flat .m/.h files and project.json.");
+    }
+    [fm removeItemAtURL:stage error:nullptr];
+    return result;
+}
+
+// Source-only Xcode importer. Never execute Xcode build phases or read outside
+// the privately extracted archive. Only one iOS application target is accepted.
+static NSDictionary *PDict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
+static NSArray *PArray(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
+static NSString *PString(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
+static NSURL *XcodePath(NSDictionary *node, NSURL *parent, NSURL *base) {
+    NSString *tree=PString(node[@"sourceTree"]) ?: @"<group>";
+    NSURL *root=[tree isEqualToString:@"<group>"] ? parent : [tree isEqualToString:@"SOURCE_ROOT"] ? base : nil;
+    if (!root) return nil;
+    NSString *path=PString(node[@"path"]);
+    if (!path.length) return root;
+    if ([path hasPrefix:@"/"] || [path containsString:@"$("] || [path containsString:@"${"] || [path containsString:@"\\"]) return nil;
+    NSURL *resolved=[root URLByAppendingPathComponent:path];
+    if (!Inside(resolved.path.stringByStandardizingPath,base.path.stringByStandardizingPath)) return nil;
+    return resolved;
+}
+static BOOL MapXcodeGroup(NSString *key, NSURL *parent, NSURL *base, NSDictionary *objects, NSMutableDictionary *paths, NSMutableSet *visited, NSUInteger depth) {
+    if (!key || depth>48 || visited.count>4096 || [visited containsObject:key]) return NO;
+    [visited addObject:key];
+    NSDictionary *node=PDict(objects[key]); if (!node) return NO;
+    NSString *kind=PString(node[@"isa"]);
+    NSURL *url=XcodePath(node,parent,base);
+    if ([kind isEqualToString:@"PBXGroup"] || [kind isEqualToString:@"PBXVariantGroup"] || [kind isEqualToString:@"XCVersionGroup"]) {
+        if (!url) return YES; // e.g. Products or external framework group
+        for (id child in PArray(node[@"children"]))
+            if (!MapXcodeGroup(PString(child),url,base,objects,paths,visited,depth+1)) return NO;
+    } else if (url && ([kind isEqualToString:@"PBXFileReference"] || [kind isEqualToString:@"PBXFileSystemSynchronizedRootGroup"])) {
+        paths[key]=url;
+    }
+    return YES;
+}
+static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *sources, NSMutableDictionary *origins, NSString **reason) {
+    NSString *name=file.lastPathComponent;
+    NSString *real=RealPath(file.path), *root=RealPath(base.path);
+    NSNumber *regular=nil,*size=nil;
+    [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+    [file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+    if (!ProjectFileNameValid(name) || !real || !root || !Inside(real,root) || !regular.boolValue || !size || size.unsignedLongLongValue>4*1024*1024)
+        return Fail(reason,[@"Missing, oversized or unsupported source: " stringByAppendingString:name ?: @"?"]);
+    NSString *old=origins[name.lowercaseString];
+    if (old) return [old isEqualToString:real] ? YES : Fail(reason,[@"Duplicate filename after flattening: " stringByAppendingString:name]);
+    if (sources.count>=100) return Fail(reason,@"Maximum 100 source/header files.");
+    NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+    if (!source || source.length>2*1024*1024) return Fail(reason,[@"Source must be UTF-8: " stringByAppendingString:name]);
+    origins[name.lowercaseString]=real; sources[name]=source;
+    return YES;
+}
+static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
+    NSURL *package=pbx.URLByDeletingLastPathComponent, *base=package.URLByDeletingLastPathComponent;
+    NSData *data=[NSData dataWithContentsOfURL:pbx];
+    id raw=data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nullptr error:nullptr] : nil;
+    NSDictionary *doc=PDict(raw), *objects=PDict(doc[@"objects"]);
+    NSString *rootID=PString(doc[@"rootObject"]);
+    NSDictionary *root=rootID ? PDict(objects[rootID]) : nil;
+    if (!root || !objects || objects.count>4096) { Fail(reason,@"Cannot read project.pbxproj."); return nil; }
+    NSMutableArray *targets=[NSMutableArray array];
+    for (id t in PArray(root[@"targets"])) {
+        NSString *key=PString(t); NSDictionary *target=key ? PDict(objects[key]) : nil;
+        if ([target[@"productType"] isEqual:@"com.apple.product-type.application"]) [targets addObject:target];
+    }
+    if (targets.count!=1) { Fail(reason,@"Expected exactly one application target."); return nil; }
+    NSDictionary *target=targets.firstObject;
+    NSMutableDictionary *paths=[NSMutableDictionary dictionary];
+    if (!MapXcodeGroup(PString(root[@"mainGroup"]),base,base,objects,paths,[NSMutableSet set],0)) { Fail(reason,@"Unsupported Xcode group structure."); return nil; }
+    NSMutableDictionary *sources=[NSMutableDictionary dictionary], *origins=[NSMutableDictionary dictionary];
+    NSMutableOrderedSet *notes=[NSMutableOrderedSet orderedSet];
+    [notes addObject:@"Imported source files only. Xcode build settings, resources, signing, and scripts are not reproduced."];
+    if (PArray(target[@"dependencies"]).count || PArray(target[@"packageProductDependencies"]).count)
+        [notes addObject:@"Target dependencies / Swift packages must be configured separately."];
+    for (id phaseID in PArray(target[@"buildPhases"])) {
+        NSString *key=PString(phaseID); NSDictionary *phase=key ? PDict(objects[key]) : nil;
+        if (![phase[@"isa"] isEqual:@"PBXSourcesBuildPhase"]) {
+            if ([phase[@"isa"] isEqual:@"PBXShellScriptBuildPhase"] || PArray(phase[@"files"]).count)
+                [notes addObject:@"Non-source build phases were not imported."];
+            continue;
+        }
+        for (id buildID in PArray(phase[@"files"])) {
+            NSString *bk=PString(buildID); NSDictionary *build=bk ? PDict(objects[bk]) : nil;
+            NSString *ref=PString(build[@"fileRef"]);
+            NSURL *url=ref ? paths[ref] : nil;
+            if (!url || ![url.pathExtension isEqualToString:@"m"]) {
+                Fail(reason,@"Target contains unsupported or unresolved sources. Only Objective-C .m is supported; Swift, .mm and C/C++ targets are not imported."); return nil;
+            }
+            if (!AddXcodeSource(url,base,sources,origins,reason)) return nil;
+            if (PDict(build[@"settings"]).count) [notes addObject:@"Per-file compiler flags were not imported."];
+        }
+    }
+    // Recent Xcode projects use synchronized filesystem groups instead of
+    // explicit build-file references. Support uncomplicated groups only.
+    for (id groupID in PArray(target[@"fileSystemSynchronizedGroups"])) {
+        NSString *key=PString(groupID); NSDictionary *group=key ? PDict(objects[key]) : nil;
+        NSURL *folder=key ? paths[key] : nil;
+        if (!folder || PArray(group[@"exceptions"]).count || PArray(group[@"explicitFolders"]).count || PDict(group[@"explicitFileTypes"]).count) {
+            Fail(reason,@"Synchronized group has custom membership or file-type rules. Convert it to a regular group in Xcode first."); return nil;
+        }
+        NSDirectoryEnumerator *en=[NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles|NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *u,NSError *e){return NO;}];
+        if (!en) { Fail(reason,@"Cannot read synchronized group."); return nil; }
+        for (NSURL *file in en) {
+            NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+            if (!regular.boolValue) continue;
+            NSString *ext=file.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"m"] || [ext isEqualToString:@"h"]) {
+                if (!AddXcodeSource(file,base,sources,origins,reason)) return nil;
+            } else if ([@[@"swift",@"mm",@"c",@"cc",@"cpp",@"cxx",@"s",@"metal"] containsObject:ext]) {
+                Fail(reason,@"Synchronized target contains an unsupported source language."); return nil;
+            }
+        }
+    }
+    // Headers are not listed in PBXSourcesBuildPhase. Bring local header refs
+    // along, but never import arbitrary external source or execute any scripts.
+    for (NSString *key in paths) {
+        NSURL *file=paths[key];
+        if ([file.pathExtension isEqualToString:@"h"] && !AddXcodeSource(file,base,sources,origins,reason)) return nil;
+    }
+    if (!sources[@"main.m"]) { Fail(reason,@"A target main.m is required by ipmlxd."); return nil; }
+    [notes addObject:@"Folders are flattened; update path-based #import directives if necessary."];
+    NSMutableDictionary *buildSettings=[NSMutableDictionary dictionary];
+    for (NSDictionary *owner in @[root,target]) {
+        NSString *listID=PString(owner[@"buildConfigurationList"]);
+        NSDictionary *list=listID ? PDict(objects[listID]) : nil;
+        NSString *wanted=PString(list[@"defaultConfigurationName"]) ?: @"Release";
+        NSDictionary *selected=nil;
+        for (id configID in PArray(list[@"buildConfigurations"])) {
+            NSString *key=PString(configID); NSDictionary *config=key ? PDict(objects[key]) : nil;
+            if (!selected) selected=config;
+            if ([config[@"name"] isEqual:wanted]) { selected=config; break; }
+        }
+        if (PDict(selected[@"buildSettings"])) [buildSettings addEntriesFromDictionary:selected[@"buildSettings"]];
+        if (selected[@"baseConfigurationReference"]) [notes addObject:@".xcconfig settings were not expanded."];
+    }
+    NSString *sdk=PString(buildSettings[@"SDKROOT"]), *platforms=PString(buildSettings[@"SUPPORTED_PLATFORMS"]);
+    if ((sdk.length && ![sdk hasPrefix:@"iphoneos"] && ![sdk hasPrefix:@"$("]) ||
+        (platforms.length && ![platforms containsString:@"iphoneos"] && ![platforms containsString:@"$("])) {
+        Fail(reason,@"Only iPhoneOS application targets can be imported."); return nil;
+    }
+    NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy];
+    NSString *product=PString(target[@"name"]) ?: package.lastPathComponent.stringByDeletingPathExtension;
+    NSDictionary *info=nil;
+    NSString *infoPath=PString(buildSettings[@"INFOPLIST_FILE"]);
+    if (infoPath.length) {
+        infoPath=[infoPath stringByReplacingOccurrencesOfString:@"$(SRCROOT)/" withString:@""];
+        infoPath=[infoPath stringByReplacingOccurrencesOfString:@"$(PROJECT_DIR)/" withString:@""];
+        NSURL *infoURL=XcodePath(@{@"path":infoPath,@"sourceTree":@"SOURCE_ROOT"},base,base);
+        NSData *body=infoURL ? [NSData dataWithContentsOfURL:infoURL] : nil;
+        if (body) info=PDict([NSPropertyListSerialization propertyListWithData:body options:NSPropertyListImmutable format:nullptr error:nullptr]);
+        if (info) [notes addObject:@"Custom Info.plist keys are not reproduced (only basic app metadata is transferred)."];
+    }
+    NSString *display=PString(buildSettings[@"INFOPLIST_KEY_CFBundleDisplayName"]) ?: PString(info[@"CFBundleDisplayName"]) ?: PString(buildSettings[@"PRODUCT_NAME"]) ?: product;
+    display=[display stringByReplacingOccurrencesOfString:@"$(TARGET_NAME)" withString:product];
+    display=[display stringByReplacingOccurrencesOfString:@"$(PRODUCT_NAME)" withString:product];
+    if (display.length && display.length<=120 && ![display containsString:@"$("]) settings[@"name"]=display;
+    NSDictionary *keys=@{@"identifier":@"PRODUCT_BUNDLE_IDENTIFIER",@"version":@"MARKETING_VERSION",@"build":@"CURRENT_PROJECT_VERSION"};
+    NSDictionary *plistKeys=@{@"identifier":@"CFBundleIdentifier",@"version":@"CFBundleShortVersionString",@"build":@"CFBundleVersion"};
+    for (NSString *key in keys) {
+        NSString *value=PString(buildSettings[keys[key]]) ?: PString(info[plistKeys[key]]);
+        if (value.length) {
+            NSMutableDictionary *candidate=[settings mutableCopy]; candidate[key]=value;
+            if (ProjectSettingsValid(candidate)) settings=candidate;
+            else [notes addObject:[NSString stringWithFormat:@"Unresolved %@; ipmlxd default used.",keys[key]]];
+        }
+    }
+    return @{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]};
+}
+NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if (![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]) { Fail(reason,@"Cannot create staging directory."); return nil; }
+    NSDictionary *result=nil;
+    if (Extract(archive,stage,[NSMutableArray array],reason,YES)) {
+        NSMutableArray<NSURL *> *projects=[NSMutableArray array];
+        for (NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]) {
+            if ([file.lastPathComponent isEqualToString:@"project.pbxproj"] && [file.URLByDeletingLastPathComponent.pathExtension isEqualToString:@"xcodeproj"]) {
+                NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+                if (regular.boolValue) [projects addObject:file];
+            }
+        }
+        if (projects.count==1) result=ReadXcodeProject(projects.firstObject,reason);
+        else Fail(reason,@"ZIP must contain exactly one .xcodeproj with project.pbxproj and its source folder.");
     }
     [fm removeItemAtURL:stage error:nullptr];
     return result;
