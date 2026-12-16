@@ -3,6 +3,8 @@ extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictionary *, NSURL *, NSURL *);
+extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
+extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 static NSUInteger compiledCount=0;
 NSString *CompileWithSDK(NSString *source, NSURL *work, NSInteger language, NSString *stem, NSURL *sdk) {
     if (language!=5 || ![NSFileManager.defaultManager fileExistsAtPath:[work.path stringByAppendingPathComponent:@"Helper.h"]]) return @"FAIL: Missing staged header.";
@@ -30,7 +32,21 @@ int main(int argc,char **argv) {
         NSDictionary *settings=@{@"name":@"Multi Test",@"identifier":@"com.ipmlxd.multitest",@"version":@"2.3",@"build":@"9"};
         if (!ProjectSettingsValid(DefaultProjectSettings()) || !ProjectSettingsValid(settings) ||
             ProjectFileNameValid(@"../bad.m") || ProjectFileNameValid(@"bad.cpp") || !ProjectFileNameValid(@"Helper.h")) return 5;
-        NSString *result=BuildProjectIPA(@{@"main.m":@"#import \"Helper.h\"\nint main(){return helper();}",@"Helper.m":@"int helper(){return 0;}",@"Helper.h":@"int helper(void);"},settings,dir,sdk);
+        NSDictionary *sources=@{@"main.m":@"#import \"Helper.h\"\nint main(){return helper();}",@"Helper.m":@"int helper(){return 0;}",@"Helper.h":@"int helper(void);"};
+        NSData *iconJSON=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"icons.json"]];
+        id icons=[NSJSONSerialization JSONObjectWithData:iconJSON options:0 error:nullptr];
+        NSMutableDictionary *withIcons=[settings mutableCopy]; withIcons[@"icons"]=icons;
+        if (!icons || !ProjectSettingsValid(withIcons)) return 7;
+        NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+        for (NSString *name in sources) entries[name]=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
+        entries[@"project.json"]=[NSJSONSerialization dataWithJSONObject:withIcons options:0 error:nullptr];
+        NSURL *zip=[dir URLByAppendingPathComponent:@"Roundtrip.zip"];
+        if (!WriteProjectZIP(zip,entries,nullptr)) return 8;
+        NSString *reason=nil;
+        NSDictionary *read=ReadProjectZIP(zip,&reason);
+        if (![read[@"sources"] isEqual:sources] || ![read[@"settings"] isEqual:withIcons]) { NSLog(@"ZIP failure: %@",reason); return 9; }
+        if (ReadProjectZIP([dir URLByAppendingPathComponent:@"unsafe.zip"],&reason)) return 10;
+        NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
         return [result hasPrefix:@"PASS:"] ? 0 : 6;
     }
