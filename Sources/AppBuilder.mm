@@ -4,6 +4,8 @@
 #include <string.h>
 extern NSString *CompileWithSDK(NSString *, NSURL *, NSInteger, NSString *, NSURL *);
 extern NSString *LinkUIKitObjects(NSArray<NSURL *> *, NSURL *, NSURL *);
+extern NSString *CompileWithOptions(NSString *, NSURL *, NSInteger, NSString *, NSURL *, BOOL);
+extern NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *, NSURL *, NSURL *, NSArray<NSString *> *);
 
 BOOL SDKIsValid(NSURL *sdk) {
     if (!sdk) return NO;
@@ -64,12 +66,26 @@ BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSE
 static NSArray<NSString *> *IconNames(void) {
     return @[@"AppIcon60x60@2x.png",@"AppIcon60x60@3x.png",@"AppIcon76x76@2x.png",@"AppIcon83.5x83.5@2x.png"];
 }
-static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSError **error) {
+NSArray<NSString *> *AvailableProjectFrameworks(void) {
+    return @[@"CoreGraphics",@"QuartzCore",@"CoreImage",@"CoreText",@"AVFoundation",@"AudioToolbox",@"WebKit",@"MapKit",@"CoreLocation",@"Security",@"Network",@"Metal",@"MetalKit",@"Photos",@"UserNotifications",@"CoreData",@"StoreKit",@"GameController",@"CoreMotion",@"Accelerate"];
+}
+BOOL ProjectResourceNameValid(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || name.length>100 || !name.length) return NO;
+    if ([name rangeOfString:@"^[A-Za-z0-9_][A-Za-z0-9_.-]*[.](png|jpg|jpeg|json|txt|html|css|mp3|wav|ttf|otf|pdf|plist)$" options:NSRegularExpressionSearch|NSRegularExpressionCaseInsensitive].location==NSNotFound) return NO;
+    NSString *lower=name.lowercaseString;
+    return ![lower isEqualToString:@"info.plist"] && ![lower hasPrefix:@"appicon"];
+}
+static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **error) {
     NSMutableDictionary *entries=[NSMutableDictionary dictionary];
     for (NSString *name in [@[@"Demo",@"Info.plist"] arrayByAddingObjectsFromArray:IconNames()]) {
         NSURL *url=[app URLByAppendingPathComponent:name];
         if (![NSFileManager.defaultManager fileExistsAtPath:url.path] && ![name isEqualToString:@"Demo"] && ![name isEqualToString:@"Info.plist"]) continue;
         NSData *data=[NSData dataWithContentsOfURL:url options:0 error:error];
+        if (!data) return NO;
+        entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
+    }
+    for (NSString *name in settings[@"resources"]) {
+        NSData *data=[[NSData alloc] initWithBase64EncodedString:settings[@"resources"][name] options:0];
         if (!data) return NO;
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
@@ -86,6 +102,28 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     NSDictionary *patterns=@{@"identifier":@"^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$", @"version":@"^[0-9]+([.][0-9]+){0,2}$", @"build":@"^[0-9]+([.][0-9]+){0,2}$"};
     for (NSString *key in patterns)
         if ([settings[key] rangeOfString:patterns[key] options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    id configuration=settings[@"configuration"];
+    if (configuration && ![@[@"Debug",@"Release"] containsObject:configuration]) return NO;
+    id frameworks=settings[@"frameworks"];
+    if (frameworks) {
+        if (![frameworks isKindOfClass:NSArray.class] || [frameworks count]>20) return NO;
+        for (id name in frameworks) if (![AvailableProjectFrameworks() containsObject:name]) return NO;
+        if ([NSSet setWithArray:frameworks].count != [frameworks count]) return NO;
+    }
+    id resources=settings[@"resources"];
+    if (resources) {
+        if (![resources isKindOfClass:NSDictionary.class] || [resources count]>20) return NO;
+        NSUInteger total=0; NSMutableSet *seen=[NSMutableSet set];
+        for (id name in resources) {
+            if (!ProjectResourceNameValid(name) || [seen containsObject:[name lowercaseString]]) return NO;
+            [seen addObject:[name lowercaseString]];
+            id encoded=resources[name];
+            if (![encoded isKindOfClass:NSString.class] || [encoded length]>1400000) return NO;
+            NSData *body=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
+            if (!body || body.length>1024*1024) return NO;
+            total+=body.length; if (total>2*1024*1024) return NO;
+        }
+    }
     id icons=settings[@"icons"];
     if (icons) {
         if (![icons isKindOfClass:NSDictionary.class] || [icons count]!=IconNames().count) return NO;
@@ -125,7 +163,8 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     NSArray<NSString *> *names = [[sources allKeys] sortedArrayUsingSelector:@selector(compare:)];
     NSMutableSet *seen=[NSMutableSet set];
     NSMutableArray<NSURL *> *objects=[NSMutableArray array];
-    NSMutableString *compiled=[NSMutableString string];
+    BOOL release=[settings[@"configuration"] isEqual:@"Release"];
+    NSMutableString *compiled=[NSMutableString stringWithFormat:@"Configuration: %@\n",release ? @"Release" : @"Debug"];
     for (NSString *name in names) {
         if (!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString]) return @"FAIL: Invalid or duplicate source filename.";
         [seen addObject:name.lowercaseString];
@@ -137,7 +176,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
         if (![name.pathExtension isEqualToString:@"m"]) continue;
         @autoreleasepool {
             NSString *stem=name.stringByDeletingPathExtension;
-            NSString *one=CompileWithSDK(sources[name],work,5,stem,sdk);
+            NSString *one=CompileWithOptions(sources[name],work,5,stem,sdk,release);
             [compiled appendFormat:@"\n%@\n",one];
             if (![one hasPrefix:@"PASS:"]) return [@"FAIL: Project compilation stopped.\n" stringByAppendingString:compiled];
             [objects addObject:[work URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]]];
@@ -145,7 +184,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     }
     if (!objects.count) return @"FAIL: No Objective-C source files.";
     NSURL *exe = [app URLByAppendingPathComponent:@"Demo"];
-    NSString *linked = LinkUIKitObjects(objects, exe, sdk);
+    NSString *linked = LinkUIKitWithFrameworks(objects, exe, sdk, settings[@"frameworks"] ?: @[]);
     if (![linked hasPrefix:@"PASS:"]) return linked;
     if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
@@ -168,7 +207,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
     if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
-    if (!WriteIPA(ipa, app, &err)) return [NSString stringWithFormat:@"FAIL: IPA packaging: %@", err.localizedDescription ?: @"invalid file size"];
+    if (!WriteIPA(ipa, app, settings, &err)) return [NSString stringWithFormat:@"FAIL: IPA packaging: %@", err.localizedDescription ?: @"invalid file size"];
     return [NSString stringWithFormat:@"PASS: local UIKit IPA created (%lu bytes).\n%@\n%@\n%@\nExternal signing and installation required.",
         (unsigned long)[[NSData dataWithContentsOfURL:ipa] length], ipa.path, compiled, linked];
 }
