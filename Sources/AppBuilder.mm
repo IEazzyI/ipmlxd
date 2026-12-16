@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <zlib.h>
 #include <stdint.h>
+#include <string.h>
 extern NSString *CompileWithSDK(NSString *, NSURL *, NSInteger, NSString *, NSURL *);
 extern NSString *LinkUIKitObjects(NSArray<NSURL *> *, NSURL *, NSURL *);
 
@@ -31,14 +32,14 @@ static void U16(NSMutableData *d, uint16_t n) {
 static void U32(NSMutableData *d, uint32_t n) {
     U16(d, (uint16_t)n); U16(d, (uint16_t)(n >> 16));
 }
-// ZIP32 stored entries, UTF-8 paths, executable Unix mode. Only two known files.
-static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSError **error) {
+// ZIP32 stored entries, UTF-8 paths and Unix file permissions.
+BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSError **error) {
+    if (!entries.count || entries.count>110) return NO;
     NSMutableData *zip = [NSMutableData data], *central = [NSMutableData data];
-    NSArray<NSString *> *files = @[@"Demo", @"Info.plist"];
-    for (NSString *name in files) {
-        NSData *body = [NSData dataWithContentsOfURL:[app URLByAppendingPathComponent:name] options:0 error:error];
-        if (!body || body.length > 64 * 1024 * 1024) return NO;
-        NSData *path = [[@"Payload/Demo.app/" stringByAppendingString:name] dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSString *name in [[entries allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSData *body = entries[name];
+        NSData *path = [name dataUsingEncoding:NSUTF8StringEncoding];
+        if (!body || body.length > 64*1024*1024 || zip.length+body.length>128*1024*1024 || !path.length || path.length>1024) return NO;
         uint32_t size = (uint32_t)body.length, offset = (uint32_t)zip.length;
         uint32_t crc = (uint32_t)crc32(0, (const Bytef *)body.bytes, (uInt)size);
         uint16_t flags = 0x800, date = 0x21;
@@ -51,15 +52,29 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSError **error) {
         U32(central, crc); U32(central, size); U32(central, size);
         U16(central, (uint16_t)path.length); U16(central, 0); U16(central, 0);
         U16(central, 0); U16(central, 0);
-        U32(central, (uint32_t)([name isEqualToString:@"Demo"] ? 0100755 : 0100644) << 16);
+        U32(central, (uint32_t)([name isEqualToString:@"Payload/Demo.app/Demo"] ? 0100755 : 0100644) << 16);
         U32(central, offset); [central appendData:path];
     }
     uint32_t offset = (uint32_t)zip.length, size = (uint32_t)central.length;
     [zip appendData:central]; U32(zip, 0x06054b50); U16(zip, 0); U16(zip, 0);
-    U16(zip, 2); U16(zip, 2); U32(zip, size); U32(zip, offset); U16(zip, 0);
+    U16(zip, (uint16_t)entries.count); U16(zip, (uint16_t)entries.count); U32(zip, size); U32(zip, offset); U16(zip, 0);
     return [zip writeToURL:ipa options:NSDataWritingAtomic error:error];
 }
 
+static NSArray<NSString *> *IconNames(void) {
+    return @[@"AppIcon60x60@2x.png",@"AppIcon60x60@3x.png",@"AppIcon76x76@2x.png",@"AppIcon83.5x83.5@2x.png"];
+}
+static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSError **error) {
+    NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+    for (NSString *name in [@[@"Demo",@"Info.plist"] arrayByAddingObjectsFromArray:IconNames()]) {
+        NSURL *url=[app URLByAppendingPathComponent:name];
+        if (![NSFileManager.defaultManager fileExistsAtPath:url.path] && ![name isEqualToString:@"Demo"] && ![name isEqualToString:@"Info.plist"]) continue;
+        NSData *data=[NSData dataWithContentsOfURL:url options:0 error:error];
+        if (!data) return NO;
+        entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
+    }
+    return WriteProjectZIP(ipa,entries,error);
+}
 NSDictionary *DefaultProjectSettings(void) {
     return @{@"name":@"ipmlxd Demo", @"identifier":@"com.ipmlxd.generated.demo", @"version":@"1.0", @"build":@"1"};
 }
@@ -70,6 +85,17 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     NSDictionary *patterns=@{@"identifier":@"^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$", @"version":@"^[0-9]+([.][0-9]+){0,2}$", @"build":@"^[0-9]+([.][0-9]+){0,2}$"};
     for (NSString *key in patterns)
         if ([settings[key] rangeOfString:patterns[key] options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    id icons=settings[@"icons"];
+    if (icons) {
+        if (![icons isKindOfClass:NSDictionary.class] || [icons count]!=IconNames().count) return NO;
+        for (NSString *name in IconNames()) {
+            id value=icons[name];
+            if (![value isKindOfClass:NSString.class] || [value length]>512*1024) return NO;
+            NSData *png=[[NSData alloc] initWithBase64EncodedString:value options:0];
+            const uint8_t signature[]={137,80,78,71,13,10,26,10};
+            if (png.length<24 || memcmp(png.bytes,signature,8)!=0) return NO;
+        }
+    }
     return YES;
 }
 BOOL ProjectFileNameValid(NSString *name) {
@@ -116,13 +142,22 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     if (![linked hasPrefix:@"PASS:"]) return linked;
     if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
-    NSDictionary *plist = @{
+    NSMutableDictionary *plist = [@{
         @"CFBundleIdentifier":settings[@"identifier"], @"CFBundleExecutable":@"Demo",
         @"CFBundleName":settings[@"name"], @"CFBundleDisplayName":settings[@"name"],
         @"CFBundlePackageType":@"APPL", @"CFBundleVersion":settings[@"build"], @"CFBundleShortVersionString":settings[@"version"],
         @"MinimumOSVersion":@"16.0", @"LSRequiresIPhoneOS":@YES, @"UIDeviceFamily":@[@1,@2],
         @"UILaunchScreen":@{}, @"CFBundleSupportedPlatforms":@[@"iPhoneOS"]
-    };
+    } mutableCopy];
+    if (settings[@"icons"]) {
+        for (NSString *name in IconNames()) {
+            NSData *png=[[NSData alloc] initWithBase64EncodedString:settings[@"icons"][name] options:0];
+            if (![png writeToURL:[app URLByAppendingPathComponent:name] options:NSDataWritingAtomic error:&err])
+                return [NSString stringWithFormat:@"FAIL: Icon: %@",err.localizedDescription];
+        }
+        plist[@"CFBundleIcons"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60"]}};
+        plist[@"CFBundleIcons~ipad"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60",@"AppIcon76x76",@"AppIcon83.5x83.5"]}};
+    }
     NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
     if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
