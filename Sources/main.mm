@@ -1163,6 +1163,7 @@ static NSString *L(NSString *english) {
 - (void)run:(UIButton *)sender {
     if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
     sender=self.runButton;
+    self.consoleCollapsed=NO; [self refreshConsole];
     [self closeCodeSearch];
     [self.view endEditing:YES];
     if (self.activeMode>=6 && (!SwiftCompilerPresent() || !SwiftSDKReady([self activeSwiftSDK]))) { self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : L(@"Swift SDK required. Select a compatible SDK."); return; }
@@ -1175,7 +1176,6 @@ static NSString *L(NSString *english) {
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.modePickerButton.enabled=NO; self.editor.editable = NO; self.helper.editable = NO;
-    self.consoleCollapsed=NO; [self refreshConsole];
     [self refreshUndo];
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
