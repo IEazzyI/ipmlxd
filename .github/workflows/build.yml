@@ -1,4 +1,4 @@
-name: Baseline v4.4 UIKit Compiler Fix
+name: Baseline v5.0 Multi-file IDE
 on:
   workflow_dispatch:
   push:
@@ -33,6 +33,12 @@ jobs:
         run: |
           set -o pipefail
           bash Tests/test-uikit-cc1.sh 2>&1 | tee -a build.log
+      - name: Test project staging and IPA metadata
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -o pipefail
+          bash Tests/test-project-builder.sh 2>&1 | tee -a build.log
       - name: Prepare build tools (no Homebrew)
         id: tools
         timeout-minutes: 5
