@@ -13,6 +13,7 @@
 #undef IBOutletCollection
 #endif
 #include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
@@ -35,6 +36,13 @@ public:
         clang::DiagnosticConsumer::HandleDiagnostic(level, info);
         llvm::SmallString<256> msg;
         info.FormatDiagnostic(msg);
+        if (info.hasSourceManager() && info.getLocation().isValid()) {
+            clang::PresumedLoc loc = info.getSourceManager().getPresumedLoc(info.getLocation());
+            if (loc.isValid()) {
+                log += loc.getFilename();
+                log += ":" + std::to_string(loc.getLine()) + ":" + std::to_string(loc.getColumn()) + ": ";
+            }
+        }
         switch (level) {
             case clang::DiagnosticsEngine::Fatal:
             case clang::DiagnosticsEngine::Error: log += "error: "; break;
@@ -50,7 +58,7 @@ public:
 NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {
     BOOL objc = language == 5;
     BOOL cpp = language == 2 || language == 3;
-    const char *standard = language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
+    const char *standard = objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
     NSString *label = objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
     NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objc ? @".m" : cpp ? @".cpp" : @".c"]];
     NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
@@ -70,7 +78,7 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
         LLVMInitializeAArch64AsmPrinter();
         LLVMInitializeAArch64AsmParser();
         {
-            // Direct cc1 invocation: no driver executable, subprocess, JIT or SDK.
+            // Direct cc1 invocation: no driver executable, subprocess or JIT.
             clang::CompilerInstance compiler;
             auto invocation = std::make_shared<clang::CompilerInvocation>();
             compiler.setInvocation(invocation);
@@ -90,9 +98,11 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
             NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
             if (sdk && objc) {
                 const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fobjc-arc", "-fblocks",
+                    "-fgnuc-version=4.2.1", "-target-abi", "darwinpcs", "-target-cpu", "apple-a7",
+                    "-fobjc-exceptions", "-fexceptions", "-fencode-extended-block-signature",
                     "-isysroot", sdk.fileSystemRepresentation, "-resource-dir", resource.fileSystemRepresentation,
-                    "-isystem", builtins.fileSystemRepresentation, "-isystem", headers.fileSystemRepresentation,
-                    "-F", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
+                    "-internal-isystem", builtins.fileSystemRepresentation, "-internal-externc-isystem", headers.fileSystemRepresentation,
+                    "-internal-iframework", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
                 args.append(std::begin(extra), std::end(extra));
             } else {
                 args.push_back("-ffreestanding");
