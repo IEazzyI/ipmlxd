@@ -442,7 +442,7 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *projectLabel;
 @property (nonatomic, strong) UIStackView *projectBar;
-@property (nonatomic, strong) UIButton *newProjectButton;
+@property (nonatomic, strong) UIButton *createProjectButton;
 @property (nonatomic, strong) UIButton *deleteProjectButton;
 @property (nonatomic, copy) NSString *blankUIKitSource;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -888,22 +888,22 @@ static NSString *L(NSString *english) {
     [self.settingsButton addTarget:self action:@selector(editProjectSettings:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *projectInfo=[[UIStackView alloc] initWithArrangedSubviews:@[self.projectLabel,self.fileButton,self.settingsButton]];
     projectInfo.axis=UILayoutConstraintAxisHorizontal; projectInfo.spacing=10; projectInfo.alignment=UIStackViewAlignmentCenter;
-    self.newProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
-    [self.newProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
-    [self.newProjectButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
-    [self.newProjectButton addTarget:self action:@selector(newProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
+    self.createProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.createProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
+    [self.createProjectButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
+    [self.createProjectButton addTarget:self action:@selector(newProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
     self.deleteProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
     [self.deleteProjectButton setImage:[UIImage systemImageNamed:@"trash"] forState:UIControlStateNormal];
     self.deleteProjectButton.tintColor=UIColor.systemRedColor;
     [self.deleteProjectButton addTarget:self action:@selector(deleteProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
-    for(UIButton *button in @[self.newProjectButton,self.deleteProjectButton]) {
+    for(UIButton *button in @[self.createProjectButton,self.deleteProjectButton]) {
         button.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
         button.titleLabel.adjustsFontSizeToFitWidth=YES;
         button.titleLabel.minimumScaleFactor=0.75;
         [button.heightAnchor constraintGreaterThanOrEqualToConstant:36].active=YES;
     }
-    UIStackView *management=[[UIStackView alloc] initWithArrangedSubviews:@[self.newProjectButton,self.deleteProjectButton]];
+    UIStackView *management=[[UIStackView alloc] initWithArrangedSubviews:@[self.createProjectButton,self.deleteProjectButton]];
     management.axis=UILayoutConstraintAxisHorizontal; management.distribution=UIStackViewDistributionFillEqually; management.spacing=8;
     self.projectBar=[[UIStackView alloc] initWithArrangedSubviews:@[projectInfo,management]];
     self.projectBar.axis=UILayoutConstraintAxisVertical; self.projectBar.spacing=2; self.projectBar.alignment=UIStackViewAlignmentFill;
@@ -942,7 +942,7 @@ static NSString *L(NSString *english) {
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
     [self refreshSDKButton];
-    [self.newProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
+    [self.createProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
     [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
@@ -1011,7 +1011,7 @@ static NSString *L(NSString *english) {
     self.buildIssues=nil; [self highlight:self.editor]; [self highlight:self.helper];
     self.toolsButton.enabled=NO;
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
-    self.newProjectButton.enabled=NO; self.deleteProjectButton.enabled=NO;
+    self.createProjectButton.enabled=NO; self.deleteProjectButton.enabled=NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
@@ -1046,7 +1046,7 @@ static NSString *L(NSString *english) {
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
-                self.newProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
+                self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
                 [self refreshUndo];
             });
@@ -1093,7 +1093,7 @@ static NSString *L(NSString *english) {
     }
     self.runButton.enabled = !busy; self.mode.enabled = !busy; self.toolsButton.enabled=!busy;
     self.projectsButton.enabled = !busy;
-    self.newProjectButton.enabled=!busy; self.deleteProjectButton.enabled=!busy;
+    self.createProjectButton.enabled=!busy; self.deleteProjectButton.enabled=!busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
     [self refreshUndo];
