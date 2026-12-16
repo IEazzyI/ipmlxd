@@ -596,7 +596,7 @@ static NSString *L(NSString *english) {
     [storage addAttribute:NSForegroundColorAttributeName value:UIColor.labelColor range:all];
     [storage removeAttribute:NSUnderlineStyleAttributeName range:all];
     [storage removeAttribute:NSUnderlineColorAttributeName range:all];
-    NSRegularExpression *keywords = [NSRegularExpression regularExpressionWithPattern:@"\\b(int|void|char|long|bool|return|if|else|for|while|struct|class|template|typename|constexpr|consteval|auto|const|extern|static|define|i32|i64|ret|add|call|br|entry)\\b" options:0 error:nullptr];
+    NSRegularExpression *keywords = [NSRegularExpression regularExpressionWithPattern:@"\\b(int|void|char|long|bool|return|if|else|for|while|struct|class|template|typename|constexpr|consteval|auto|const|extern|static|define|i32|i64|ret|add|call|br|entry|import|interface|implementation|property|end|nonatomic|strong|weak|NSString|NSArray|UIViewController|public|private|func|var|let|some|guard|protocol|extension|class|enum)\\b" options:0 error:nullptr];
     if(self.syntaxHighlighting) [keywords enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
@@ -707,6 +707,7 @@ static NSString *L(NSString *english) {
     if (action==@selector(kFiles:)) return self.activeMode==5 && self.fileButton.enabled;
     if (action==@selector(kProjects:)) return self.projectsButton.enabled;
     if (action==@selector(kBuild:)) return self.runButton.enabled;
+    if(self.workspaceTab==3 && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
     if (action==@selector(kFormat:)) return self.activeMode!=0 && self.activeMode<6;
     if (action==@selector(kUndo:)) return [self focusedCode].undoManager.canUndo;
     if (action==@selector(kRedo:)) return [self focusedCode].undoManager.canRedo;
@@ -882,6 +883,7 @@ static NSString *L(NSString *english) {
         [self captureProjectEdit]; if(![self saveProject]) return;
     }
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
+    [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     [self refreshWorkspaceVisibility];
     if(tab==1) [self reloadNavigator];
     if(tab==3) [self reloadPreferences];
@@ -950,6 +952,7 @@ static NSString *L(NSString *english) {
     [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=L(@"Project navigator");
     BOOL ready=self.editor.editable && !self.sdkInstalling;
     self.navigatorAdd.enabled=ready;self.navigatorActions.enabled=ready;
+    self.navigatorAdd.accessibilityLabel=L(@"Add file (.m / .h)");self.navigatorActions.accessibilityLabel=L(@"File actions");
     [self appendTreeRow:self.projectURL.lastPathComponent ?: L(@"Untitled") icon:@"folder.fill" depth:0 node:@"root" selected:NO action:nil];
     if(![self.expandedNodes containsObject:@"root"]) return;
     __weak Lab *weak=self;
@@ -1045,7 +1048,7 @@ static NSString *L(NSString *english) {
     [self appendPreference:@"Project settings" value:self.projectSettings[@"name"] icon:@"doc.badge.gearshape" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
     [self appendPreference:@"Bundle identifier" value:self.projectSettings[@"identifier"] icon:@"number" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
     [self appendPreference:@"Version" value:[NSString stringWithFormat:@"%@ (%@)",self.projectSettings[@"version"] ?: @"—",self.projectSettings[@"build"] ?: @"—"] icon:@"tag" enabled:project action:^(UIButton *b){[weak editProjectSettings:b];}];
-    [self appendPreference:@"App icon" value:nil icon:@"app" enabled:project action:^(UIButton *b){[weak showIconMenu];}];
+    [self appendPreference:@"App icon" value:self.projectSettings[@"icons"] ? L(@"Installed") : nil icon:@"app" enabled:project action:^(UIButton *b){[weak showIconMenu];}];
     [self appendPreference:@"Resources" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"resources"] count]] icon:@"photo.on.rectangle" enabled:project action:^(UIButton *b){[weak showResources];}];
     [self appendPreferenceSection:@"Compilation"];
     [self appendPreference:@"Compiler mode" value:[self.mode titleForSegmentAtIndex:self.activeMode] icon:@"hammer" enabled:ready action:^(UIButton *b){
@@ -1077,6 +1080,7 @@ static NSString *L(NSString *english) {
     __weak Lab *weak=self;
     BOOL ready=self.editor.editable && self.projectsButton.enabled && !self.sdkInstalling;
     BOOL project=ready && self.activeMode==5;
+    BOOL editing=ready && self.workspaceTab!=3;
     UIAction *(^item)(NSString *,NSString *,BOOL,BOOL,void(^)(Lab *))=^UIAction *(NSString *title,NSString *symbol,BOOL enabled,BOOL destructive,void(^handler)(Lab *)){
         UIAction *action=[UIAction actionWithTitle:L(title) image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__kindof UIAction *a){Lab *strong=weak; if(strong) handler(strong);}];
         action.attributes=(UIMenuElementAttributes)((enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0)); return action;
@@ -1088,10 +1092,10 @@ static NSString *L(NSString *english) {
         item(@"Save project",@"square.and.arrow.down",project,NO,^(Lab *s){[s captureProjectEdit]; if([s saveProject]) s.logView.text=L(@"Project saved");})
     ];
     NSArray *editActions=@[
-        item(@"Find / replace",@"magnifyingglass",ready,NO,^(Lab *s){[s findFocusedCode:YES];}),
-        item(@"Undo",@"arrow.uturn.backward",ready && [self focusedCode].undoManager.canUndo,NO,^(Lab *s){[s undoCode:s.undoButton];}),
-        item(@"Redo",@"arrow.uturn.forward",ready && [self focusedCode].undoManager.canRedo,NO,^(Lab *s){[s redoCode:s.redoButton];}),
-        item(@"Tools",@"wrench.and.screwdriver",ready,NO,^(Lab *s){[s showEditorTools:s.overflowButton];}),
+        item(@"Find / replace",@"magnifyingglass",editing,NO,^(Lab *s){[s findFocusedCode:YES];}),
+        item(@"Undo",@"arrow.uturn.backward",editing && [self focusedCode].undoManager.canUndo,NO,^(Lab *s){[s undoCode:s.undoButton];}),
+        item(@"Redo",@"arrow.uturn.forward",editing && [self focusedCode].undoManager.canRedo,NO,^(Lab *s){[s redoCode:s.redoButton];}),
+        item(@"Tools",@"wrench.and.screwdriver",editing,NO,^(Lab *s){[s showEditorTools:s.overflowButton];}),
         item(self.fullEditor ? @"Exit full screen" : @"Full screen",@"arrow.up.left.and.arrow.down.right",YES,NO,^(Lab *s){[s toggleFullEditor:s.fullButton];})
     ];
     NSArray *buildActions=@[
@@ -1471,7 +1475,7 @@ static NSString *L(NSString *english) {
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
     self.logHeight.priority=UILayoutPriorityDefaultHigh;
-    self.navigatorHeight=[self.navigatorPanel.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.47];
+    self.navigatorHeight=[self.navigatorPanel.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.44];
     self.navigatorHeight.priority=UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *editorMinimum=[self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60];editorMinimum.priority=UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
@@ -2141,18 +2145,15 @@ static NSString *L(NSString *english) {
         [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)projectFiles:(UIButton *)sender {
+    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling) return;
     [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Source files") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Project navigator") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showNavigator]; }]];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"File actions") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleActionSheet];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Import local sources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self pickMoreFiles:6]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Add file (.m / .h)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self addSourceTapped:self.addSourceButton]; }]];
 
     if (![self.currentFile isEqualToString:@"main.m"]) {
         [menu addAction:[UIAlertAction actionWithTitle:L(@"Rename file") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self renameCurrentFile]; }]];
         [menu addAction:[UIAlertAction actionWithTitle:L(@"Delete file") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { [self deleteCurrentFile]; }]];
-    }
-    for (NSString *name in [[self.projectSources allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-        [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showProjectFile:name]; }]];
     }
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
@@ -2683,7 +2684,7 @@ static NSString *L(NSString *english) {
     NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"icons"]=icons;
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid image"); return; }
     self.projectSettings=settings; if ([self saveProject]) self.logView.text=L(@"Icon saved");
-    self.exportFiles=nil; self.exportButton.enabled=NO;
+    self.exportFiles=nil; self.exportButton.enabled=NO; if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (NSURL *)historyRoot {
     NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
