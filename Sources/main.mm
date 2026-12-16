@@ -14,6 +14,7 @@ extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
 extern NSString *BuildUIKitIPA(NSString *, NSURL *, NSURL *);
 extern BOOL SDKIsValid(NSURL *);
+extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 
 static NSString *Generate(NSString *ir, NSURL *dir) {
     LLVMInitializeAArch64TargetInfo();
@@ -66,7 +67,7 @@ cleanup:
     return result;
 }
 
-@interface Lab : UIViewController <UITextViewDelegate, UIDocumentPickerDelegate>
+@interface Lab : UIViewController <UITextViewDelegate, UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) UITextView *editor;
 @property (nonatomic, strong) UITextView *helper;
 @property (nonatomic, strong) UITextView *logView;
@@ -80,6 +81,10 @@ cleanup:
 @property (nonatomic, strong) UIButton *sdkButton;
 @property (nonatomic, strong) UIButton *projectsButton;
 @property (nonatomic, strong) NSURL *sdkURL;
+@property (nonatomic, strong) NSURLSession *sdkSession;
+@property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
+@property (nonatomic) BOOL sdkDownloadRejected;
+@property (nonatomic) BOOL sdkInstalling;
 @property (nonatomic, strong) UILabel *helperLabel;
 @property (nonatomic, strong) UILabel *sourceLabel;
 @end
@@ -150,7 +155,7 @@ cleanup:
         NSURL *candidate = [root URLByAppendingPathComponent:savedSDK isDirectory:YES];
         if (SDKIsValid(candidate)) self.sdkURL = candidate;
     }
-    [self.sdkButton setTitle:self.sdkURL ? @"SDK ready / replace" : @"Import SDK" forState:UIControlStateNormal];
+    [self.sdkButton setTitle:self.sdkURL ? @"SDK ready / manage" : @"SDK Manager" forState:UIControlStateNormal];
     self.projectsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.projectsButton setTitle:@"Projects" forState:UIControlStateNormal];
     [self.projectsButton addTarget:self action:@selector(projects:) forControlEvents:UIControlEventTouchUpInside];
@@ -180,12 +185,12 @@ cleanup:
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
     if (link) self.equalEditors.active = YES;
     [self.runButton setTitle:link ? @"Compile + link" : self.activeMode == 5 ? @"Build IPA" : @"Generate ARM64 object" forState:UIControlStateNormal];
-    self.logView.text = link ? @"main.c + helper.c: experimental Mach-O link." : self.activeMode == 5 ? (self.sdkURL ? @"Ready: build UIKit IPA locally." : @"Import a device iPhoneOS.sdk folder first.") : @"Ready. Freestanding compilation; no execution.";
+    self.logView.text = link ? @"main.c + helper.c: experimental Mach-O link." : self.activeMode == 5 ? (self.sdkURL ? @"Ready: build UIKit IPA locally." : @"Open SDK Manager to install a device SDK.") : @"Ready. Freestanding compilation; no execution.";
     self.exportButton.enabled = NO; self.exportFiles = nil;
 }
 - (void)run:(UIButton *)sender {
     [self.view endEditing:YES];
-    if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = @"FAIL: Import a device iPhoneOS.sdk folder first."; return; }
+    if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = @"FAIL: Open SDK Manager and install a device SDK first."; return; }
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
     self.exportButton.enabled = NO; self.exportFiles = nil;
@@ -218,47 +223,150 @@ cleanup:
     NSURL *base = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
     return [base URLByAppendingPathComponent:@"SDKs" isDirectory:YES];
 }
+- (void)setSDKBusy:(BOOL)busy {
+    self.sdkInstalling = busy;
+    self.runButton.enabled = !busy; self.mode.enabled = !busy;
+    self.projectsButton.enabled = !busy;
+    self.editor.editable = !busy; self.helper.editable = !busy;
+    self.sdkButton.enabled = !busy || self.sdkTask != nil;
+    if (busy) self.exportButton.enabled = NO;
+    else self.exportButton.enabled = self.exportFiles.count > 0;
+    [self.sdkButton setTitle:self.sdkTask ? @"Cancel download" : busy ? @"Installing SDK..." :
+        self.sdkURL ? @"SDK ready / manage" : @"SDK Manager" forState:UIControlStateNormal];
+}
+- (void)finishSDK:(NSURL *)installed message:(NSString *)message {
+    if (installed) {
+        NSURL *old = self.sdkURL;
+        self.sdkURL = installed;
+        [NSUserDefaults.standardUserDefaults setObject:installed.lastPathComponent forKey:@"SDKDirectory"];
+        if (old && ![old isEqual:installed]) [NSFileManager.defaultManager removeItemAtURL:old error:nullptr];
+    }
+    self.sdkTask = nil;
+    [self.sdkSession finishTasksAndInvalidate]; self.sdkSession = nil;
+    [self setSDKBusy:NO];
+    self.logView.text = message;
+}
 - (void)importSDK:(UIButton *)sender {
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
-    picker.delegate = self;
-    picker.allowsMultipleSelection = NO;
-    [self presentViewController:picker animated:YES completion:nil];
+    if (self.sdkTask) { [self.sdkTask cancel]; return; }
+    if (self.sdkInstalling) return;
+    [self.view endEditing:YES];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"SDK Manager"
+        message:self.sdkURL ? @"Device SDK installed. You can replace it or continue offline." : @"Install an authorized iPhoneOS SDK from a ZIP or folder. SDK is stored locally."
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Download ZIP from URL" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"SDK ZIP URL" message:@"Enter a trusted HTTPS download link. The archive must contain a device iPhoneOS SDK." preferredStyle:UIAlertControllerStyleAlert];
+        [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = @"https://…/iPhoneOS.sdk.zip";
+            field.keyboardType = UIKeyboardTypeURL; field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            field.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Download" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+            NSString *value = [prompt.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSURL *url = [NSURL URLWithString:value];
+            if (![url.scheme.lowercaseString isEqualToString:@"https"] || !url.host.length || url.user || url.password) {
+                self.logView.text = @"FAIL: Use a valid HTTPS URL without embedded credentials."; return;
+            }
+            NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            config.timeoutIntervalForRequest = 60; config.timeoutIntervalForResource = 900;
+            config.HTTPShouldSetCookies = NO;
+            self.sdkDownloadRejected = NO;
+            self.sdkSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
+            self.sdkTask = [self.sdkSession downloadTaskWithURL:url];
+            [self setSDKBusy:YES];
+            self.logView.text = @"Downloading SDK...";
+            [self.sdkTask resume];
+        }]];
+        [self presentViewController:prompt animated:YES completion:nil];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Import ZIP or folder" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder, UTTypeZIP] asCopy:NO];
+        picker.delegate = self; picker.allowsMultipleSelection = NO;
+        [self presentViewController:picker animated:YES completion:nil];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView = sender;
+    menu.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+ willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    NSURL *url = request.URL;
+    BOOL allowed = [url.scheme.lowercaseString isEqualToString:@"https"] && url.host.length && !url.user && !url.password;
+    completionHandler(allowed ? request : nil);
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
+ didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)total totalBytesExpectedToWrite:(int64_t)expected {
+    if (task != self.sdkTask) return;
+    if (total > 512LL*1024*1024 || expected > 512LL*1024*1024) {
+        self.sdkDownloadRejected = YES; [task cancel]; return;
+    }
+    self.logView.text = expected > 0 ?
+        [NSString stringWithFormat:@"Downloading SDK: %.1f / %.1f MB (%.0f%%)", total/1048576.0, expected/1048576.0, 100.0*total/expected] :
+        [NSString stringWithFormat:@"Downloading SDK: %.1f MB", total/1048576.0];
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
+    if (task != self.sdkTask) return;
+    NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+    if (![response isKindOfClass:NSHTTPURLResponse.class] || response.statusCode != 200 ||
+        ![response.URL.scheme.lowercaseString isEqualToString:@"https"]) {
+        [self finishSDK:nil message:@"FAIL: SDK server did not return an HTTPS 200 response."]; return;
+    }
+    NSURL *temp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".zip"]]];
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager moveItemAtURL:location toURL:temp error:&error]) {
+        [self finishSDK:nil message:[NSString stringWithFormat:@"FAIL: %@",error.localizedDescription]]; return;
+    }
+    self.sdkTask = nil; [self setSDKBusy:YES];
+    self.logView.text = @"Extracting and validating SDK...";
+    NSURL *root = [self sdkRoot];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            NSString *reason = nil;
+            NSURL *dest = InstallSDKArchive(temp,root,&reason);
+            [NSFileManager.defaultManager removeItemAtURL:temp error:nullptr];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self finishSDK:dest message:dest ? @"SDK installed. Choose UIKit and Build IPA." : [NSString stringWithFormat:@"FAIL: %@",reason ?: @"Invalid SDK archive."]];
+            });
+        }
+    });
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (task != self.sdkTask) return;
+    NSString *message = self.sdkDownloadRejected ? @"FAIL: SDK archive exceeds 512 MB." :
+        [NSString stringWithFormat:@"FAIL: %@",error.localizedDescription ?: @"Download finished without a usable file."];
+    [self finishSDK:nil message:message];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
-    if (!url) return;
-    self.runButton.enabled = NO; self.mode.enabled = NO; self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
-    self.logView.text = @"Importing SDK locally...";
+    if (!url || self.sdkInstalling) return;
+    [self setSDKBusy:YES]; self.logView.text = @"Importing SDK locally...";
     NSURL *root = [self sdkRoot];
-    NSURL *old = self.sdkURL;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             BOOL access = [url startAccessingSecurityScopedResource];
             NSFileManager *fm = NSFileManager.defaultManager;
             NSError *error = nil;
-            NSURL *dest = [root URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-            __block BOOL ok = NO;
-            if ([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) {
-                NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-                __block NSError *copyError = nil;
-                [coordinator coordinateReadingItemAtURL:url options:0 error:&error byAccessor:^(NSURL *readURL) {
-                    if (SDKIsValid(readURL)) ok = [fm copyItemAtURL:readURL toURL:dest error:&copyError] && SDKIsValid(dest);
-                }];
-                if (!error) error = copyError;
-            }
+            __block NSURL *installed = nil;
+            __block NSString *reason = nil;
+            NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+            [coordinator coordinateReadingItemAtURL:url options:0 error:&error byAccessor:^(NSURL *readURL) {
+                NSNumber *folder = nil;
+                [readURL getResourceValue:&folder forKey:NSURLIsDirectoryKey error:nullptr];
+                if (!folder.boolValue) { NSString *why = nil; installed = InstallSDKArchive(readURL,root,&why); reason = why; return; }
+                if (!SDKIsValid(readURL)) { reason = @"Choose a device iPhoneOS SDK folder."; return; }
+                NSError *copyError = nil;
+                NSURL *dest = [root URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+                if ([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&copyError] &&
+                    [fm copyItemAtURL:readURL toURL:dest error:&copyError] && SDKIsValid(dest)) {
+                    [dest setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nullptr]; installed = dest;
+                } else { [fm removeItemAtURL:dest error:nullptr]; reason = copyError.localizedDescription ?: @"Invalid SDK after copy."; }
+            }];
             if (access) [url stopAccessingSecurityScopedResource];
-            if (!ok) [fm removeItemAtURL:dest error:nullptr];
-            else {
-                [dest setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nullptr];
-                if (old && ![old isEqual:dest]) [fm removeItemAtURL:old error:nullptr];
-            }
-            NSString *message = ok ? @"SDK imported. Choose UIKit and Build IPA." :
-                [NSString stringWithFormat:@"FAIL: %@",error.localizedDescription ?: @"Choose an extracted device iPhoneOS.sdk folder with UIKit, Foundation and libSystem.tbd."];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (ok) { self.sdkURL = dest; [NSUserDefaults.standardUserDefaults setObject:dest.lastPathComponent forKey:@"SDKDirectory"]; }
-                [self.sdkButton setTitle:self.sdkURL ? @"SDK ready / replace" : @"Import SDK" forState:UIControlStateNormal];
-                self.logView.text = message; self.runButton.enabled = YES; self.mode.enabled = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
-            });
+            NSString *message = installed ? @"SDK installed. Choose UIKit and Build IPA." :
+                [NSString stringWithFormat:@"FAIL: %@",reason ?: error.localizedDescription ?: @"Invalid SDK."];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self finishSDK:installed message:message]; });
         }
     });
 }
