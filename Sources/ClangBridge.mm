@@ -55,7 +55,7 @@ public:
 };
 }
 
-NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {
+NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
     BOOL objc = language == 5;
     BOOL cpp = language == 2 || language == 3;
     const char *standard = objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
@@ -86,10 +86,11 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
             const char *baseArgs[] = {
                 "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", objc ? "objective-c" : cpp ? "c++" : "c",
                 standard,
-                "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
+                release ? "-O2" : "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
                 "-ferror-limit", "20", "-o", out.fileSystemRepresentation
             };
             llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
+            if (!release && sdk && objc) args.push_back("-debug-info-kind=standalone");
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
             if (cpp) args.push_back("-fno-rtti");
             NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClangResources"];
@@ -134,6 +135,10 @@ NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSStr
     }
     [result writeToURL:[dir URLByAppendingPathComponent:[stem stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
+}
+
+NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {
+    return CompileWithOptions(source,dir,language,stem,sdk,NO);
 }
 
 NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSString *stem) {
