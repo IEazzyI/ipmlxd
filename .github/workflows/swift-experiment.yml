@@ -1,4 +1,4 @@
-name: ipmlxd v6.3 - Live Preview and Local Signing
+name: ipmlxd v6.4 - Dedicated Workspaces and Signing Fixes
 on:
   workflow_dispatch:
     inputs:
