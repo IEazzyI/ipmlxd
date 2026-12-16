@@ -1,4 +1,4 @@
-name: ipmlxd v5.9 - Create and Delete Projects
+name: ipmlxd v6.0 - Mobile IDE Redesign
 on:
   workflow_dispatch:
     inputs:
