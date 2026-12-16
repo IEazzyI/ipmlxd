@@ -2,11 +2,17 @@ name: Internal ipmlxd base compiler build
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      reuse_swift:
+        description: 'Embed the pinned Swift compiler into the freshly built IPA on this runner'
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ipmlxd-llvm-base-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15-intel
@@ -119,4 +125,37 @@ jobs:
         with:
           name: ipmlxd-base-for-unified
           path: dist/ipmlxd-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Reuse verified native Swift module from v5.6
+        if: inputs.reuse_swift == true
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a swift-package.log) 2>&1
+          mkdir -p prior-ipa
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/IEazzyI/ipmlxd/actions/artifacts/17028233341/zip" \
+            -o prior-ipa/artifact.zip
+          echo '36a1163c7213dd35a5d488a479ae0d5cff17813f7fc090980386606d1aab3188  prior-ipa/artifact.zip' | shasum -a 256 -c
+          unzip -q prior-ipa/artifact.zip -d prior-ipa
+          bash SwiftExperiment/reuse-compiler.sh dist/ipmlxd-unsigned.ipa prior-ipa/ipmlxd-unified-unsigned.ipa
+      - name: Upload Swift packaging log
+        if: always() && inputs.reuse_swift == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-experiment-logs
+          path: swift-package.log
+          if-no-files-found: ignore
+      - name: Upload unified unsigned IPA
+        if: inputs.reuse_swift == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipmlxd-unified-unsigned
+          path: unified-dist/ipmlxd-unified-unsigned.ipa
           if-no-files-found: error
