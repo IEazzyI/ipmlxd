@@ -211,6 +211,12 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
             @"Language": @"Язык",
+            @"Fold selected lines": @"Свернуть выделенные строки",
+            @"Expand": @"Развернуть",
+            @"Fold": @"Свернуть",
+            @"Select multiple lines first.": @"Сначала выделите несколько строк.",
+            @"Read-only folded view": @"Свёрнутый просмотр без редактирования",
+            @"Preview template": @"Предпросмотр шаблона",
             @"Tools": @"Инструменты",
             @"Complete": @"Дополнить",
             @"Format source": @"Форматировать код",
@@ -1373,10 +1379,33 @@ static NSString *L(NSString *english) {
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:NO];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:YES];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showIssues];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Fold selected lines") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self foldSelection];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self toggleMonitor];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
     [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)foldSelection {
+    UITextView *editor=[self focusedCode]; NSString *source=[editor.text copy] ?: @"";
+    NSRange selected=editor.selectedRange;
+    if (!selected.length || selected.location==NSNotFound || NSMaxRange(selected)>source.length) {self.logView.text=L(@"Select multiple lines first.");return;}
+    NSRange block=[source lineRangeForRange:selected];
+    NSString *body=[source substringWithRange:block];
+    NSUInteger lines=[[body componentsSeparatedByString:@"\n"] count];
+    if (lines<3) {self.logView.text=L(@"Select multiple lines first.");return;}
+    NSString *folded=[source stringByReplacingCharactersInRange:block withString:[NSString stringWithFormat:@"/* … %lu lines … */\n",(unsigned long)lines-1]];
+    UIViewController *vc=[UIViewController new];vc.title=L(@"Read-only folded view");vc.view.backgroundColor=UIColor.systemBackgroundColor;
+    UITextView *view=[UITextView new];view.editable=NO;view.font=[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];view.text=folded;
+    view.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:view]; UILayoutGuide *g=vc.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[view.topAnchor constraintEqualToAnchor:g.topAnchor],[view.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[view.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[view.trailingAnchor constraintEqualToAnchor:g.trailingAnchor]]];
+    __block BOOL collapsed=YES; __weak UITextView *weakView=view; __weak UIViewController *weakVC=vc;
+    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *action){
+        collapsed=!collapsed; weakView.text=collapsed ? folded : source;
+        weakVC.navigationItem.leftBarButtonItem.title=L(collapsed ? @"Expand" : @"Fold");
+        [weakView scrollRangeToVisible:NSMakeRange(MIN(block.location,weakView.text.length),0)];
+    }]];
+    vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
+    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:^{[view scrollRangeToVisible:NSMakeRange(MIN(block.location,folded.length),0)];}];
 }
 - (void)sampleProcess {
     struct rusage usage={}; getrusage(RUSAGE_SELF,&usage);
@@ -1510,9 +1539,32 @@ static NSString *L(NSString *english) {
 }
 - (void)showTemplates {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"New from template") message:nil preferredStyle:UIAlertControllerStyleAlert];
-    for(NSString *name in @[@"Blank UIKit",@"Counter"]) [menu addAction:[UIAlertAction actionWithTitle:L(name) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self createTemplate:name];}]];
+    for(NSString *name in @[@"Blank UIKit",@"Counter"]) [menu addAction:[UIAlertAction actionWithTitle:L(name) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self templateOptions:name];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)templateOptions:(NSString *)kind {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(kind) message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self createTemplate:kind];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Preview template") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self previewTemplate:kind];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)previewTemplate:(NSString *)kind {
+    UIViewController *vc=[UIViewController new];vc.title=L(@"Preview template");vc.view.backgroundColor=UIColor.systemBackgroundColor;
+    UIView *sample;
+    if ([kind isEqual:@"Counter"]) {
+        UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:@"Count: 0" forState:UIControlStateNormal];
+        __block NSInteger count=0; __weak UIButton *weak=button;
+        [button addAction:[UIAction actionWithHandler:^(__kindof UIAction *a){count++;[weak setTitle:[NSString stringWithFormat:@"Count: %ld",(long)count] forState:UIControlStateNormal];}] forControlEvents:UIControlEventTouchUpInside];
+        sample=button;
+    } else {
+        UILabel *label=[UILabel new];label.text=@"Built on iPhone!";label.textAlignment=NSTextAlignmentCenter; sample=label;
+    }
+    sample.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:sample];
+    [NSLayoutConstraint activateConstraints:@[[sample.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[sample.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor]]];
+    vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
+    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:nil];
 }
 - (void)createTemplate:(NSString *)kind {
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Project name") message:L(kind) preferredStyle:UIAlertControllerStyleAlert];
