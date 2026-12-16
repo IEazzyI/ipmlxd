@@ -71,6 +71,97 @@ cleanup:
     return result;
 }
 
+// UI localization is independent of compiler output and project data.
+static BOOL RussianUI(void) {
+    NSString *choice = [NSUserDefaults.standardUserDefaults stringForKey:@"InterfaceLanguage"];
+    if (choice) return [choice isEqualToString:@"ru"];
+    return [NSLocale.preferredLanguages.firstObject.lowercaseString hasPrefix:@"ru"];
+}
+static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
+    static NSDictionary<NSString *,NSString *> *strings;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        strings = @{
+            @"ipmlxd / Compiler Lab": @"ipmlxd / Компилятор",
+            @"Generate ARM64 object": @"Создать ARM64 .o",
+            @"Export": @"Экспорт",
+            @"Ready: C17. No system headers or execution.": @"Готово: C17. Без системных заголовков и запуска.",
+            @"SDK ready": @"SDK готов",
+            @"Import SDK": @"Импорт SDK",
+            @"Projects": @"Проекты",
+            @"Find": @"Поиск",
+            @"Find in source code": @"Поиск по исходному коду",
+            @"Find helper": @"Поиск helper",
+            @"Files": @"Файлы",
+            @"Settings": @"Настройки",
+            @"Untitled / main.m": @"Без имени / main.m",
+            @"Compile + link": @"Компиляция + линковка",
+            @"Build IPA": @"Собрать IPA",
+            @"main.c + helper.c: experimental Mach-O link.": @"main.c + helper.c: экспериментальная линковка Mach-O.",
+            @"Ready: build UIKit IPA locally.": @"Готово: локальная сборка UIKit IPA.",
+            @"SDK required. Automatic installation or Import SDK.": @"Требуется SDK. Автоустановка или импорт SDK.",
+            @"Ready. Freestanding compilation; no execution.": @"Готово. Автономная компиляция без запуска.",
+            @"FAIL: SDK not installed. Tap Import SDK.": @"Ошибка: SDK не установлен. Нажмите «Импорт SDK».",
+            @"Compiling locally...": @"Локальная компиляция…",
+            @"Cancel download": @"Отменить загрузку",
+            @"Installing SDK...": @"Установка SDK…",
+            @"\nImport SDK from Files to continue.": @"\nДля продолжения импортируйте SDK из приложения «Файлы».",
+            @"SDK installation failed": @"Не удалось установить SDK",
+            @"Later": @"Позже",
+            @"Connecting to SDK server...": @"Подключение к серверу SDK…",
+            @"Automatically downloading iPhoneOS 18.4 SDK (airnativeextensions.com)...": @"Автоматическая загрузка iPhoneOS 18.4 SDK (airnativeextensions.com)…",
+            @"SDK: %.1f / %.1f MiB (%.0f%%)": @"SDK: %.1f / %.1f МиБ (%.0f%%)",
+            @"Downloading SDK: %.1f MiB": @"Загрузка SDK: %.1f МиБ",
+            @"FAIL: SDK server did not return an HTTPS 200 response.": @"Ошибка: сервер SDK не вернул ответ HTTPS 200.",
+            @"Extracting and validating SDK...": @"Распаковка и проверка SDK…",
+            @"SDK installed. Choose UIKit and Build IPA.": @"SDK установлен. Выберите UIKit и «Собрать IPA».",
+            @"Invalid SDK archive.": @"Некорректный архив SDK.",
+            @"FAIL: SDK archive exceeds 512 MB.": @"Ошибка: архив SDK превышает 512 МБ.",
+            @"Download finished without a usable file.": @"Загрузка завершилась без пригодного файла.",
+            @"Importing SDK from Files...": @"Импорт SDK из приложения «Файлы»…",
+            @"Importing SDK locally...": @"Локальный импорт SDK…",
+            @"Choose a device iPhoneOS SDK folder.": @"Выберите папку iPhoneOS SDK для устройства.",
+            @"Invalid SDK after copy.": @"SDK после копирования не прошёл проверку.",
+            @"Invalid SDK.": @"Некорректный SDK.",
+            @"Untitled": @"Без имени",
+            @"FAIL: Save project: %@": @"Ошибка сохранения проекта: %@",
+            @"invalid filename": @"некорректное имя файла",
+            @"FAIL: Save settings: %@": @"Ошибка сохранения настроек: %@",
+            @"Local Objective-C projects": @"Локальные проекты Objective-C",
+            @"Save as new project": @"Сохранить как новый проект",
+            @"Project name": @"Имя проекта",
+            @"Cancel": @"Отмена",
+            @"Save": @"Сохранить",
+            @"FAIL: Use letters, digits, hyphen or underscore.": @"Ошибка: используйте латинские буквы, цифры, дефис или подчёркивание.",
+            @"Saved project: ": @"Проект сохранён: ",
+            @"FAIL: Cannot read project file.": @"Ошибка: не удалось прочитать файл проекта.",
+            @"FAIL: Invalid project.": @"Ошибка: некорректный проект.",
+            @"FAIL: Invalid project settings.": @"Ошибка: некорректные настройки проекта.",
+            @"Opened project: ": @"Проект открыт: ",
+            @"Source files": @"Исходные файлы",
+            @"Add file (.m / .h)": @"Добавить файл (.m / .h)",
+            @"New source file": @"Новый исходный файл",
+            @"Example: Helper.m or Helper.h": @"Например: Helper.m или Helper.h",
+            @"Create": @"Создать",
+            @"FAIL: Invalid, duplicate or too many files.": @"Ошибка: некорректное имя, дубликат или слишком много файлов.",
+            @"App settings": @"Настройки приложения",
+            @"Display name, Bundle ID, version and build": @"Имя приложения, Bundle ID, версия и номер сборки",
+            @"Display name": @"Имя приложения",
+            @"Bundle identifier": @"Идентификатор (Bundle ID)",
+            @"Version": @"Версия",
+            @"Build number": @"Номер сборки",
+            @"FAIL: Invalid name, Bundle ID, version or build number.": @"Ошибка: некорректное имя, Bundle ID, версия или номер сборки.",
+            @"Project settings saved.": @"Настройки проекта сохранены.",
+            @"FAIL: %@": @"Ошибка: %@",
+            @"Language": @"Язык"
+        };
+    });
+    return strings;
+}
+static NSString *L(NSString *english) {
+    return RussianUI() ? (RussianStrings()[english] ?: english) : english;
+}
+
 @interface Lab : UIViewController <UITextViewDelegate, UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) UITextView *editor;
 @property (nonatomic, strong) UITextView *helper;
@@ -105,6 +196,8 @@ cleanup:
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *projectLabel;
 @property (nonatomic, strong) UIStackView *projectBar;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIButton *languageButton;
 @property (nonatomic, strong) UIButton *findButton;
 @property (nonatomic, strong) UIButton *findHelperButton;
 @end
@@ -153,7 +246,16 @@ cleanup:
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    UILabel *title = [UILabel new]; title.text = @"ipmlxd / Compiler Lab"; title.font = [UIFont boldSystemFontOfSize:24];
+    self.titleLabel = [UILabel new]; self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
+    self.titleLabel.font = [UIFont boldSystemFontOfSize:24];
+    self.titleLabel.adjustsFontSizeToFitWidth = YES; self.titleLabel.minimumScaleFactor = 0.65;
+    self.languageButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
+    self.languageButton.accessibilityLabel = L(@"Language");
+    [self.languageButton addTarget:self action:@selector(selectLanguage:) forControlEvents:UIControlEventTouchUpInside];
+    [self.languageButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,self.languageButton]];
+    header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=8;
     self.drafts = [@[
         @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n",
         @"int add(int a, int b) {\n    return a + b;\n}\n",
@@ -171,14 +273,14 @@ cleanup:
     [self highlight:self.editor]; [self highlight:self.helper];
     [self.mode addTarget:self action:@selector(changeMode:) forControlEvents:UIControlEventValueChanged];
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.runButton setTitle:@"Generate ARM64 object" forState:UIControlStateNormal];
+    [self.runButton setTitle:L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self.runButton addTarget:self action:@selector(run:) forControlEvents:UIControlEventTouchUpInside];
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.exportButton setTitle:@"Export" forState:UIControlStateNormal]; self.exportButton.enabled = NO;
+    [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal]; self.exportButton.enabled = NO;
     [self.exportButton addTarget:self action:@selector(shareFiles:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFillEqually;
-    self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = @"Ready: C17. No system headers or execution.";
+    self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = L(@"Ready: C17. No system headers or execution.");
     self.logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     self.sdkButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.sdkButton addTarget:self action:@selector(importSDK:) forControlEvents:UIControlEventTouchUpInside];
@@ -188,17 +290,17 @@ cleanup:
         NSURL *candidate = [root URLByAppendingPathComponent:savedSDK isDirectory:YES];
         if (SDKIsValid(candidate)) self.sdkURL = candidate;
     }
-    [self.sdkButton setTitle:self.sdkURL ? @"SDK ready" : @"Import SDK" forState:UIControlStateNormal];
+    [self.sdkButton setTitle:self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
     self.projectsButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.projectsButton setTitle:@"Projects" forState:UIControlStateNormal];
+    [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.projectsButton addTarget:self action:@selector(projects:) forControlEvents:UIControlEventTouchUpInside];
     self.findButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.findButton setTitle:@"Find" forState:UIControlStateNormal];
+    [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
     [self.findButton setImage:[UIImage systemImageNamed:@"magnifyingglass"] forState:UIControlStateNormal];
-    self.findButton.accessibilityLabel = @"Find in source code";
+    self.findButton.accessibilityLabel = L(@"Find in source code");
     [self.findButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
     self.findHelperButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.findHelperButton setTitle:@"Find helper" forState:UIControlStateNormal];
+    [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
     [self.findHelperButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
     self.findHelperButton.hidden = YES;
     UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton,self.findButton,self.findHelperButton]];
@@ -227,12 +329,12 @@ cleanup:
     self.projectSettings = DefaultProjectSettings();
     self.currentFile = @"main.m";
     self.projectLabel = [UILabel new]; self.projectLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-    self.projectLabel.text = @"Untitled / main.m"; self.projectLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.projectLabel.text = L(@"Untitled / main.m"); self.projectLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.fileButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.fileButton setTitle:@"Files" forState:UIControlStateNormal];
+    [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
     [self.fileButton addTarget:self action:@selector(projectFiles:) forControlEvents:UIControlEventTouchUpInside];
     self.settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.settingsButton setTitle:@"Settings" forState:UIControlStateNormal];
+    [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
     [self.settingsButton addTarget:self action:@selector(editProjectSettings:) forControlEvents:UIControlEventTouchUpInside];
     self.projectBar = [[UIStackView alloc] initWithArrangedSubviews:@[self.projectLabel,self.fileButton,self.settingsButton]];
     self.projectBar.axis=UILayoutConstraintAxisHorizontal; self.projectBar.spacing=10; self.projectBar.alignment=UIStackViewAlignmentCenter;
@@ -240,7 +342,7 @@ cleanup:
     self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,tools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -252,6 +354,42 @@ cleanup:
         [self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60]
     ]];
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
+}
+- (void)applyLanguage {
+    self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
+    [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
+    self.languageButton.accessibilityLabel = L(@"Language");
+    [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
+    [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
+    [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
+    self.findButton.accessibilityLabel = L(@"Find in source code");
+    [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
+    [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
+    [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
+    [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal];
+    [self.runButton setTitle:self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
+    [self updateProjectLabel];
+    // Translate only exact known UI status messages, never compiler diagnostics.
+    NSString *status = self.logView.text;
+    for (NSString *key in RussianStrings()) {
+        if ([status isEqualToString:key] || [status isEqualToString:RussianStrings()[key]]) {
+            self.logView.text = L(key); break;
+        }
+    }
+}
+- (void)selectLanguage:(UIButton *)sender {
+    [self closeCodeSearch]; [self.view endEditing:YES];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Язык / Language" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *code in @[@"ru",@"en"]) {
+        NSString *name=[code isEqualToString:@"ru"] ? @"Русский" : @"English";
+        [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [NSUserDefaults.standardUserDefaults setObject:code forKey:@"InterfaceLanguage"];
+            [self applyLanguage];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)changeMode:(UISegmentedControl *)sender {
     [self closeCodeSearch];
@@ -269,14 +407,14 @@ cleanup:
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
     self.findHelperButton.hidden = !link;
     if (link) self.equalEditors.active = YES;
-    [self.runButton setTitle:link ? @"Compile + link" : self.activeMode == 5 ? @"Build IPA" : @"Generate ARM64 object" forState:UIControlStateNormal];
-    self.logView.text = link ? @"main.c + helper.c: experimental Mach-O link." : self.activeMode == 5 ? (self.sdkURL ? @"Ready: build UIKit IPA locally." : @"SDK required. Automatic installation or Import SDK.") : @"Ready. Freestanding compilation; no execution.";
+    [self.runButton setTitle:link ? L(@"Compile + link") : self.activeMode == 5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
+    self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
     self.exportButton.enabled = NO; self.exportFiles = nil;
 }
 - (void)run:(UIButton *)sender {
     [self closeCodeSearch];
     [self.view endEditing:YES];
-    if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = @"FAIL: SDK not installed. Tap Import SDK."; return; }
+    if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = L(@"FAIL: SDK not installed. Tap Import SDK."); return; }
     if (self.activeMode==5) { [self captureProjectEdit]; if (![self saveProject]) return; }
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
@@ -287,7 +425,7 @@ cleanup:
     NSURL *sdk = self.sdkURL;
     NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
     NSString *source = [self.editor.text copy], *helper = [self.helper.text copy];
-    self.logView.text = @"Compiling locally...";
+    self.logView.text = L(@"Compiling locally...");
     NSURL *dir = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
@@ -345,8 +483,8 @@ cleanup:
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
     if (busy) self.exportButton.enabled = NO;
     else self.exportButton.enabled = self.exportFiles.count > 0;
-    [self.sdkButton setTitle:self.sdkTask ? @"Cancel download" : busy ? @"Installing SDK..." :
-        self.sdkURL ? @"SDK ready" : @"Import SDK" forState:UIControlStateNormal];
+    [self.sdkButton setTitle:self.sdkTask ? L(@"Cancel download") : busy ? L(@"Installing SDK...") :
+        self.sdkURL ? L(@"SDK ready") : L(@"Import SDK") forState:UIControlStateNormal];
 }
 - (void)finishSDK:(NSURL *)installed message:(NSString *)message {
     BOOL failedAutomatic = self.sdkAutomaticDownload && !installed && !self.sdkURL;
@@ -362,12 +500,12 @@ cleanup:
     [self setSDKBusy:NO];
     self.logView.text = message;
     if (failedAutomatic) {
-        self.logView.text = [message stringByAppendingString:@"\nImport SDK from Files to continue."];
+        self.logView.text = [message stringByAppendingString:L(@"\nImport SDK from Files to continue.")];
         if (self.view.window && !self.presentedViewController) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"SDK installation failed"
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:L(@"SDK installation failed")
                 message:message preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-            [alert addAction:[UIAlertAction actionWithTitle:@"Import SDK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [alert addAction:[UIAlertAction actionWithTitle:L(@"Later") style:UIAlertActionStyleCancel handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:L(@"Import SDK") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
                 dispatch_async(dispatch_get_main_queue(), ^{ [self showSDKPicker]; });
             }]];
             [self presentViewController:alert animated:YES completion:nil];
@@ -394,8 +532,8 @@ cleanup:
     self.sdkSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
     self.sdkTask = [self.sdkSession downloadTaskWithURL:url];
     [self setSDKBusy:YES];
-    [self showSDKProgress:@"Connecting to SDK server..." fraction:-1];
-    self.logView.text = @"Automatically downloading iPhoneOS 18.4 SDK (airnativeextensions.com)...";
+    [self showSDKProgress:L(@"Connecting to SDK server...") fraction:-1];
+    self.logView.text = L(@"Automatically downloading iPhoneOS 18.4 SDK (airnativeextensions.com)...");
     [self.sdkTask resume];
 }
 - (void)showSDKPicker {
@@ -425,8 +563,8 @@ cleanup:
     }
     double fraction = expected > 0 ? MIN(1.0, MAX(0.0, (double)total / expected)) : -1.0;
     NSString *message = expected > 0 ?
-        [NSString stringWithFormat:@"SDK: %.1f / %.1f MiB (%.0f%%)", total/1048576.0, expected/1048576.0, 100.0*fraction] :
-        [NSString stringWithFormat:@"Downloading SDK: %.1f MiB", total/1048576.0];
+        [NSString stringWithFormat:L(@"SDK: %.1f / %.1f MiB (%.0f%%)"), total/1048576.0, expected/1048576.0, 100.0*fraction] :
+        [NSString stringWithFormat:L(@"Downloading SDK: %.1f MiB"), total/1048576.0];
     [self showSDKProgress:message fraction:fraction];
     self.logView.text = message;
 }
@@ -435,16 +573,16 @@ cleanup:
     NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
     if (![response isKindOfClass:NSHTTPURLResponse.class] || response.statusCode != 200 ||
         ![response.URL.scheme.lowercaseString isEqualToString:@"https"]) {
-        [self finishSDK:nil message:@"FAIL: SDK server did not return an HTTPS 200 response."]; return;
+        [self finishSDK:nil message:L(@"FAIL: SDK server did not return an HTTPS 200 response.")]; return;
     }
     NSURL *temp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".zip"]]];
     NSError *error = nil;
     if (![NSFileManager.defaultManager moveItemAtURL:location toURL:temp error:&error]) {
-        [self finishSDK:nil message:[NSString stringWithFormat:@"FAIL: %@",error.localizedDescription]]; return;
+        [self finishSDK:nil message:[NSString stringWithFormat:L(@"FAIL: %@"),error.localizedDescription]]; return;
     }
     self.sdkTask = nil; [self setSDKBusy:YES];
-    [self showSDKProgress:@"Extracting and validating SDK..." fraction:-1];
-    self.logView.text = @"Extracting and validating SDK...";
+    [self showSDKProgress:L(@"Extracting and validating SDK...") fraction:-1];
+    self.logView.text = L(@"Extracting and validating SDK...");
     NSURL *root = [self sdkRoot];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
@@ -452,23 +590,23 @@ cleanup:
             NSURL *dest = InstallSDKArchive(temp,root,&reason);
             [NSFileManager.defaultManager removeItemAtURL:temp error:nullptr];
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self finishSDK:dest message:dest ? @"SDK installed. Choose UIKit and Build IPA." : [NSString stringWithFormat:@"FAIL: %@",reason ?: @"Invalid SDK archive."]];
+                [self finishSDK:dest message:dest ? L(@"SDK installed. Choose UIKit and Build IPA.") : [NSString stringWithFormat:L(@"FAIL: %@"),reason ?: L(@"Invalid SDK archive.")]];
             });
         }
     });
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (task != self.sdkTask) return;
-    NSString *message = self.sdkDownloadRejected ? @"FAIL: SDK archive exceeds 512 MB." :
-        [NSString stringWithFormat:@"FAIL: %@",error.localizedDescription ?: @"Download finished without a usable file."];
+    NSString *message = self.sdkDownloadRejected ? L(@"FAIL: SDK archive exceeds 512 MB.") :
+        [NSString stringWithFormat:L(@"FAIL: %@"),error.localizedDescription ?: L(@"Download finished without a usable file.")];
     [self finishSDK:nil message:message];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url || self.sdkInstalling) return;
     [self setSDKBusy:YES];
-    [self showSDKProgress:@"Importing SDK from Files..." fraction:-1];
-    self.logView.text = @"Importing SDK locally...";
+    [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
+    self.logView.text = L(@"Importing SDK locally...");
     NSURL *root = [self sdkRoot];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
@@ -482,42 +620,42 @@ cleanup:
                 NSNumber *folder = nil;
                 [readURL getResourceValue:&folder forKey:NSURLIsDirectoryKey error:nullptr];
                 if (!folder.boolValue) { NSString *why = nil; installed = InstallSDKArchive(readURL,root,&why); reason = why; return; }
-                if (!SDKIsValid(readURL)) { reason = @"Choose a device iPhoneOS SDK folder."; return; }
+                if (!SDKIsValid(readURL)) { reason = L(@"Choose a device iPhoneOS SDK folder."); return; }
                 NSError *copyError = nil;
                 NSURL *dest = [root URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
                 if ([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&copyError] &&
                     [fm copyItemAtURL:readURL toURL:dest error:&copyError] && SDKIsValid(dest)) {
                     [dest setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nullptr]; installed = dest;
-                } else { [fm removeItemAtURL:dest error:nullptr]; reason = copyError.localizedDescription ?: @"Invalid SDK after copy."; }
+                } else { [fm removeItemAtURL:dest error:nullptr]; reason = copyError.localizedDescription ?: L(@"Invalid SDK after copy."); }
             }];
             if (access) [url stopAccessingSecurityScopedResource];
-            NSString *message = installed ? @"SDK installed. Choose UIKit and Build IPA." :
-                [NSString stringWithFormat:@"FAIL: %@",reason ?: error.localizedDescription ?: @"Invalid SDK."];
+            NSString *message = installed ? L(@"SDK installed. Choose UIKit and Build IPA.") :
+                [NSString stringWithFormat:L(@"FAIL: %@"),reason ?: error.localizedDescription ?: L(@"Invalid SDK.")];
             dispatch_async(dispatch_get_main_queue(), ^{ [self finishSDK:installed message:message]; });
         }
     });
 }
 - (NSURL *)projectRoot {
     NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-    return [docs URLByAppendingPathComponent:@"Projects" isDirectory:YES];
+    return [docs URLByAppendingPathComponent:L(@"Projects") isDirectory:YES];
 }
 - (void)captureProjectEdit {
     if (self.activeMode==5 && self.currentFile) self.projectSources[self.currentFile]=self.editor.text ?: @"";
 }
 - (void)updateProjectLabel {
-    self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",self.projectURL.lastPathComponent ?: @"Untitled",self.currentFile ?: @"main.m"];
+    self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",self.projectURL.lastPathComponent ?: L(@"Untitled"),self.currentFile ?: @"main.m"];
 }
 - (BOOL)saveProject {
     if (!self.projectURL) return YES;
     NSError *error=nil;
     for (NSString *name in self.projectSources) {
         if (!ProjectFileNameValid(name) || ![self.projectSources[name] writeToURL:[self.projectURL URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
-            self.logView.text=[NSString stringWithFormat:@"FAIL: Save project: %@",error.localizedDescription ?: @"invalid filename"]; return NO;
+            self.logView.text=[NSString stringWithFormat:L(@"FAIL: Save project: %@"),error.localizedDescription ?: L(@"invalid filename")]; return NO;
         }
     }
     NSData *settings=[NSJSONSerialization dataWithJSONObject:self.projectSettings options:NSJSONWritingPrettyPrinted error:&error];
     if (!settings || ![settings writeToURL:[self.projectURL URLByAppendingPathComponent:@"project.json"] options:NSDataWritingAtomic error:&error]) {
-        self.logView.text=[NSString stringWithFormat:@"FAIL: Save settings: %@",error.localizedDescription]; return NO;
+        self.logView.text=[NSString stringWithFormat:L(@"FAIL: Save settings: %@"),error.localizedDescription]; return NO;
     }
     return YES;
 }
@@ -532,20 +670,20 @@ cleanup:
     NSURL *root=[self projectRoot];
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Projects" message:@"Local Objective-C projects" preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Save as new project" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        UIAlertController *name=[UIAlertController alertControllerWithTitle:@"Project name" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Save as new project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIAlertController *name=[UIAlertController alertControllerWithTitle:L(@"Project name") message:nil preferredStyle:UIAlertControllerStyleAlert];
         [name addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"MyApp"; }];
-        [name addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        [name addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [name addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [name addAction:[UIAlertAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             NSString *value=[name.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (!value.length || value.length>60 || [value rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) { self.logView.text=@"FAIL: Use letters, digits, hyphen or underscore."; return; }
+            if (!value.length || value.length>60 || [value rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) { self.logView.text=L(@"FAIL: Use letters, digits, hyphen or underscore."); return; }
             NSURL *folder=[root URLByAppendingPathComponent:value isDirectory:YES];
             NSError *err=nil;
-            if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err]) { self.logView.text=[NSString stringWithFormat:@"FAIL: %@",err.localizedDescription]; return; }
+            if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err]) { self.logView.text=[NSString stringWithFormat:L(@"FAIL: %@"),err.localizedDescription]; return; }
             NSURL *old=self.projectURL; self.projectURL=folder;
             if (![self saveProject]) { self.projectURL=old; [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; return; }
-            [self updateProjectLabel]; self.logView.text=[@"Saved project: " stringByAppendingString:value];
+            [self updateProjectLabel]; self.logView.text=[L(@"Saved project: ") stringByAppendingString:value];
         }]];
         [self presentViewController:name animated:YES completion:nil];
     }]];
@@ -556,37 +694,37 @@ cleanup:
             for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
                 if (!ProjectFileNameValid(file.lastPathComponent)) continue;
                 NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-                if (!source) { self.logView.text=@"FAIL: Cannot read project file."; return; }
+                if (!source) { self.logView.text=L(@"FAIL: Cannot read project file."); return; }
                 sources[file.lastPathComponent]=source;
             }
-            if (!sources[@"main.m"] || sources.count>100) { self.logView.text=@"FAIL: Invalid project."; return; }
+            if (!sources[@"main.m"] || sources.count>100) { self.logView.text=L(@"FAIL: Invalid project."); return; }
             NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
             id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
-            if (settings && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=@"FAIL: Invalid project settings."; return; }
+            if (settings && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=L(@"FAIL: Invalid project settings."); return; }
             if (self.activeMode!=5) { self.drafts[self.activeMode]=self.editor.text; }
             self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
             self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
             self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
             self.findHelperButton.hidden=YES;
-            [self.runButton setTitle:@"Build IPA" forState:UIControlStateNormal];
-            [self showProjectFile:@"main.m"]; self.logView.text=[@"Opened project: " stringByAppendingString:folder.lastPathComponent];
+            [self.runButton setTitle:L(@"Build IPA") forState:UIControlStateNormal];
+            [self showProjectFile:@"main.m"]; self.logView.text=[L(@"Opened project: ") stringByAppendingString:folder.lastPathComponent];
         }]];
     }
-    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)projectFiles:(UIButton *)sender {
     [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Source files" message:self.projectURL.lastPathComponent ?: @"Untitled" preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Add file (.m / .h)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIAlertController *prompt=[UIAlertController alertControllerWithTitle:@"New source file" message:@"Example: Helper.m or Helper.h" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Source files") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Add file (.m / .h)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"New source file") message:L(@"Example: Helper.m or Helper.h") preferredStyle:UIAlertControllerStyleAlert];
         [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) { field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; }];
-        [prompt addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        [prompt addAction:[UIAlertAction actionWithTitle:@"Create" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+        [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [prompt addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
             NSString *name=prompt.textFields.firstObject.text;
             BOOL duplicate=NO; for (NSString *old in self.projectSources) if ([old.lowercaseString isEqualToString:name.lowercaseString]) duplicate=YES;
-            if (!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100) { self.logView.text=@"FAIL: Invalid, duplicate or too many files."; return; }
+            if (!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100) { self.logView.text=L(@"FAIL: Invalid, duplicate or too many files."); return; }
             self.projectSources[name]=@"";
             if (![self saveProject]) { [self.projectSources removeObjectForKey:name]; return; }
             [self showProjectFile:name];
@@ -596,24 +734,24 @@ cleanup:
     for (NSString *name in [[self.projectSources allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
         [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showProjectFile:name]; }]];
     }
-    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)editProjectSettings:(UIButton *)sender {
     [self.view endEditing:YES]; [self captureProjectEdit];
-    UIAlertController *form=[UIAlertController alertControllerWithTitle:@"App settings" message:@"Display name, Bundle ID, version and build" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"App settings") message:L(@"Display name, Bundle ID, version and build") preferredStyle:UIAlertControllerStyleAlert];
     NSArray *keys=@[@"name",@"identifier",@"version",@"build"];
-    NSArray *labels=@[@"Display name",@"Bundle identifier",@"Version",@"Build number"];
+    NSArray *labels=@[L(@"Display name"),L(@"Bundle identifier"),L(@"Version"),L(@"Build number")];
     for (NSUInteger i=0;i<keys.count;i++) {
         [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     }
-    [form addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [form addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSMutableDictionary *settings=[NSMutableDictionary dictionary];
         for (NSUInteger i=0;i<keys.count;i++) settings[keys[i]]=[form.textFields[i].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
-        if (!ProjectSettingsValid(settings)) { self.logView.text=@"FAIL: Invalid name, Bundle ID, version or build number."; return; }
-        self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=@"Project settings saved.";
+        if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"FAIL: Invalid name, Bundle ID, version or build number."); return; }
+        self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
         self.exportFiles=nil; self.exportButton.enabled=NO;
     }]];
     [self presentViewController:form animated:YES completion:nil];
