@@ -105,6 +105,8 @@ cleanup:
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *projectLabel;
 @property (nonatomic, strong) UIStackView *projectBar;
+@property (nonatomic, strong) UIButton *findButton;
+@property (nonatomic, strong) UIButton *findHelperButton;
 @end
 
 @implementation Lab
@@ -118,6 +120,7 @@ cleanup:
     v.backgroundColor = UIColor.secondarySystemBackgroundColor;
     v.layer.cornerRadius = 8;
     v.delegate = self;
+    v.findInteractionEnabled = YES;
     return v;
 }
 - (void)highlight:(UITextView *)view {
@@ -131,6 +134,18 @@ cleanup:
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
     [storage endEditing];
+}
+- (void)findCode:(UIButton *)sender {
+    UITextView *target = sender == self.findHelperButton ? self.helper : self.editor;
+    if (!target.editable || target.hidden) return;
+    UITextView *other = target == self.editor ? self.helper : self.editor;
+    [other.findInteraction dismissFindNavigator];
+    [target becomeFirstResponder];
+    [target.findInteraction presentFindNavigatorShowingReplace:NO];
+}
+- (void)closeCodeSearch {
+    [self.editor.findInteraction dismissFindNavigator];
+    [self.helper.findInteraction dismissFindNavigator];
 }
 - (void)textViewDidChange:(UITextView *)view {
     [self highlight:view];
@@ -177,7 +192,16 @@ cleanup:
     self.projectsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.projectsButton setTitle:@"Projects" forState:UIControlStateNormal];
     [self.projectsButton addTarget:self action:@selector(projects:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton]];
+    self.findButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.findButton setTitle:@"Find" forState:UIControlStateNormal];
+    [self.findButton setImage:[UIImage systemImageNamed:@"magnifyingglass"] forState:UIControlStateNormal];
+    self.findButton.accessibilityLabel = @"Find in source code";
+    [self.findButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
+    self.findHelperButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.findHelperButton setTitle:@"Find helper" forState:UIControlStateNormal];
+    [self.findHelperButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
+    self.findHelperButton.hidden = YES;
+    UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton,self.findButton,self.findHelperButton]];
     tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually;
     self.sdkProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.sdkProgress.progressTintColor = UIColor.systemBlueColor;
@@ -230,6 +254,7 @@ cleanup:
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
 }
 - (void)changeMode:(UISegmentedControl *)sender {
+    [self closeCodeSearch];
     if (self.activeMode==5) {
         [self captureProjectEdit];
         if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
@@ -242,17 +267,20 @@ cleanup:
     BOOL link = self.activeMode == 4;
     if (!link) self.equalEditors.active = NO;
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
+    self.findHelperButton.hidden = !link;
     if (link) self.equalEditors.active = YES;
     [self.runButton setTitle:link ? @"Compile + link" : self.activeMode == 5 ? @"Build IPA" : @"Generate ARM64 object" forState:UIControlStateNormal];
     self.logView.text = link ? @"main.c + helper.c: experimental Mach-O link." : self.activeMode == 5 ? (self.sdkURL ? @"Ready: build UIKit IPA locally." : @"SDK required. Automatic installation or Import SDK.") : @"Ready. Freestanding compilation; no execution.";
     self.exportButton.enabled = NO; self.exportFiles = nil;
 }
 - (void)run:(UIButton *)sender {
+    [self closeCodeSearch];
     [self.view endEditing:YES];
     if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = @"FAIL: SDK not installed. Tap Import SDK."; return; }
     if (self.activeMode==5) { [self captureProjectEdit]; if (![self saveProject]) return; }
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
+    self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
@@ -277,6 +305,7 @@ cleanup:
             if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.fileButton.enabled=YES; self.settingsButton.enabled=YES;
+                self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
@@ -302,6 +331,8 @@ cleanup:
 }
 - (void)setSDKBusy:(BOOL)busy {
     self.sdkInstalling = busy;
+    if (busy) [self closeCodeSearch];
+    self.findButton.enabled = !busy; self.findHelperButton.enabled = !busy;
     if (!busy) {
         [self.sdkSpinner stopAnimating];
         self.sdkProgressPanel.hidden = YES;
@@ -491,6 +522,7 @@ cleanup:
     return YES;
 }
 - (void)showProjectFile:(NSString *)name {
+    [self closeCodeSearch];
     self.currentFile=name; self.editor.text=self.projectSources[name];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     self.exportFiles=nil; self.exportButton.enabled=NO;
@@ -535,6 +567,7 @@ cleanup:
             self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
             self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
             self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
+            self.findHelperButton.hidden=YES;
             [self.runButton setTitle:@"Build IPA" forState:UIControlStateNormal];
             [self showProjectFile:@"main.m"]; self.logView.text=[@"Opened project: " stringByAppendingString:folder.lastPathComponent];
         }]];
