@@ -211,6 +211,23 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Project settings saved.": @"Настройки проекта сохранены.",
             @"FAIL: %@": @"Ошибка: %@",
             @"Language": @"Язык",
+            @"Keyboard commands": @"Команды редактора",
+            @"Hide keyboard": @"Скрыть клавиатуру",
+            @"Find text": @"Найти текст",
+            @"Go to line": @"Перейти к строке",
+            @"Line number": @"Номер строки",
+            @"Invalid line number": @"Неверный номер строки",
+            @"Comment / uncomment": @"Комментировать / раскомментировать",
+            @"Build": @"Собрать",
+            @"Build & Run unavailable": @"Build & Run пока недоступен",
+            @"Build & Run (not implemented)": @"Build & Run (пока недоступно)",
+            @"Editor commands": @"Команды редактора",
+            @"Editing": @"Редактирование",
+            @"Navigation": @"Навигация",
+            @"Project and build": @"Проект и сборка",
+            @"Keyboard shortcuts": @"Сочетания клавиш",
+            @"Select a valid line": @"Выберите существующую строку",
+            @"Line comments are available for C, C++, Objective-C and Swift.": @"Комментарии строк доступны для C, C++, Objective-C и Swift.",
             @"Fold selected lines": @"Свернуть выделенные строки",
             @"Expand": @"Развернуть",
             @"Fold": @"Свернуть",
@@ -310,6 +327,8 @@ static NSString *L(NSString *english) {
 @property(nonatomic,strong) NSMutableArray<NSNumber *> *lineStarts;
 @property(nonatomic,copy) NSString *numberedText;
 @property(nonatomic,strong) UIButton *suggestionButton;
+@property(nonatomic,strong) UIButton *commandButton;
+@property(nonatomic,strong) UIButton *hideKeyboardButton;
 @end
 @interface LineGutter : UIView
 @property(nonatomic,weak) CodeView *code;
@@ -358,6 +377,24 @@ static NSString *L(NSString *english) {
     if (!self.gutter) return;
     self.gutter.frame=CGRectMake(self.contentOffset.x,self.contentOffset.y,39,self.bounds.size.height);
     [self bringSubviewToFront:self.gutter]; [self.gutter setNeedsDisplay];
+}
+@end
+
+// Fold inspection uses a normal target/action bar button, supported by iOS 16.
+@interface FoldInspector : UIViewController
+@property(nonatomic,strong) UITextView *codeView;
+@property(nonatomic,copy) NSString *expandedSource;
+@property(nonatomic,copy) NSString *foldedSource;
+@property(nonatomic) NSUInteger foldOffset;
+@property(nonatomic) BOOL collapsed;
+- (void)toggleFold:(UIBarButtonItem *)sender;
+@end
+@implementation FoldInspector
+- (void)toggleFold:(UIBarButtonItem *)sender {
+    self.collapsed=!self.collapsed;
+    self.codeView.text=self.collapsed ? self.foldedSource : self.expandedSource;
+    sender.title=L(self.collapsed ? @"Expand" : @"Fold");
+    [self.codeView scrollRangeToVisible:NSMakeRange(MIN(self.foldOffset,self.codeView.text.length),0)];
 }
 @end
 
@@ -438,15 +475,36 @@ static NSString *L(NSString *english) {
     v.layer.cornerRadius = 8;
     v.delegate = self;
     v.findInteractionEnabled = YES;
-    UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,40)];
+    UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,46)];
     accessory.autoresizingMask=UIViewAutoresizingFlexibleWidth;
     accessory.backgroundColor=UIColor.secondarySystemBackgroundColor;
+    v.commandButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [v.commandButton setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
+    v.commandButton.accessibilityLabel=L(@"Keyboard commands");
+    v.commandButton.showsMenuAsPrimaryAction=YES;
+    v.commandButton.menu=[self keyboardMenu];
     v.suggestionButton=[UIButton buttonWithType:UIButtonTypeSystem];
-    v.suggestionButton.frame=CGRectMake(8,0,304,40);
-    v.suggestionButton.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+    v.suggestionButton.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    v.suggestionButton.titleLabel.lineBreakMode=NSLineBreakByTruncatingTail;
     [v.suggestionButton setTitle:L(@"Complete") forState:UIControlStateNormal];
     [v.suggestionButton addTarget:self action:@selector(acceptSuggestion:) forControlEvents:UIControlEventTouchUpInside];
-    [accessory addSubview:v.suggestionButton]; v.inputAccessoryView=accessory;
+    v.hideKeyboardButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [v.hideKeyboardButton setImage:[UIImage systemImageNamed:@"keyboard.chevron.compact.down"] forState:UIControlStateNormal];
+    v.hideKeyboardButton.accessibilityLabel=L(@"Hide keyboard");
+    [v.hideKeyboardButton addTarget:self action:@selector(hideCodeKeyboard:) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[v.commandButton,v.suggestionButton,v.hideKeyboardButton]];
+    bar.axis=UILayoutConstraintAxisHorizontal; bar.alignment=UIStackViewAlignmentFill; bar.spacing=4;
+    bar.translatesAutoresizingMaskIntoConstraints=NO; [accessory addSubview:bar];
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:accessory.leadingAnchor constant:6],
+        [bar.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor constant:-6],
+        [bar.topAnchor constraintEqualToAnchor:accessory.topAnchor],
+        [bar.bottomAnchor constraintEqualToAnchor:accessory.bottomAnchor],
+        [v.commandButton.widthAnchor constraintEqualToConstant:48],
+        [v.hideKeyboardButton.widthAnchor constraintEqualToConstant:48]
+    ]];
+    [v.suggestionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    v.inputAccessoryView=accessory;
     return v;
 }
 - (void)highlight:(UITextView *)view {
@@ -472,6 +530,170 @@ static NSString *L(NSString *english) {
     [view setNeedsLayout];
     [self refreshUndo];
 }
+- (void)hideCodeKeyboard:(id)sender {
+    [self closeCodeSearch];
+    [self.editor resignFirstResponder]; [self.helper resignFirstResponder];
+    [self.view endEditing:YES];
+}
+- (void)findFocusedCode:(BOOL)replace {
+    UITextView *target=[self focusedCode];
+    if (!target.editable || target.hidden) return;
+    [self closeCodeSearch]; self.lastEditor=target;
+    [target becomeFirstResponder];
+    [target.findInteraction presentFindNavigatorShowingReplace:replace];
+}
+- (void)goToCodeLine {
+    UITextView *v=[self focusedCode];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Go to line") message:L(@"Line number") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *field){field.keyboardType=UIKeyboardTypeNumberPad;field.placeholder=@"1";}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Go to line") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *input=prompt.textFields.firstObject.text;
+        if (!input.length || input.length>9 || [input rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {self.logView.text=L(@"Invalid line number");return;}
+        NSUInteger line=(NSUInteger)input.integerValue;
+        NSRange range=[self lineRange:line inText:v.text ?: @""];
+        if (range.location==NSNotFound) {
+            NSString *body=v.text ?: @"";
+            NSUInteger count=[[body componentsSeparatedByString:@"\n"] count];
+            if (line==count && (!body.length || [body hasSuffix:@"\n"])) range=NSMakeRange(body.length,0);
+            else {self.logView.text=L(@"Select a valid line");return;}
+        }
+        [v becomeFirstResponder];
+        [self jumpToRange:NSMakeRange(range.location,0) inView:v];
+    }]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)toggleLineComment {
+    UITextView *v=[self focusedCode]; NSString *source=v.text ?: @"";
+    if (!v.editable || v.markedTextRange || v.selectedRange.location==NSNotFound || NSMaxRange(v.selectedRange)>source.length) return;
+    // LLVM IR uses ';', while C-family languages and Swift use '//'.
+    NSString *marker=self.activeMode==0 ? @";" : @"//";
+    NSRange selection=v.selectedRange;
+    if (selection.length && [source characterAtIndex:NSMaxRange(selection)-1]=='\n') selection.length--;
+    NSRange block=[source lineRangeForRange:selection];
+    NSString *body=[source substringWithRange:block];
+    NSMutableArray<NSString *> *lines=[[body componentsSeparatedByString:@"\n"] mutableCopy];
+    NSUInteger count=lines.count;
+    if (count>1 && [lines.lastObject length]==0) count--;
+    BOOL allCommented=YES, any=NO;
+    NSMutableArray<NSNumber *> *indents=[NSMutableArray array];
+    for (NSUInteger i=0;i<count;i++) {
+        NSString *line=lines[i];NSUInteger n=0;
+        while(n<line.length && ([line characterAtIndex:n]==' ' || [line characterAtIndex:n]=='\t')) n++;
+        [indents addObject:@(n)];
+        if(n==line.length || [line isEqual:@"\r"]) continue;
+        any=YES;
+        if(![[line substringFromIndex:n] hasPrefix:marker]) allCommented=NO;
+    }
+    if(!any) allCommented=NO;
+    for(NSUInteger i=0;i<count;i++) {
+        NSString *line=lines[i];NSUInteger n=indents[i].unsignedIntegerValue;
+        if(n==line.length && count>1) continue;
+        if(allCommented) {
+            if(![[line substringFromIndex:n] hasPrefix:marker]) continue;
+            NSUInteger len=marker.length;
+            if(n+len<line.length && [line characterAtIndex:n+len]==' ') len++;
+            lines[i]=[line stringByReplacingCharactersInRange:NSMakeRange(n,len) withString:@""];
+        } else lines[i]=[line stringByReplacingCharactersInRange:NSMakeRange(n,0) withString:[marker stringByAppendingString:@" "]];
+    }
+    NSString *replacement=[lines componentsJoinedByString:@"\n"];
+    [self replaceEditorRange:block withText:replacement view:v];
+    if (NSMaxRange(NSMakeRange(block.location,replacement.length))<=v.text.length)
+        v.selectedRange=NSMakeRange(block.location,replacement.length);
+}
+- (NSArray<NSDictionary *> *)keyboardCommandSpecs {
+    // A single command table drives both the touch menu and hardware keyboard.
+    return @[
+        @{@"title":@"Find text",@"input":@"f",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘F",@"action":NSStringFromSelector(@selector(kFind:)),@"group":@0},
+        @{@"title":@"Find / replace",@"input":@"f",@"flags":@(UIKeyModifierCommand|UIKeyModifierAlternate),@"hint":@"⌥⌘F",@"action":NSStringFromSelector(@selector(kReplace:)),@"group":@0},
+        @{@"title":@"Go to line",@"input":@"l",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘L",@"action":NSStringFromSelector(@selector(kLine:)),@"group":@0},
+        @{@"title":@"Go to definition",@"input":@"j",@"flags":@(UIKeyModifierCommand|UIKeyModifierControl),@"hint":@"⌃⌘J",@"action":NSStringFromSelector(@selector(kDefinition:)),@"group":@0},
+        @{@"title":@"Find in project",@"input":@"f",@"flags":@(UIKeyModifierCommand|UIKeyModifierShift),@"hint":@"⇧⌘F",@"action":NSStringFromSelector(@selector(kProjectFind:)),@"group":@0},
+        @{@"title":@"Undo",@"input":@"z",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘Z",@"action":NSStringFromSelector(@selector(kUndo:)),@"group":@1},
+        @{@"title":@"Redo",@"input":@"z",@"flags":@(UIKeyModifierCommand|UIKeyModifierShift),@"hint":@"⇧⌘Z",@"action":NSStringFromSelector(@selector(kRedo:)),@"group":@1},
+        @{@"title":@"Format source",@"input":@"i",@"flags":@(UIKeyModifierControl),@"hint":@"⌃I",@"action":NSStringFromSelector(@selector(kFormat:)),@"group":@1},
+        @{@"title":@"Comment / uncomment",@"input":@"/",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘/",@"action":NSStringFromSelector(@selector(kComment:)),@"group":@1},
+        @{@"title":@"Complete",@"input":UIKeyInputEscape,@"flags":@0,@"hint":@"Esc",@"action":NSStringFromSelector(@selector(kComplete:)),@"group":@1},
+        @{@"title":@"Build",@"input":@"b",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘B",@"action":NSStringFromSelector(@selector(kBuild:)),@"group":@2},
+        @{@"title":@"Issues",@"input":@"5",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘5",@"action":NSStringFromSelector(@selector(kIssues:)),@"group":@2},
+        @{@"title":@"Projects",@"input":@"1",@"flags":@(UIKeyModifierCommand|UIKeyModifierShift),@"hint":@"⇧⌘1",@"action":NSStringFromSelector(@selector(kProjects:)),@"group":@2},
+        @{@"title":@"Files",@"input":@"1",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘1",@"action":NSStringFromSelector(@selector(kFiles:)),@"group":@2},
+        @{@"title":@"History",@"input":@"9",@"flags":@(UIKeyModifierCommand),@"hint":@"⌘9",@"action":NSStringFromSelector(@selector(kHistory:)),@"group":@2}
+    ];
+}
+- (BOOL)keyboardActionAvailable:(SEL)action {
+    if (!self.isViewLoaded || self.presentedViewController || self.sdkInstalling || !self.editor.editable) return NO;
+    if (action==@selector(kFiles:)) return self.activeMode==5 && self.fileButton.enabled;
+    if (action==@selector(kProjects:)) return self.projectsButton.enabled;
+    if (action==@selector(kBuild:)) return self.runButton.enabled;
+    if (action==@selector(kFormat:)) return self.activeMode!=0 && self.activeMode<6;
+    if (action==@selector(kUndo:)) return [self focusedCode].undoManager.canUndo;
+    if (action==@selector(kRedo:)) return [self focusedCode].undoManager.canRedo;
+    return YES;
+}
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    NSMutableArray *keys=[NSMutableArray array];
+    for (NSDictionary *spec in [self keyboardCommandSpecs]) {
+        SEL action=NSSelectorFromString(spec[@"action"]);
+        UIKeyCommand *key=[UIKeyCommand keyCommandWithInput:spec[@"input"] modifierFlags:(UIKeyModifierFlags)[spec[@"flags"] unsignedIntegerValue] action:action];
+        key.discoverabilityTitle=L(spec[@"title"]);
+        key.wantsPriorityOverSystemBehavior=YES;
+        [keys addObject:key];
+    }
+    return keys;
+}
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+    for(NSDictionary *spec in [self keyboardCommandSpecs])
+        if(action==NSSelectorFromString(spec[@"action"])) return [self keyboardActionAvailable:action];
+    return [super canPerformAction:action withSender:sender];
+}
+- (UIMenu *)keyboardMenu {
+    NSMutableArray<UIMenu *> *groups=[NSMutableArray array];
+    NSArray *names=@[@"Navigation",@"Editing",@"Project and build"];
+    __weak Lab *weak=self;
+    for (NSUInteger i=0;i<names.count;i++) {
+        NSMutableArray<UIMenuElement *> *items=[NSMutableArray array];
+        for (NSDictionary *spec in [self keyboardCommandSpecs]) {
+            if ([spec[@"group"] unsignedIntegerValue]!=i) continue;
+            SEL action=NSSelectorFromString(spec[@"action"]);
+            NSString *title=[NSString stringWithFormat:@"%@    %@",L(spec[@"title"]),spec[@"hint"]];
+            UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *a){
+                Lab *strong=weak; if ([strong keyboardActionAvailable:action]) {
+                    // Invoke the same responder action as the hardware shortcut.
+                    [UIApplication.sharedApplication sendAction:action to:strong from:nil forEvent:nil];
+                }
+            }];
+            if(![self keyboardActionAvailable:action]) item.attributes=UIMenuElementAttributesDisabled;
+            [items addObject:item];
+        }
+        if(i==2) {
+            UIAction *unavailable=[UIAction actionWithTitle:[NSString stringWithFormat:@"%@    ⌘R",L(@"Build & Run (not implemented)")] image:nil identifier:nil handler:^(__kindof UIAction *a){}];
+            unavailable.attributes=UIMenuElementAttributesDisabled; [items addObject:unavailable];
+        }
+        [groups addObject:[UIMenu menuWithTitle:L(names[i]) image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items]];
+    }
+    return [UIMenu menuWithTitle:L(@"Keyboard shortcuts") children:groups];
+}
+- (void)refreshKeyboardMenus {
+    if (!self.editor || !self.helper) return;
+    for (CodeView *v in @[(CodeView *)self.editor,(CodeView *)self.helper])
+        v.commandButton.menu=[self keyboardMenu];
+}
+- (void)kFind:(id)sender { if([self keyboardActionAvailable:_cmd]) [self findFocusedCode:NO]; }
+- (void)kReplace:(id)sender { if([self keyboardActionAvailable:_cmd]) [self findFocusedCode:YES]; }
+- (void)kLine:(id)sender { if([self keyboardActionAvailable:_cmd]) [self goToCodeLine]; }
+- (void)kDefinition:(id)sender { if([self keyboardActionAvailable:_cmd]) [self searchCode:YES]; }
+- (void)kProjectFind:(id)sender { if([self keyboardActionAvailable:_cmd]) [self searchCode:NO]; }
+- (void)kUndo:(id)sender { if([self keyboardActionAvailable:_cmd]) [self undoCode:self.undoButton]; }
+- (void)kRedo:(id)sender { if([self keyboardActionAvailable:_cmd]) [self redoCode:self.redoButton]; }
+- (void)kFormat:(id)sender { if([self keyboardActionAvailable:_cmd]) [self formatCode]; }
+- (void)kComment:(id)sender { if([self keyboardActionAvailable:_cmd]) [self toggleLineComment]; }
+- (void)kComplete:(id)sender { if([self keyboardActionAvailable:_cmd]) [self completeCode]; }
+- (void)kBuild:(id)sender { if([self keyboardActionAvailable:_cmd]) [self run:self.runButton]; }
+- (void)kIssues:(id)sender { if([self keyboardActionAvailable:_cmd]) [self showIssues]; }
+- (void)kProjects:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self projects:self.projectsButton]; } }
+- (void)kFiles:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self projectFiles:self.fileButton]; } }
+- (void)kHistory:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self showHistory:self.historyButton]; } }
 - (void)findCode:(UIButton *)sender {
     UITextView *target = sender == self.findHelperButton ? self.helper : self.editor;
     if (!target.editable || target.hidden) return;
@@ -488,6 +710,7 @@ static NSString *L(NSString *english) {
     UITextView *v=[self focusedCode];
     self.undoButton.enabled=v.editable && v.undoManager.canUndo;
     self.redoButton.enabled=v.editable && v.undoManager.canRedo;
+    [self refreshKeyboardMenus];
 }
 - (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; [self scheduleCompletion]; }
 - (void)textViewDidChangeSelection:(UITextView *)view { if(view.isFirstResponder && view.editable) [self scheduleCompletion]; }
@@ -679,6 +902,11 @@ static NSString *L(NSString *english) {
     self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
     [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
     [self.toolsButton setTitle:L(@"Tools") forState:UIControlStateNormal];
+    for (CodeView *v in @[(CodeView *)self.editor,(CodeView *)self.helper]) {
+        v.commandButton.accessibilityLabel=L(@"Keyboard commands");
+        v.hideKeyboardButton.accessibilityLabel=L(@"Hide keyboard");
+        [v.suggestionButton setTitle:L(@"Complete") forState:UIControlStateNormal];
+    }
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
     [self refreshSDKButton];
@@ -691,6 +919,7 @@ static NSString *L(NSString *english) {
     [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal];
     [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self updateProjectLabel];
+    [self refreshKeyboardMenus];
     // Translate only exact known UI status messages, never compiler diagnostics.
     NSString *status = self.logView.text;
     for (NSString *key in RussianStrings()) {
@@ -738,6 +967,8 @@ static NSString *L(NSString *english) {
     self.exportButton.enabled = NO; self.exportFiles = nil;
 }
 - (void)run:(UIButton *)sender {
+    if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
+    sender=self.runButton;
     [self closeCodeSearch];
     [self.view endEditing:YES];
     if (self.activeMode>=6 && (!SwiftCompilerPresent() || !SwiftSDKReady([self activeSwiftSDK]))) { self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : L(@"Swift SDK required. Select a compatible SDK."); return; }
@@ -1394,16 +1625,12 @@ static NSString *L(NSString *english) {
     NSUInteger lines=[[body componentsSeparatedByString:@"\n"] count];
     if (lines<3) {self.logView.text=L(@"Select multiple lines first.");return;}
     NSString *folded=[source stringByReplacingCharactersInRange:block withString:[NSString stringWithFormat:@"/* … %lu lines … */\n",(unsigned long)lines-1]];
-    UIViewController *vc=[UIViewController new];vc.title=L(@"Read-only folded view");vc.view.backgroundColor=UIColor.systemBackgroundColor;
+    FoldInspector *vc=[FoldInspector new];vc.title=L(@"Read-only folded view");vc.view.backgroundColor=UIColor.systemBackgroundColor;
     UITextView *view=[UITextView new];view.editable=NO;view.font=[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];view.text=folded;
     view.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:view]; UILayoutGuide *g=vc.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[view.topAnchor constraintEqualToAnchor:g.topAnchor],[view.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[view.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[view.trailingAnchor constraintEqualToAnchor:g.trailingAnchor]]];
-    __block BOOL collapsed=YES; __weak UITextView *weakView=view; __weak UIViewController *weakVC=vc;
-    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") image:nil primaryAction:[UIAction actionWithTitle:L(@"Expand") image:nil identifier:nil handler:^(__kindof UIAction *action){
-        collapsed=!collapsed; weakView.text=collapsed ? folded : source;
-        weakVC.navigationItem.leftBarButtonItem.title=L(collapsed ? @"Expand" : @"Fold");
-        [weakView scrollRangeToVisible:NSMakeRange(MIN(block.location,weakView.text.length),0)];
-    }] menu:nil];
+    vc.codeView=view; vc.expandedSource=source; vc.foldedSource=folded; vc.foldOffset=block.location; vc.collapsed=YES;
+    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") style:UIBarButtonItemStylePlain target:vc action:@selector(toggleFold:)];
     vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
     [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:^{[view scrollRangeToVisible:NSMakeRange(MIN(block.location,folded.length),0)];}];
 }
