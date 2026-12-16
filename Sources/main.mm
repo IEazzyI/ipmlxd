@@ -238,7 +238,7 @@ cleanup:
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
     self.projectBar.hidden = self.activeMode!=5;
     [self updateProjectLabel]; [self highlight:self.editor];
-    [self.editor setContentOffset:CGPointZero animated:NO];
+    [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     BOOL link = self.activeMode == 4;
     if (!link) self.equalEditors.active = NO;
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
@@ -277,7 +277,7 @@ cleanup:
             if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.fileButton.enabled=YES; self.settingsButton.enabled=YES;
-                self.logView.text = result; [self.logView setContentOffset:CGPointZero animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
+                self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
             });
@@ -492,7 +492,7 @@ cleanup:
 }
 - (void)showProjectFile:(NSString *)name {
     self.currentFile=name; self.editor.text=self.projectSources[name];
-    [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointZero animated:NO];
+    [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     self.exportFiles=nil; self.exportButton.enabled=NO;
 }
 - (void)projects:(UIButton *)sender {
