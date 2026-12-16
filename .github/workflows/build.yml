@@ -1,4 +1,4 @@
-name: Baseline v5.4 Editor and Project Tools
+name: Baseline v5.5 Xcode Project Import
 on:
   workflow_dispatch:
   push:
@@ -33,7 +33,7 @@ jobs:
         run: |
           set -o pipefail
           bash Tests/test-uikit-cc1.sh 2>&1 | tee -a build.log
-      - name: Test project ZIP roundtrip, icons and IPA metadata
+      - name: Test Xcode import, project ZIP, icons and IPA metadata
         timeout-minutes: 5
         shell: bash
         run: |
