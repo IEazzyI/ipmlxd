@@ -1258,6 +1258,7 @@ static NSString *L(NSString *english) {
     UITextView *v=[self focusedCode]; if (!v.editable) return;
     NSUInteger end=v.selectedRange.location,start=end;
     NSString *text=v.text ?: @"";
+    if (end==NSNotFound || end>text.length) return;
     NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy]; [chars addCharactersInString:@"_"];
     while(start>0 && [chars characterIsMember:[text characterAtIndex:start-1]]) start--;
     NSString *prefix=[text substringWithRange:NSMakeRange(start,end-start)];
@@ -1360,6 +1361,177 @@ static NSString *L(NSString *english) {
     self.previousSample=0; self.monitorLabel.hidden=NO; [self sampleProcess];
     __weak Lab *weak=self;
     self.monitorTimer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer){Lab *strong=weak;if(strong)[strong sampleProcess];else [timer invalidate];}];
+}
+- (void)invalidateBuildExport {
+    self.exportFiles=nil; self.exportButton.enabled=NO;
+}
+- (BOOL)applyProjectSettings:(NSDictionary *)settings {
+    if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid or duplicate file"); return NO; }
+    NSDictionary *previous=self.projectSettings; self.projectSettings=settings;
+    if (![self saveProject]) { self.projectSettings=previous; return NO; }
+    [self invalidateBuildExport]; return YES;
+}
+- (void)showConfiguration {
+    NSString *current=self.projectSettings[@"configuration"] ?: @"Debug";
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Build configuration") message:current preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *value in @[@"Debug",@"Release"]) {
+        [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@%@",[value isEqual:current] ? @"✓ " : @"",value] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"configuration"]=value;
+            if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Build configuration saved"),value];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)showFrameworks {
+    NSArray *chosen=self.projectSettings[@"frameworks"] ?: @[];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Frameworks") message:@"UIKit, Foundation + selected system frameworks" preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *name in AvailableProjectFrameworks()) {
+        BOOL enabled=[chosen containsObject:name];
+        [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@%@",enabled ? @"✓ " : @"+ ",name] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            NSMutableArray *frameworks=[chosen mutableCopy];
+            if(enabled) [frameworks removeObject:name]; else [frameworks addObject:name];
+            NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"frameworks"]=frameworks;
+            if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Frameworks"),[frameworks componentsJoinedByString:@", "]];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)showResources {
+    NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Resources") message:resources.count ? @"Bundle resources • 1 MB/file, 2 MB total" : L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self pickMoreFiles:5];}]];
+    for (NSString *name in [resources.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            UIAlertController *confirm=[UIAlertController alertControllerWithTitle:name message:nil preferredStyle:UIAlertControllerStyleAlert];
+            [confirm addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *b){
+                NSMutableDictionary *next=[resources mutableCopy]; [next removeObjectForKey:name];
+                NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"resources"]=next; [self applyProjectSettings:settings];
+            }]];
+            [confirm addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:confirm animated:YES completion:nil];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)pickMoreFiles:(NSInteger)purpose {
+    self.pickerPurpose=purpose;
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
+    picker.delegate=self; picker.allowsMultipleSelection=purpose==6;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (NSData *)readSelectedFile:(NSURL *)url limit:(NSUInteger)limit {
+    BOOL access=[url startAccessingSecurityScopedResource];
+    NSNumber *size=nil,*regular=nil;
+    [url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+    [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+    NSData *data=regular.boolValue && size && size.unsignedLongLongValue<=limit ? [NSData dataWithContentsOfURL:url] : nil;
+    if(access) [url stopAccessingSecurityScopedResource];
+    return data.length<=limit ? data : nil;
+}
+- (void)importResource:(NSURL *)url {
+    NSString *name=url.lastPathComponent;
+    NSData *data=ProjectResourceNameValid(name) ? [self readSelectedFile:url limit:1024*1024] : nil;
+    NSMutableDictionary *resources=[self.projectSettings[@"resources"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    for (NSString *key in resources) if ([key.lowercaseString isEqual:name.lowercaseString]) { data=nil; break; }
+    if (!data) { self.logView.text=L(@"Invalid or duplicate file"); return; }
+    resources[name]=[data base64EncodedStringWithOptions:0];
+    NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"resources"]=resources;
+    if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"File added"),name];
+}
+- (void)importLocalSources:(NSArray<NSURL *> *)urls {
+    if (!urls.count || urls.count>20 || self.projectSources.count+urls.count>100) {self.logView.text=L(@"Invalid or duplicate file");return;}
+    [self captureProjectEdit];
+    NSMutableDictionary *next=[self.projectSources mutableCopy];
+    NSMutableSet *seen=[NSMutableSet set]; for(NSString *key in next) [seen addObject:key.lowercaseString];
+    for (NSURL *url in urls) {
+        NSString *name=url.lastPathComponent;
+        NSData *data=ProjectFileNameValid(name) && ![seen containsObject:name.lowercaseString] ? [self readSelectedFile:url limit:4*1024*1024] : nil;
+        NSString *body=data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (!body || body.length>2*1024*1024) {self.logView.text=L(@"Invalid or duplicate file");return;}
+        [seen addObject:name.lowercaseString]; next[name]=body;
+    }
+    NSMutableDictionary *previous=self.projectSources; self.projectSources=next;
+    if (![self saveProject]) {self.projectSources=previous;return;}
+    [self showProjectFile:urls.firstObject.lastPathComponent];
+}
+- (void)showNavigator {
+    [self captureProjectEdit]; if(![self saveProject]) return;
+    UIAlertController *tree=[UIAlertController alertControllerWithTitle:L(@"Project navigator") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *extension in @[@"m",@"h"]) {
+        NSMutableArray *names=[NSMutableArray array];
+        for(NSString *name in [self.projectSources.allKeys sortedArrayUsingSelector:@selector(compare:)]) if([name.pathExtension isEqual:extension]) [names addObject:name];
+        NSString *group=L([extension isEqual:@"m"] ? @"Source files (.m)" : @"Headers (.h)");
+        [tree addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"▸ %@ (%lu)",group,(unsigned long)names.count] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            UIAlertController *list=[UIAlertController alertControllerWithTitle:group message:nil preferredStyle:UIAlertControllerStyleAlert];
+            for(NSString *name in names) [list addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){[self showProjectFile:name];}]];
+            [list addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:list animated:YES completion:nil];
+        }]];
+    }
+    [tree addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"▸ %@ (%lu)",L(@"Resources"),(unsigned long)[self.projectSettings[@"resources"] count]] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showResources];}]];
+    [tree addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:tree animated:YES completion:nil];
+}
+- (void)showTemplates {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"New from template") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    for(NSString *name in @[@"Blank UIKit",@"Counter"]) [menu addAction:[UIAlertAction actionWithTitle:L(name) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self createTemplate:name];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)createTemplate:(NSString *)kind {
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Project name") message:L(kind) preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"MyApp";}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSString *name=[prompt.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) {self.logView.text=L(@"Invalid or duplicate file");return;}
+        [self captureProjectEdit]; if(![self saveProject]) return;
+        NSURL *root=[self projectRoot],*folder=[root URLByAppendingPathComponent:name isDirectory:YES]; NSFileManager *fm=NSFileManager.defaultManager;
+        if(![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr] || [fm fileExistsAtPath:folder.path] || ![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) {self.logView.text=L(@"Invalid or duplicate file");return;}
+        NSString *source=self.drafts[5];
+        if ([kind isEqual:@"Counter"]) source=@"#import <UIKit/UIKit.h>\n@interface DemoDelegate : UIResponder <UIApplicationDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@property(nonatomic,strong) UIButton *button;\n@property(nonatomic) NSInteger count;\n@end\n@implementation DemoDelegate\n- (void)increment:(UIButton *)sender { self.count++; [sender setTitle:[NSString stringWithFormat:@\"Count: %ld\",(long)self.count] forState:UIControlStateNormal]; }\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {\n    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];\n    UIViewController *vc=[UIViewController new]; vc.view.backgroundColor=UIColor.systemBackgroundColor;\n    self.button=[UIButton buttonWithType:UIButtonTypeSystem]; self.button.translatesAutoresizingMaskIntoConstraints=NO;\n    [self.button setTitle:@\"Count: 0\" forState:UIControlStateNormal]; [self.button addTarget:self action:@selector(increment:) forControlEvents:UIControlEventTouchUpInside];\n    [vc.view addSubview:self.button]; [NSLayoutConstraint activateConstraints:@[[self.button.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[self.button.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor]]];\n    self.window.rootViewController=vc; [self.window makeKeyAndVisible]; return YES;\n}\n@end\nint main(int argc,char **argv){ @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(DemoDelegate.class)); } }\n";
+        NSURL *previous=self.projectURL; NSMutableDictionary *oldSources=self.projectSources; NSDictionary *oldSettings=self.projectSettings; NSString *oldFile=self.currentFile;
+        NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy]; settings[@"name"]=name;
+        settings[@"identifier"]=[@"com.ipmlxd.generated." stringByAppendingString:[name.lowercaseString stringByReplacingOccurrencesOfString:@"_" withString:@"-"]];
+        self.projectURL=folder;self.projectSources=[@{@"main.m":source} mutableCopy];self.projectSettings=settings;self.currentFile=@"main.m";
+        if(![self saveProject]) { self.projectURL=previous;self.projectSources=oldSources;self.projectSettings=oldSettings;self.currentFile=oldFile;[self rememberProjectSession];[fm removeItemAtURL:folder error:nullptr];return; }
+        self.buildIssues=nil;[self activateUIKitFile:@"main.m"];self.logView.text=L(@"New project created");
+    }]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)githubImport {
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:@"Public Objective-C repository, one .xcodeproj" preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Repository (owner/name)");f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Branch");f.text=@"main";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSString *repo=prompt.textFields[0].text,*branch=prompt.textFields[1].text;
+        if(repo.length>180 || branch.length>100 || !repo.length || !branch.length || [repo rangeOfString:@"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location==NSNotFound || [branch rangeOfString:@"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" options:NSRegularExpressionSearch].location==NSNotFound || [repo.lastPathComponent isEqual:@"."] || [repo.lastPathComponent isEqual:@".."]) {self.logView.text=L(@"Repository download failed");return;}
+        [self captureProjectEdit];if(![self saveProject])return;
+        NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:@"https://codeload.github.com/%@/zip/refs/heads/%@",repo,branch]];
+        if(!url)return;
+        [self setSDKBusy:YES]; self.logView.text=L(@"Downloading public repository...");
+        NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration; cfg.timeoutIntervalForRequest=45;cfg.timeoutIntervalForResource=120;
+        NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg];
+        NSURLSessionDownloadTask *task=[session downloadTaskWithURL:url completionHandler:^(NSURL *location,NSURLResponse *response,NSError *error){
+            NSNumber *size=nil; if(location)[location getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+            NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+            NSURL *copy=[stage URLByAppendingPathComponent:[repo.lastPathComponent stringByAppendingPathExtension:@"zip"]];
+            NSFileManager *fm=NSFileManager.defaultManager;
+            BOOL ok=!error && [(NSHTTPURLResponse *)response statusCode]==200 && size && size.unsignedLongLongValue<=32*1024*1024 && [fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr] && [fm copyItemAtURL:location toURL:copy error:nullptr];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self setSDKBusy:NO];
+                if(ok)[self importProjectZIP:copy fromXcode:YES];else self.logView.text=L(@"Repository download failed");
+                [fm removeItemAtURL:stage error:nullptr];
+            });
+            [session finishTasksAndInvalidate];
+        }];
+        [task resume];
+    }]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)renameCurrentFile {
     NSString *old=self.currentFile;
