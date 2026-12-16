@@ -246,6 +246,21 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"No build issues": @"Нет ошибок в последней сборке",
             @"Source format is available for C, C++ and Objective-C.": @"Форматирование доступно для C, C++ и Objective-C.",
             @"New from template": @"Новый по шаблону",
+            @"Compiler mode": @"Режим компиляции",
+            @"App projects": @"Приложения",
+            @"Native languages": @"Нативные языки",
+            @"Advanced compiler tools": @"Инструменты LLVM",
+            @"Appearance": @"Оформление",
+            @"System theme": @"Системная тема",
+            @"Light theme": @"Светлая тема",
+            @"Dark theme": @"Тёмная тема",
+            @"Build console": @"Консоль сборки",
+            @"Show console": @"Показать консоль",
+            @"Hide console": @"Скрыть консоль",
+            @"Mobile IDE": @"Мобильная IDE",
+            @"UIKit · Build IPA": @"UIKit · Сборка IPA",
+            @"Swift · Object file": @"Swift · Объектный файл",
+            @"SwiftUI · Object file": @"SwiftUI · Объектный файл",
             @"Create project": @"Создать проект",
             @"Delete project": @"Удалить проект",
             @"No saved projects": @"Нет сохранённых проектов",
@@ -412,6 +427,13 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UITextView *helper;
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, strong) UISegmentedControl *mode;
+@property (nonatomic, strong) UIButton *modePickerButton;
+@property (nonatomic, strong) UIButton *appearanceButton;
+@property (nonatomic, strong) UIButton *consoleToggleButton;
+@property (nonatomic, strong) UIStackView *consoleHeader;
+@property (nonatomic, strong) UIStackView *navigationTools;
+@property (nonatomic, strong) UIStackView *editingTools;
+@property (nonatomic) BOOL consoleCollapsed;
 @property (nonatomic, strong) NSMutableArray<NSString *> *drafts;
 @property (nonatomic, strong) UIButton *runButton;
 @property (nonatomic, strong) UIButton *exportButton;
@@ -483,8 +505,9 @@ static NSString *L(NSString *english) {
     v.autocapitalizationType = UITextAutocapitalizationTypeNone;
     v.smartQuotesType = UITextSmartQuotesTypeNo;
     v.smartDashesType = UITextSmartDashesTypeNo;
-    v.backgroundColor = UIColor.secondarySystemBackgroundColor;
-    v.layer.cornerRadius = 8;
+    v.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    v.layer.cornerRadius = 12;
+    v.clipsToBounds=YES;
     v.delegate = self;
     v.findInteractionEnabled = YES;
     UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,46)];
@@ -734,11 +757,92 @@ static NSString *L(NSString *english) {
     UITextView *v=[self focusedCode]; if (!v.editable || !v.undoManager.canRedo) return;
     [v.undoManager redo]; [self textViewDidChange:v]; [self refreshUndo];
 }
+// Keep the original segmented control as the compiler-mode model; the visible
+// dropdown is a compact, accessible replacement for eight narrow segments.
+- (void)refreshModeMenu {
+    if(!self.modePickerButton || !self.mode) return;
+    NSInteger current=self.activeMode;
+    NSString *title=current==5 ? L(@"UIKit · Build IPA") : current==6 ? L(@"Swift · Object file") : current==7 ? L(@"SwiftUI · Object file") : [self.mode titleForSegmentAtIndex:current];
+    [self.modePickerButton setTitle:title forState:UIControlStateNormal];
+    self.modePickerButton.accessibilityLabel=L(@"Compiler mode");
+    self.modePickerButton.accessibilityValue=title;
+    self.modePickerButton.enabled=self.mode.enabled;
+    NSArray *groups=@[@[@5,@6,@7],@[@1,@2,@3],@[@0,@4]];
+    NSArray *names=@[@"App projects",@"Native languages",@"Advanced compiler tools"];
+    NSMutableArray<UIMenuElement *> *menus=[NSMutableArray array];
+    __weak Lab *weak=self;
+    for(NSUInteger i=0;i<groups.count;i++) {
+        NSMutableArray<UIMenuElement *> *items=[NSMutableArray array];
+        for(NSNumber *number in groups[i]) {
+            NSInteger index=number.integerValue;
+            NSString *name=[self.mode titleForSegmentAtIndex:index];
+            if(index==5) name=L(@"UIKit · Build IPA");
+            else if(index==6) name=L(@"Swift · Object file");
+            else if(index==7) name=L(@"SwiftUI · Object file");
+            UIAction *item=[UIAction actionWithTitle:name image:nil identifier:nil handler:^(__kindof UIAction *action){
+                Lab *strong=weak;
+                if(!strong || !strong.mode.enabled || !strong.editor.editable) return;
+                strong.mode.selectedSegmentIndex=index;
+                [strong changeMode:strong.mode];
+                [strong refreshModeMenu];
+            }];
+            item.state=index==current ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:item];
+        }
+        [menus addObject:[UIMenu menuWithTitle:L(names[i]) image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items]];
+    }
+    self.modePickerButton.menu=[UIMenu menuWithTitle:L(@"Compiler mode") children:menus];
+}
+- (void)refreshAppearanceMenu {
+    if(!self.appearanceButton) return;
+    NSArray *names=@[@"System theme",@"Light theme",@"Dark theme"];
+    NSArray *symbols=@[@"circle.lefthalf.filled",@"sun.max",@"moon"];
+    NSInteger selected=[NSUserDefaults.standardUserDefaults integerForKey:@"IDEAppearance"];
+    if(selected<0 || selected>2) selected=0;
+    self.overrideUserInterfaceStyle=(UIUserInterfaceStyle)selected;
+    [self.appearanceButton setImage:[UIImage systemImageNamed:symbols[selected]] forState:UIControlStateNormal];
+    self.appearanceButton.accessibilityLabel=L(@"Appearance");
+    self.appearanceButton.accessibilityValue=L(names[selected]);
+    NSMutableArray<UIMenuElement *> *items=[NSMutableArray array]; __weak Lab *weak=self;
+    for(NSInteger i=0;i<3;i++) {
+        UIAction *item=[UIAction actionWithTitle:L(names[i]) image:[UIImage systemImageNamed:symbols[i]] identifier:nil handler:^(__kindof UIAction *action){
+            [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"IDEAppearance"];
+            [weak refreshAppearanceMenu]; [weak highlight:weak.editor]; [weak highlight:weak.helper];
+        }];
+        item.state=i==selected ? UIMenuElementStateOn : UIMenuElementStateOff; [items addObject:item];
+    }
+    self.appearanceButton.menu=[UIMenu menuWithTitle:L(@"Appearance") children:items];
+}
+- (void)refreshConsole {
+    BOOL visible=!self.consoleCollapsed && !self.fullEditor;
+    self.logHeight.active=visible;
+    self.logView.hidden=!visible;
+    self.consoleHeader.hidden=self.fullEditor;
+    [self.consoleToggleButton setTitle:L(visible ? @"Hide console" : @"Show console") forState:UIControlStateNormal];
+    [self.consoleToggleButton setImage:[UIImage systemImageNamed:visible ? @"chevron.down" : @"chevron.up"] forState:UIControlStateNormal];
+}
+- (void)toggleConsole:(UIButton *)sender {
+    self.consoleCollapsed=!self.consoleCollapsed;
+    [NSUserDefaults.standardUserDefaults setBool:self.consoleCollapsed forKey:@"IDEConsoleCollapsed"];
+    [self refreshConsole];
+}
+- (void)styleToolbarButton:(UIButton *)button {
+    button.backgroundColor=UIColor.tertiarySystemFillColor;
+    button.layer.cornerRadius=10;
+    button.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    button.titleLabel.adjustsFontSizeToFitWidth=YES;
+    button.titleLabel.minimumScaleFactor=0.65;
+    button.contentEdgeInsets=UIEdgeInsetsMake(5,5,5,5);
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:34].active=YES;
+}
 - (void)toggleFullEditor:(UIButton *)sender {
     self.fullEditor=!self.fullEditor;
-    self.logHeight.active=!self.fullEditor;
-    self.logView.hidden=self.fullEditor; self.buildButtons.hidden=self.fullEditor;
-    self.mode.hidden=self.fullEditor;
+    [self refreshConsole];
+    self.buildButtons.hidden=self.fullEditor;
+    self.modePickerButton.hidden=self.fullEditor;
+    self.navigationTools.hidden=self.fullEditor;
+    self.editingTools.hidden=self.fullEditor;
+    self.projectBar.hidden=self.fullEditor || self.activeMode!=5;
     [self.fullButton setImage:[UIImage systemImageNamed:self.fullEditor ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
 }
@@ -767,8 +871,8 @@ static NSString *L(NSString *english) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.titleLabel = [UILabel new]; self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.titleLabel = [UILabel new]; self.titleLabel.text = @"ipmlxd";
     self.titleLabel.font = [UIFont boldSystemFontOfSize:24];
     self.titleLabel.adjustsFontSizeToFitWidth = YES; self.titleLabel.minimumScaleFactor = 0.65;
     self.languageButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -780,7 +884,16 @@ static NSString *L(NSString *english) {
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     self.fullButton.accessibilityLabel=L(@"Full screen");
     [self.fullButton addTarget:self action:@selector(toggleFullEditor:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,self.fullButton,self.languageButton]];
+    UIImageView *brand=[[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60"]];
+    if(!brand.image) brand.image=[UIImage systemImageNamed:@"hammer"];
+    brand.contentMode=UIViewContentModeScaleAspectFit;
+    brand.layer.cornerRadius=10; brand.clipsToBounds=YES;
+    [brand.widthAnchor constraintEqualToConstant:38].active=YES;
+    [brand.heightAnchor constraintEqualToConstant:38].active=YES;
+    self.appearanceButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    self.appearanceButton.showsMenuAsPrimaryAction=YES;
+    [self refreshAppearanceMenu];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[brand,self.titleLabel,self.appearanceButton,self.fullButton,self.languageButton]];
     header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=8;
     self.drafts = [@[
         @"define i32 @add(i32 %a, i32 %b) {\nentry:\n  %sum = add i32 %a, %b\n  ret i32 %sum\n}\n",
@@ -798,6 +911,11 @@ static NSString *L(NSString *english) {
     self.mode = [[UISegmentedControl alloc] initWithItems:@[@"IR", @"C17", @"C++17", @"C++20", @"LLD", @"UIKit", @"Swift", @"SwiftUI"]];
     [self.mode setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
     self.mode.selectedSegmentIndex = 1; self.activeMode = 1;
+    self.modePickerButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    self.modePickerButton.showsMenuAsPrimaryAction=YES;
+    [self.modePickerButton setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
+    [self styleToolbarButton:self.modePickerButton];
+    [self refreshModeMenu];
     self.editor.text = self.drafts[1]; self.helper.hidden = YES;
     [self highlight:self.editor]; [self highlight:self.helper];
     [self.mode addTarget:self action:@selector(changeMode:) forControlEvents:UIControlEventValueChanged];
@@ -808,10 +926,31 @@ static NSString *L(NSString *english) {
     [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal]; self.exportButton.enabled = NO;
     [self.exportButton addTarget:self action:@selector(shareFiles:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton]];
-    buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFillEqually; buttons.spacing=8;
+    [self styleToolbarButton:self.runButton]; [self styleToolbarButton:self.exportButton];
+    self.runButton.backgroundColor=UIColor.systemBlueColor;
+    self.runButton.tintColor=UIColor.whiteColor;
+    [self.runButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [self.runButton setTitleColor:[UIColor.whiteColor colorWithAlphaComponent:0.45] forState:UIControlStateDisabled];
+    [self.runButton setImage:[UIImage systemImageNamed:@"hammer.fill"] forState:UIControlStateNormal];
+    [self.exportButton setImage:[UIImage systemImageNamed:@"square.and.arrow.up"] forState:UIControlStateNormal];
+    [self.runButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+    [self.exportButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
     self.buildButtons=buttons;
     self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = L(@"Ready: C17. No system headers or execution.");
     self.logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    self.logView.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+    self.logView.layer.cornerRadius=12;
+    self.logView.textContainerInset=UIEdgeInsetsMake(8,8,8,8);
+    self.consoleCollapsed=[NSUserDefaults.standardUserDefaults boolForKey:@"IDEConsoleCollapsed"];
+    self.consoleToggleButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.consoleToggleButton addTarget:self action:@selector(toggleConsole:) forControlEvents:UIControlEventTouchUpInside];
+    self.consoleToggleButton.titleLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    UILabel *consoleLabel=[UILabel new]; consoleLabel.text=L(@"Build console"); consoleLabel.tag=7251;
+    consoleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.consoleHeader=[[UIStackView alloc] initWithArrangedSubviews:@[consoleLabel,self.consoleToggleButton]];
+    self.consoleHeader.axis=UILayoutConstraintAxisHorizontal; self.consoleHeader.alignment=UIStackViewAlignmentCenter;
+    self.consoleHeader.distribution=UIStackViewDistributionEqualSpacing;
     self.sdkButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.sdkButton addTarget:self action:@selector(importSDK:) forControlEvents:UIControlEventTouchUpInside];
     NSString *savedSDK = [NSUserDefaults.standardUserDefaults stringForKey:@"SDKDirectory"];
@@ -839,7 +978,10 @@ static NSString *L(NSString *english) {
     [self.findHelperButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
     self.findHelperButton.hidden = YES;
     UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.projectsButton,self.findButton,self.findHelperButton]];
-    tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually;
+    tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually; tools.spacing=6;
+    self.navigationTools=tools;
+    [self.projectsButton setImage:[UIImage systemImageNamed:@"folder"] forState:UIControlStateNormal];
+    for(UIButton *button in @[self.sdkButton,self.projectsButton,self.findButton,self.findHelperButton]) [self styleToolbarButton:button];
     self.undoButton=[UIButton buttonWithType:UIButtonTypeSystem]; self.redoButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.undoButton setImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] forState:UIControlStateNormal];
     [self.redoButton setImage:[UIImage systemImageNamed:@"arrow.uturn.forward"] forState:UIControlStateNormal];
@@ -852,7 +994,11 @@ static NSString *L(NSString *english) {
     self.toolsButton=[UIButton buttonWithType:UIButtonTypeSystem]; [self.toolsButton setTitle:L(@"Tools") forState:UIControlStateNormal];
     [self.toolsButton addTarget:self action:@selector(showEditorTools:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[self.undoButton,self.redoButton,self.historyButton,self.toolsButton]];
-    editTools.axis=UILayoutConstraintAxisHorizontal; editTools.distribution=UIStackViewDistributionFillEqually;
+    editTools.axis=UILayoutConstraintAxisHorizontal; editTools.distribution=UIStackViewDistributionFillEqually; editTools.spacing=6;
+    self.editingTools=editTools;
+    [self.historyButton setImage:[UIImage systemImageNamed:@"clock.arrow.circlepath"] forState:UIControlStateNormal];
+    [self.toolsButton setImage:[UIImage systemImageNamed:@"wrench.and.screwdriver"] forState:UIControlStateNormal];
+    for(UIButton *button in @[self.undoButton,self.redoButton,self.historyButton,self.toolsButton]) [self styleToolbarButton:button];
     [self refreshUndo];
     self.sdkProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.sdkProgress.progressTintColor = UIColor.systemBlueColor;
@@ -906,16 +1052,24 @@ static NSString *L(NSString *english) {
     UIStackView *management=[[UIStackView alloc] initWithArrangedSubviews:@[self.createProjectButton,self.deleteProjectButton]];
     management.axis=UILayoutConstraintAxisHorizontal; management.distribution=UIStackViewDistributionFillEqually; management.spacing=8;
     self.projectBar=[[UIStackView alloc] initWithArrangedSubviews:@[projectInfo,management]];
-    self.projectBar.axis=UILayoutConstraintAxisVertical; self.projectBar.spacing=2; self.projectBar.alignment=UIStackViewAlignmentFill;
+    self.projectBar.axis=UILayoutConstraintAxisVertical; self.projectBar.spacing=5; self.projectBar.alignment=UIStackViewAlignmentFill;
+    self.projectBar.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+    self.projectBar.layer.cornerRadius=12;
+    self.projectBar.layoutMarginsRelativeArrangement=YES;
+    self.projectBar.layoutMargins=UIEdgeInsetsMake(6,8,6,8);
+    for(UIButton *button in @[self.createProjectButton,self.deleteProjectButton,self.fileButton,self.settingsButton]) [self styleToolbarButton:button];
+    [self.fileButton setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+    [self.settingsButton setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
     [self.projectLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
     self.monitorLabel=[UILabel new]; self.monitorLabel.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium]; self.monitorLabel.textColor=UIColor.secondaryLabelColor; self.monitorLabel.hidden=YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.mode,tools,editTools,self.monitorLabel,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
-    stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.modePickerButton,tools,editTools,self.monitorLabel,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.consoleHeader,self.logView]];
+    stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 7; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
-    self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
+    self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.21];
+    self.logHeight.priority=UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12],
@@ -926,10 +1080,15 @@ static NSString *L(NSString *english) {
     ]];
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(saveBeforeBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self activateUIKitFile:@"main.m"];
+    self.logView.text=self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.");
     [self restoreProjectSession];
+    [self refreshConsole]; [self refreshModeMenu]; [self refreshAppearanceMenu];
 }
 - (void)applyLanguage {
-    self.titleLabel.text = L(@"ipmlxd / Compiler Lab");
+    self.titleLabel.text = @"ipmlxd";
+    ((UILabel *)[self.consoleHeader viewWithTag:7251]).text=L(@"Build console");
+    [self refreshModeMenu]; [self refreshConsole]; [self refreshAppearanceMenu];
     self.undoButton.accessibilityLabel=L(@"Undo"); self.redoButton.accessibilityLabel=L(@"Redo");
     self.fullButton.accessibilityLabel=L(self.fullEditor ? @"Exit full screen" : @"Full screen");
     [self.historyButton setTitle:L(@"History") forState:UIControlStateNormal];
@@ -986,7 +1145,7 @@ static NSString *L(NSString *english) {
     self.activeMode = sender.selectedSegmentIndex;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
-    self.projectBar.hidden = self.activeMode!=5;
+    self.projectBar.hidden = self.fullEditor || self.activeMode!=5;
     [self updateProjectLabel]; [self highlight:self.editor];
     [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     BOOL link = self.activeMode == 4;
@@ -999,6 +1158,7 @@ static NSString *L(NSString *english) {
     self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
     if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift object compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
     self.exportButton.enabled = NO; self.exportFiles = nil;
+    [self refreshModeMenu]; [self refreshUndo];
 }
 - (void)run:(UIButton *)sender {
     if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
@@ -1014,7 +1174,8 @@ static NSString *L(NSString *english) {
     self.createProjectButton.enabled=NO; self.deleteProjectButton.enabled=NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
-    sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
+    sender.enabled = NO; self.mode.enabled = NO; self.modePickerButton.enabled=NO; self.editor.editable = NO; self.helper.editable = NO;
+    self.consoleCollapsed=NO; [self refreshConsole];
     [self refreshUndo];
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
@@ -1044,7 +1205,7 @@ static NSString *L(NSString *english) {
                 self.fileButton.enabled=YES; self.settingsButton.enabled=YES; self.toolsButton.enabled=YES;
                 self.buildIssues=[self issuesFromLog:result]; [self highlight:self.editor]; if (!self.helper.hidden) [self highlight:self.helper];
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
-                self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
+                self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES; self.modePickerButton.enabled=YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
@@ -1091,7 +1252,7 @@ static NSString *L(NSString *english) {
         self.sdkProgressPanel.hidden = YES;
         [self.sdkProgress setProgress:0 animated:NO];
     }
-    self.runButton.enabled = !busy; self.mode.enabled = !busy; self.toolsButton.enabled=!busy;
+    self.runButton.enabled = !busy; self.mode.enabled = !busy; self.modePickerButton.enabled=!busy; self.toolsButton.enabled=!busy;
     self.projectsButton.enabled = !busy;
     self.createProjectButton.enabled=!busy; self.deleteProjectButton.enabled=!busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
@@ -1315,7 +1476,8 @@ static NSString *L(NSString *english) {
 }
 - (void)activateUIKitFile:(NSString *)file {
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
-    self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
+    self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=self.fullEditor;
+    [self refreshModeMenu];
     [self refreshSDKButton];
     self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
     self.findHelperButton.hidden=YES;
