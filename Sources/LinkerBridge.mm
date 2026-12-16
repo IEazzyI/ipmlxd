@@ -61,7 +61,7 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
     return result;
 }
 
-NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
+NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *extraFrameworks) {
     if (!linkerUsable) return @"FAIL: Restart the app before using LLD again.";
     [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
     NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
@@ -74,6 +74,7 @@ NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
     llvm::SmallVector<const char *, 32> allArgs(std::begin(args), std::end(args));
     for (NSURL *object in objects) allArgs.push_back(object.fileSystemRepresentation);
     allArgs.append(std::begin(libraries), std::end(libraries));
+    for (NSString *name in extraFrameworks) { allArgs.push_back("-framework"); allArgs.push_back(name.UTF8String); }
     std::string log, errors;
     llvm::raw_string_ostream os(log), es(errors);
     auto status = lld::lldMain(allArgs, os, es, {{lld::Darwin, &lld::macho::link}});
@@ -94,5 +95,7 @@ NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
     }
     return summary;
 }
+
+NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) { return LinkUIKitWithFrameworks(objects,out,sdk,@[]); }
 
 NSString *LinkUIKitApp(NSURL *object, NSURL *out, NSURL *sdk) { return LinkUIKitObjects(@[object],out,sdk); }
