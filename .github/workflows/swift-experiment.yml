@@ -1,4 +1,4 @@
-name: ipmlxd v6.1 - Portrait IDE
+name: ipmlxd v6.2 - Project Navigator and Settings
 on:
   workflow_dispatch:
     inputs:
