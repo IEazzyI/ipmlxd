@@ -68,11 +68,12 @@ NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) {
     NSString *libs = [sdk.path stringByAppendingPathComponent:@"usr/lib"];
     const char *args[] = {"ld64.lld", "-arch", "arm64", "-platform_version", "ios",
         "16.0", "16.0", "-e", "_main", "-syslibroot", sdk.fileSystemRepresentation,
-        "-o", out.fileSystemRepresentation,
-        "-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
+        "-o", out.fileSystemRepresentation};
+    const char *libraries[] = {"-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
         "-framework", "UIKit", "-framework", "Foundation", "-lobjc", "-lSystem"};
     llvm::SmallVector<const char *, 32> allArgs(std::begin(args), std::end(args));
     for (NSURL *object in objects) allArgs.push_back(object.fileSystemRepresentation);
+    allArgs.append(std::begin(libraries), std::end(libraries));
     std::string log, errors;
     llvm::raw_string_ostream os(log), es(errors);
     auto status = lld::lldMain(allArgs, os, es, {{lld::Darwin, &lld::macho::link}});
