@@ -13,6 +13,12 @@
 #include <mach/mach.h>
 #include <sys/resource.h>
 
+extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
+extern NSData *SigningData(NSString *);
+extern BOOL StoreSigningData(NSString *,NSData *);
+extern BOOL ValidateSigningP12(NSData *,NSString *,NSString **);
+extern NSDictionary *SigningProfileInfo(NSData *,NSString **);
+extern NSString *SignGeneratedIPA(NSURL *,NSURL *,NSData *,NSData *,NSString *,NSString *);
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
 extern NSString *BuildUIKitIPA(NSString *, NSURL *, NSURL *);
@@ -246,6 +252,39 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"No build issues": @"Нет ошибок в последней сборке",
             @"Source format is available for C, C++ and Objective-C.": @"Форматирование доступно для C, C++ и Objective-C.",
             @"New from template": @"Новый по шаблону",
+            @"Preview": @"Preview",
+            @"Live source preview": @"Предпросмотр исходника",
+            @"Approximate UIKit preview, no code execution.": @"Приблизительный UIKit-предпросмотр, без выполнения кода.",
+            @"Refresh preview": @"Обновить предпросмотр",
+            @"Preview theme": @"Тема предпросмотра",
+            @"Expand preview": @"Развернуть предпросмотр",
+            @"Signing": @"Подпись приложений",
+            @"Import certificate (.p12)": @"Импорт сертификата (.p12)",
+            @"Import provisioning profile": @"Импорт профиля (.mobileprovision)",
+            @"Certificate password": @"Пароль сертификата",
+            @"Certificate imported": @"Сертификат импортирован",
+            @"Profile imported": @"Профиль импортирован",
+            @"Remove signing credentials": @"Удалить сертификат и профиль",
+            @"Sign IPA": @"Подписать IPA",
+            @"Signing locally...": @"Подпись на устройстве…",
+            @"Signed IPA": @"Подписанная IPA",
+            @"OTA installation": @"Установка OTA",
+            @"Export OTA manifest": @"Экспорт манифеста OTA",
+            @"Install via manifest": @"Установить через манифест",
+            @"HTTPS IPA URL": @"HTTPS-адрес IPA",
+            @"HTTPS manifest URL": @"HTTPS-адрес манифеста",
+            @"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.": @"Разместите подписанную IPA и манифест на HTTPS-сервере. Возможность установки проверяет iOS.",
+            @"Invalid HTTPS URL": @"Неверный HTTPS-адрес",
+            @"Build UIKit IPA first.": @"Сначала соберите UIKit IPA.",
+            @"Import certificate and profile first.": @"Сначала импортируйте сертификат и профиль.",
+            @"Stored only on this device. Password is not saved.": @"Хранится только на устройстве. Пароль не сохраняется.",
+            @"Signing result": @"Результат подписи",
+            @"Cannot save to Keychain.": @"Не удалось сохранить в Связку ключей.",
+            @"Delete local signing credentials?": @"Удалить локальные данные подписи?",
+            @"Installation was not confirmed by iOS.": @"Установка не подтверждена системой iOS.",
+            @"Open system installer": @"Открыть системную установку",
+            @"Choose the matching file extension.": @"Выберите файл нужного расширения.",
+            @"Export signed IPA": @"Экспорт подписанной IPA",
             @"General": @"Основное",
             @"Compilation": @"Компиляция",
             @"Font size": @"Размер шрифта",
@@ -458,6 +497,17 @@ static NSString *L(NSString *english) {
 @property (nonatomic) BOOL consoleCollapsed;
 @property (nonatomic) BOOL keyboardVisible;
 @property (nonatomic) NSInteger workspaceTab;
+@property (nonatomic,strong) UIButton *dockPreview;
+@property (nonatomic,strong) UIStackView *previewPanel;
+@property (nonatomic,strong) UIView *previewHost;
+@property (nonatomic,strong) UILabel *previewTitle;
+@property (nonatomic,strong) UILabel *previewNote;
+@property (nonatomic,strong) NSLayoutConstraint *previewHeight;
+@property (nonatomic) BOOL previewDark;
+@property (nonatomic) BOOL previewExpanded;
+@property (nonatomic) BOOL signingBusy;
+@property (nonatomic,strong) NSURL *signedIPA;
+@property (nonatomic,copy) NSDictionary *signedMetadata;
 @property (nonatomic,strong) UIStackView *navigatorPanel;
 @property (nonatomic,strong) UIStackView *navigatorRows;
 @property (nonatomic,strong) NSLayoutConstraint *navigatorHeight;
@@ -845,21 +895,24 @@ static NSString *L(NSString *english) {
 }
 - (void)updateDock {
     if(!self.bottomDock) return;
-    NSArray *names=@[@"Editor",@"Files",@"Build tab",@"Settings"];
-    NSArray *buttons=@[self.dockEditor,self.dockFiles,self.dockBuild,self.dockSettings];
+    NSArray *names=@[@"Editor",@"Files",@"Preview",@"Build tab",@"Settings"];
+    NSArray *buttons=@[self.dockEditor,self.dockFiles,self.dockPreview,self.dockBuild,self.dockSettings];
+    NSArray *tabs=@[@0,@1,@4,@2,@3];
     for(NSUInteger i=0;i<buttons.count;i++) {
         UIButton *button=buttons[i]; UIButtonConfiguration *configuration=button.configuration;
         configuration.title=L(names[i]);
         configuration.attributedTitle=[[NSAttributedString alloc] initWithString:L(names[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}];
         button.configuration=configuration;
-        button.backgroundColor=self.workspaceTab==(NSInteger)i ? [self workspaceColor:3] : UIColor.clearColor;
-        button.accessibilityTraits=self.workspaceTab==(NSInteger)i ? (UIAccessibilityTraitButton|UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
+        button.backgroundColor=self.workspaceTab==[tabs[i] integerValue] ? [self workspaceColor:3] : UIColor.clearColor;
+        button.accessibilityTraits=self.workspaceTab==[tabs[i] integerValue] ? (UIAccessibilityTraitButton|UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
     }
     self.dockFiles.enabled=self.activeMode==5 && self.editor.editable;
     self.dockSettings.enabled=YES;
+    self.dockPreview.enabled=self.activeMode==5 && self.editor.editable;
 }
 - (void)refreshWorkspaceVisibility {
     BOOL settings=self.workspaceTab==3 && !self.fullEditor;
+    BOOL preview=self.workspaceTab==4 && self.activeMode==5 && !self.fullEditor;
     BOOL tree=self.workspaceTab==1 && self.activeMode==5 && !self.fullEditor && !self.keyboardVisible;
     BOOL compact=self.fullEditor || self.keyboardVisible;
     self.projectBar.hidden=compact || settings;
@@ -869,7 +922,9 @@ static NSString *L(NSString *english) {
     self.preferencesScroll.hidden=!settings;
     self.navigatorHeight.active=tree;
     self.navigatorPanel.hidden=!tree;
-    self.editor.hidden=settings;
+    self.previewHeight.active=preview && !self.previewExpanded;
+    self.previewPanel.hidden=!preview;
+    self.editor.hidden=settings || (preview && self.previewExpanded);
     BOOL link=self.activeMode==4 && !settings;
     self.equalEditors.active=link;
     self.helper.hidden=!link; self.sourceLabel.hidden=!link; self.helperLabel.hidden=!link;
@@ -877,16 +932,18 @@ static NSString *L(NSString *english) {
     [self refreshConsole]; [self updateDock];
 }
 - (void)selectWorkspaceTab:(NSInteger)tab {
-    if(tab<0 || tab>3 || (tab==1 && (self.activeMode!=5 || !self.editor.editable))) return;
+    if(tab<0 || tab>4 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
     if(tab!=0) [self hideCodeKeyboard:nil];
     if(self.activeMode==5 && self.editor.editable) {
         [self captureProjectEdit]; if(![self saveProject]) return;
     }
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
+    if(tab!=4) self.previewExpanded=NO;
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     [self refreshWorkspaceVisibility];
     if(tab==1) [self reloadNavigator];
     if(tab==3) [self reloadPreferences];
+    if(tab==4) [self reloadSourcePreview];
     [self refreshWorkspaceMenus];
 }
 - (void)keyboardAppeared:(NSNotification *)note { self.keyboardVisible=YES; [self refreshWorkspaceVisibility]; }
@@ -895,6 +952,26 @@ static NSString *L(NSString *english) {
 - (void)dockFilesTapped:(UIButton *)sender { [self selectWorkspaceTab:1]; }
 - (void)dockBuildTapped:(UIButton *)sender { [self selectWorkspaceTab:2]; }
 - (void)dockSettingsTapped:(UIButton *)sender { [self selectWorkspaceTab:3]; }
+- (void)dockPreviewTapped:(UIButton *)sender { [self selectWorkspaceTab:4]; }
+- (void)reloadSourcePreview {
+    if(self.workspaceTab!=4 || self.activeMode!=5 || !self.previewHost) return;
+    self.previewTitle.text=L(@"Live source preview");self.previewNote.text=L(@"Approximate UIKit preview, no code execution.");
+    for(UIView *child in [self.previewHost.subviews copy]) [child removeFromSuperview];
+    UIView *content=CreateSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI());
+    content.translatesAutoresizingMaskIntoConstraints=NO;[self.previewHost addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.topAnchor constraintEqualToAnchor:self.previewHost.topAnchor],
+        [content.bottomAnchor constraintEqualToAnchor:self.previewHost.bottomAnchor],
+        [content.leadingAnchor constraintEqualToAnchor:self.previewHost.leadingAnchor],
+        [content.trailingAnchor constraintEqualToAnchor:self.previewHost.trailingAnchor]
+    ]];
+}
+- (void)previewRefresh:(UIButton *)sender { [self reloadSourcePreview]; }
+- (void)previewThemeTapped:(UIButton *)sender { self.previewDark=!self.previewDark;[self reloadSourcePreview]; }
+- (void)previewExpandTapped:(UIButton *)sender {
+    [self hideCodeKeyboard:nil];self.previewExpanded=!self.previewExpanded;
+    [sender setImage:[UIImage systemImageNamed:self.previewExpanded ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];[self refreshWorkspaceVisibility];
+}
 - (UIScrollView *)workspaceScrollWithRows:(UIStackView **)rows {
     UIScrollView *scroll=[UIScrollView new]; scroll.alwaysBounceVertical=YES;
     UIStackView *list=[UIStackView new]; list.axis=UILayoutConstraintAxisVertical; list.spacing=2; list.translatesAutoresizingMaskIntoConstraints=NO;
@@ -1039,6 +1116,133 @@ static NSString *L(NSString *english) {
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
 }
+
+- (void)signingMessage:(NSString *)message {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:L(@"Signing result") message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)askSigningPassword:(void(^)(NSString *))handler {
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Certificate password") message:L(@"Stored only on this device. Password is not saved.") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *field){field.secureTextEntry=YES;field.autocorrectionType=UITextAutocorrectionTypeNo;field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.textContentType=UITextContentTypePassword;}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weak=prompt;
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Continue") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){NSString *password=weak.textFields.firstObject.text ?: @"";weak.textFields.firstObject.text=@"";handler(password);}]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)importSigningFile:(NSURL *)url certificate:(BOOL)certificate {
+    NSString *ext=url.pathExtension.lowercaseString;
+    if(![ext isEqualToString:certificate ? @"p12" : @"mobileprovision"]){[self signingMessage:L(@"Choose the matching file extension.")];return;}
+    NSData *data=[self readSelectedFile:url limit:2*1024*1024];
+    if(!data.length){[self signingMessage:L(@"Invalid or duplicate file")];return;}
+    if(certificate){
+        [self askSigningPassword:^(NSString *password){
+            NSString *reason=nil;
+            if(!ValidateSigningP12(data,password,&reason)){[self signingMessage:reason];return;}
+            if(!StoreSigningData(@"p12",data)){[self signingMessage:L(@"Cannot save to Keychain.")];return;}
+            [self reloadPreferences];[self signingMessage:L(@"Certificate imported")];
+        }];
+    }else{
+        NSString *reason=nil;NSDictionary *info=SigningProfileInfo(data,&reason);
+        if(!info){[self signingMessage:reason];return;}
+        if(!StoreSigningData(@"profile",data)){[self signingMessage:L(@"Cannot save to Keychain.")];return;}
+        [self reloadPreferences];[self signingMessage:L(@"Profile imported")];
+    }
+}
+- (NSURL *)unsignedBuildIPA {
+    if(self.activeMode!=5)return nil;
+    for(NSURL *url in self.exportFiles)if([url.lastPathComponent isEqualToString:@"Demo-unsigned.ipa"] && [NSFileManager.defaultManager fileExistsAtPath:url.path])return url;
+    return nil;
+}
+- (BOOL)hasSignedIPA {
+    return self.signedIPA && self.signedMetadata && [NSFileManager.defaultManager fileExistsAtPath:self.signedIPA.path];
+}
+- (void)removeSigningCredentials {
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Delete local signing credentials?") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        BOOL p12=StoreSigningData(@"p12",nil),profile=StoreSigningData(@"profile",nil);
+        [self reloadPreferences];if(!p12 || !profile)[self signingMessage:L(@"Cannot save to Keychain.")];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)signCurrentBuild {
+    if(self.sdkInstalling || !self.editor.editable)return;
+    NSURL *input=[self unsignedBuildIPA];
+    if(!input){[self signingMessage:L(@"Build UIKit IPA first.")];return;}
+    NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
+    if(!p12 || !profile){[self signingMessage:L(@"Import certificate and profile first.")];return;}
+    NSDictionary *metadata=[self.projectSettings copy];
+    [self askSigningPassword:^(NSString *password){
+        if(self.sdkInstalling || !self.editor.editable || ![[self unsignedBuildIPA] isEqual:input])return;
+        NSURL *dir=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+        if(![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nullptr]){[self signingMessage:L(@"File operation failed")];return;}
+        NSURL *output=[dir URLByAppendingPathComponent:@"Demo-signed.ipa"];
+        NSArray *previous=[self.exportFiles copy];
+        self.signingBusy=YES;[self setSDKBusy:YES];[self showSDKProgress:L(@"Signing locally...") fraction:-1];self.workspaceTab=2;self.consoleCollapsed=NO;[self refreshWorkspaceVisibility];
+        self.logView.text=L(@"Signing locally...");
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            @autoreleasepool {
+                NSString *result=SignGeneratedIPA(input,output,p12,profile,password,metadata[@"identifier"]);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    BOOL success=[result hasPrefix:@"PASS:"];
+                    if(success){
+                        if(self.signedIPA)[NSFileManager.defaultManager removeItemAtURL:self.signedIPA.URLByDeletingLastPathComponent error:nullptr];
+                        self.signedIPA=output;self.signedMetadata=metadata;
+                        self.exportFiles=@[output];
+                    }else{[NSFileManager.defaultManager removeItemAtURL:dir error:nullptr];self.exportFiles=previous;}
+                    self.signingBusy=NO;[self setSDKBusy:NO];self.logView.text=result;[self refreshWorkspaceMenus];[self reloadNavigator];
+                    if(self.workspaceTab==3)[self reloadPreferences];
+                });
+            }
+        });
+    }];
+}
+- (NSURL *)httpsSigningURL:(NSString *)text {
+    NSURLComponents *parts=[NSURLComponents componentsWithString:[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    return [parts.scheme.lowercaseString isEqualToString:@"https"] && parts.host.length && !parts.user && !parts.password && !parts.fragment ? parts.URL : nil;
+}
+- (void)exportSignedIPA:(UIButton *)sender {
+    if(![self hasSignedIPA])return;
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[self.signedIPA] applicationActivities:nil];
+    share.popoverPresentationController.sourceView=sender;share.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+}
+- (void)exportOTAManifest:(UIButton *)sender {
+    if(![self hasSignedIPA])return;
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Export OTA manifest") message:L(@"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"HTTPS IPA URL");f.keyboardType=UIKeyboardTypeURL;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weak=prompt;
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Export") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSURL *url=[self httpsSigningURL:weak.textFields.firstObject.text];
+        if(!url){[self signingMessage:L(@"Invalid HTTPS URL")];return;}
+        NSDictionary *manifest=@{@"items":@[@{@"assets":@[@{@"kind":@"software-package",@"url":url.absoluteString}],@"metadata":@{@"bundle-identifier":self.signedMetadata[@"identifier"],@"bundle-version":self.signedMetadata[@"version"],@"kind":@"software",@"title":self.signedMetadata[@"name"]}}]};
+        NSURL *file=[self.signedIPA.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"manifest.plist"];
+        NSData *data=[NSPropertyListSerialization dataWithPropertyList:manifest format:NSPropertyListXMLFormat_v1_0 options:0 error:nullptr];
+        if(!data || ![data writeToURL:file options:NSDataWritingAtomic error:nullptr]){[self signingMessage:L(@"File operation failed")];return;}
+        UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        UIView *anchor=self.overflowButton;share.popoverPresentationController.sourceView=anchor;share.popoverPresentationController.sourceRect=anchor.bounds;
+        [self presentViewController:share animated:YES completion:nil];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)openOTAManifest {
+    if(![self hasSignedIPA])return;
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Install via manifest") message:L(@"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"HTTPS manifest URL");f.keyboardType=UIKeyboardTypeURL;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weak=prompt;
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Open system installer") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSURL *manifest=[self httpsSigningURL:weak.textFields.firstObject.text];
+        if(!manifest){[self signingMessage:L(@"Invalid HTTPS URL")];return;}
+        NSURLComponents *link=[NSURLComponents new];link.scheme=@"itms-services";link.host=@"";link.queryItems=@[[NSURLQueryItem queryItemWithName:@"action" value:@"download-manifest"],[NSURLQueryItem queryItemWithName:@"url" value:manifest.absoluteString]];
+        NSURL *url=link.URL;if(!url){[self signingMessage:L(@"Invalid HTTPS URL")];return;}
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success){if(!success)[self signingMessage:L(@"Installation was not confirmed by iOS.")];}];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+
 - (void)reloadPreferences {
     if(!self.preferencesRows)return;
     [self clearWorkspaceRows:self.preferencesRows];__weak Lab *weak=self;
@@ -1060,6 +1264,16 @@ static NSString *L(NSString *english) {
     [self appendPreference:self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK" value:L(self.activeMode>=6 ? (SwiftSDKReady([self activeSwiftSDK]) ? @"Installed" : @"Not installed") : (self.sdkURL ? @"Installed" : @"Not installed")) icon:@"shippingbox" enabled:self.sdkButton.enabled action:^(UIButton *b){[weak importSDK:b];}];
     [self appendPreference:@"Build configuration" value:self.projectSettings[@"configuration"] ?: @"Debug" icon:@"slider.horizontal.3" enabled:project action:^(UIButton *b){[weak showConfiguration];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
+    [self appendPreferenceSection:@"Signing"];
+    NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
+    [self appendPreference:@"Import certificate (.p12)" value:L(p12 ? @"Installed" : @"Not installed") icon:@"key" enabled:ready action:^(UIButton *b){[weak pickMoreFiles:7];}];
+    [self appendPreference:@"Import provisioning profile" value:L(profile ? @"Installed" : @"Not installed") icon:@"doc.badge.checkmark" enabled:ready action:^(UIButton *b){[weak pickMoreFiles:8];}];
+    [self appendPreference:@"Sign IPA" value:nil icon:@"signature" enabled:project && p12!=nil && profile!=nil && [self unsignedBuildIPA]!=nil action:^(UIButton *b){[weak signCurrentBuild];}];
+    [self appendPreference:@"Remove signing credentials" value:nil icon:@"trash" enabled:ready && (p12!=nil || profile!=nil) action:^(UIButton *b){[weak removeSigningCredentials];}];
+    [self appendPreferenceSection:@"OTA installation"];
+    [self appendPreference:@"Export signed IPA" value:nil icon:@"square.and.arrow.up" enabled:[self hasSignedIPA] action:^(UIButton *b){[weak exportSignedIPA:b];}];
+    [self appendPreference:@"Export OTA manifest" value:nil icon:@"doc.text" enabled:[self hasSignedIPA] action:^(UIButton *b){[weak exportOTAManifest:b];}];
+    [self appendPreference:@"Install via manifest" value:nil icon:@"arrow.down.app" enabled:[self hasSignedIPA] action:^(UIButton *b){[weak openOTAManifest];}];
     [self appendPreferenceSection:@"Editor settings"];
     [self appendPreference:@"Font size" value:[NSString stringWithFormat:@"%.0f pt",self.editorPointSize] icon:@"textformat.size" enabled:ready action:^(UIButton *b){[weak chooseEditorFont];}];
     [self appendPreferenceSwitch:@"Syntax highlighting" enabled:ready value:self.syntaxHighlighting action:^(BOOL on){Lab *s=weak;s.syntaxHighlighting=on;[NSUserDefaults.standardUserDefaults setBool:on forKey:@"IDESyntaxHighlighting"];[s highlight:s.editor];[s highlight:s.helper];}];
@@ -1099,6 +1313,7 @@ static NSString *L(NSString *english) {
         item(self.fullEditor ? @"Exit full screen" : @"Full screen",@"arrow.up.left.and.arrow.down.right",YES,NO,^(Lab *s){[s toggleFullEditor:s.fullButton];})
     ];
     NSArray *buildActions=@[
+        item(@"Sign IPA",@"signature",project && [self unsignedBuildIPA]!=nil,NO,^(Lab *s){[s signCurrentBuild];}),
         item(@"Build history",@"clock.arrow.circlepath",YES,NO,^(Lab *s){[s showHistory:s.overflowButton];}),
         item(@"Issues",@"exclamationmark.triangle",YES,NO,^(Lab *s){[s showIssues];}),
         item(@"Export",@"square.and.arrow.up",self.exportButton.enabled,NO,^(Lab *s){[s shareFiles:s.overflowButton];})
@@ -1203,8 +1418,10 @@ static NSString *L(NSString *english) {
     self.buildIssues=nil;
     [self highlight:view];
     [self scheduleCompletion];
+    if(view==self.editor && self.workspaceTab==4){[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reloadSourcePreview) object:nil];[self performSelector:@selector(reloadSourcePreview) withObject:nil afterDelay:0.45];}
     if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
+        [self invalidateBuildExport];[self refreshWorkspaceMenus];
         [self captureProjectEdit];
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
         [self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];
@@ -1453,7 +1670,8 @@ static NSString *L(NSString *english) {
     self.dockFiles=[self dockButton:@"Files" symbol:@"folder" action:@selector(dockFilesTapped:)];
     self.dockBuild=[self dockButton:@"Build tab" symbol:@"hammer" action:@selector(dockBuildTapped:)];
     self.dockSettings=[self dockButton:@"Settings" symbol:@"gearshape" action:@selector(dockSettingsTapped:)];
-    self.bottomDock=[[UIStackView alloc] initWithArrangedSubviews:@[self.dockEditor,self.dockFiles,self.dockBuild,self.dockSettings]];
+    self.dockPreview=[self dockButton:@"Preview" symbol:@"eye" action:@selector(dockPreviewTapped:)];
+    self.bottomDock=[[UIStackView alloc] initWithArrangedSubviews:@[self.dockEditor,self.dockFiles,self.dockPreview,self.dockBuild,self.dockSettings]];
     self.bottomDock.axis=UILayoutConstraintAxisHorizontal; self.bottomDock.distribution=UIStackViewDistributionFillEqually;
     self.bottomDock.spacing=4; self.bottomDock.backgroundColor=[self workspaceColor:1];
     self.bottomDock.layer.cornerRadius=18; self.bottomDock.layoutMarginsRelativeArrangement=YES;
@@ -1470,13 +1688,25 @@ static NSString *L(NSString *english) {
     UIStackView *treeRows=nil;UIScrollView *treeScroll=[self workspaceScrollWithRows:&treeRows];self.navigatorRows=treeRows;
     self.navigatorPanel=[[UIStackView alloc] initWithArrangedSubviews:@[treeHeader,treeScroll]];self.navigatorPanel.axis=UILayoutConstraintAxisVertical;self.navigatorPanel.spacing=2;self.navigatorPanel.backgroundColor=[self workspaceColor:1];self.navigatorPanel.layer.cornerRadius=12;self.navigatorPanel.layoutMarginsRelativeArrangement=YES;self.navigatorPanel.layoutMargins=UIEdgeInsetsMake(4,8,4,8);self.navigatorPanel.hidden=YES;
     UIStackView *settingsRows=nil;self.preferencesScroll=[self workspaceScrollWithRows:&settingsRows];self.preferencesRows=settingsRows;self.preferencesRows.spacing=6;self.preferencesScroll.hidden=YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.projectBar,self.monitorLabel,self.sdkProgressPanel,self.fileTabs,self.navigatorPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,self.consoleHeader,self.logView,buttons,self.preferencesScroll,self.bottomDock]];
+    self.previewTitle=[UILabel new];self.previewTitle.text=L(@"Live source preview");self.previewTitle.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    self.previewNote=[UILabel new];self.previewNote.text=L(@"Approximate UIKit preview, no code execution.");self.previewNote.font=[UIFont systemFontOfSize:11];self.previewNote.numberOfLines=2;self.previewNote.textColor=UIColor.secondaryLabelColor;
+    NSMutableArray *previewControls=[NSMutableArray arrayWithObject:self.previewTitle];
+    NSArray *symbols=@[@"arrow.clockwise",@"circle.lefthalf.filled",@"arrow.up.left.and.arrow.down.right"];
+    NSArray *actions=@[NSStringFromSelector(@selector(previewRefresh:)),NSStringFromSelector(@selector(previewThemeTapped:)),NSStringFromSelector(@selector(previewExpandTapped:))];
+    NSArray *labels=@[@"Refresh preview",@"Preview theme",@"Expand preview"];
+    for(NSUInteger i=0;i<3;i++){
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];b.accessibilityLabel=L(labels[i]);[b addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside];[b.widthAnchor constraintEqualToConstant:32].active=YES;[previewControls addObject:b];
+    }
+    UIStackView *previewHeader=[[UIStackView alloc] initWithArrangedSubviews:previewControls];previewHeader.axis=UILayoutConstraintAxisHorizontal;previewHeader.alignment=UIStackViewAlignmentCenter;previewHeader.spacing=4;
+    self.previewHost=[UIView new];self.previewPanel=[[UIStackView alloc] initWithArrangedSubviews:@[previewHeader,self.previewNote,self.previewHost]];self.previewPanel.axis=UILayoutConstraintAxisVertical;self.previewPanel.spacing=5;self.previewPanel.backgroundColor=[self workspaceColor:1];self.previewPanel.layer.cornerRadius=12;self.previewPanel.layoutMarginsRelativeArrangement=YES;self.previewPanel.layoutMargins=UIEdgeInsetsMake(8,8,8,8);self.previewPanel.hidden=YES;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.projectBar,self.monitorLabel,self.sdkProgressPanel,self.fileTabs,self.navigatorPanel,self.previewPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,self.consoleHeader,self.logView,buttons,self.preferencesScroll,self.bottomDock]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 7; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     self.logHeight=[self.logView.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.25];
     self.logHeight.priority=UILayoutPriorityDefaultHigh;
     self.navigatorHeight=[self.navigatorPanel.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.44];
     self.navigatorHeight.priority=UILayoutPriorityDefaultHigh;
+    self.previewHeight=[self.previewPanel.heightAnchor constraintEqualToAnchor:stack.heightAnchor multiplier:0.43];self.previewHeight.priority=UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *editorMinimum=[self.editor.heightAnchor constraintGreaterThanOrEqualToConstant:60];editorMinimum.priority=UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
@@ -1525,7 +1755,7 @@ static NSString *L(NSString *english) {
     ((UILabel *)[self.view viewWithTag:7252]).text=L(@"Mobile IDE");
     [self refreshWorkspaceMenus];
     [self refreshKeyboardMenus];
-    [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
+    [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];if(self.workspaceTab==4) [self reloadSourcePreview];
     // Translate only exact known UI status messages, never compiler diagnostics.
     NSString *status = self.logView.text;
     for (NSString *key in RussianStrings()) {
@@ -1556,7 +1786,7 @@ static NSString *L(NSString *english) {
     } else self.drafts[self.activeMode] = self.editor.text;
     self.buildIssues=nil;
     self.activeMode = sender.selectedSegmentIndex;
-    if(self.workspaceTab==1 && self.activeMode!=5) self.workspaceTab=0;
+    if((self.workspaceTab==1 || self.workspaceTab==4) && self.activeMode!=5) self.workspaceTab=0;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
     [self refreshWorkspaceVisibility];
@@ -1640,7 +1870,7 @@ static NSString *L(NSString *english) {
     return self.swiftSDKURL ?: (SwiftSDKReady(self.sdkURL) ? self.sdkURL : nil);
 }
 - (void)refreshSDKButton {
-    NSString *label=self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.activeMode>=6 ?
+    NSString *label=self.signingBusy ? L(@"Signing locally...") : self.sdkTask ? L(@"Cancel download") : self.sdkInstalling ? L(@"Installing SDK...") : self.activeMode>=6 ?
         (SwiftSDKReady([self activeSwiftSDK]) ? L(@"Swift SDK ready") : L(@"Import Swift SDK")) :
         (self.sdkURL ? L(@"SDK ready") : L(@"Import SDK"));
     [self.sdkButton setTitle:label forState:UIControlStateNormal];
@@ -1806,6 +2036,7 @@ static NSString *L(NSString *english) {
     if (purpose==2) { [self importAppIcon:url]; return; }
     if (purpose==5) { [self importResource:url]; return; }
     if (purpose==6) { [self importLocalSources:urls]; return; }
+    if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
