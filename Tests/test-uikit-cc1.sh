@@ -37,7 +37,7 @@ EOF
   -target-abi darwinpcs -target-cpu apple-a7 -fobjc-exceptions -fexceptions \
   -fencode-extended-block-signature -isysroot "$SDK" -resource-dir "$RESOURCE" \
   -internal-isystem "$RESOURCE/include" -internal-externc-isystem "$SDK/usr/include" \
-  -internal-iframework "$SDK/System/Library/Frameworks" -nostdsysteminc -nobuiltininc \
+  -F "$SDK/System/Library/Frameworks" -nostdsysteminc -nobuiltininc \
   -o "$TMP/main.o" "$TMP/main.m"
 xcrun lipo "$TMP/main.o" -verify_arch arm64
 file "$TMP/main.o"
