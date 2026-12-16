@@ -127,7 +127,7 @@ cleanup:
     [self.runButton addTarget:self action:@selector(run:) forControlEvents:UIControlEventTouchUpInside];
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.exportButton setTitle:@"Export" forState:UIControlStateNormal]; self.exportButton.enabled = NO;
-    [self.exportButton addTarget:self action:@selector(export:) forControlEvents:UIControlEventTouchUpInside];
+    [self.exportButton addTarget:self action:@selector(shareFiles:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal; buttons.distribution = UIStackViewDistributionFillEqually;
     self.logView = [UITextView new]; self.logView.editable = NO; self.logView.text = @"Ready: C17. No system headers or execution.";
@@ -183,7 +183,7 @@ cleanup:
         }
     });
 }
-- (void)export:(UIButton *)sender {
+- (void)shareFiles:(UIButton *)sender {
     if (!self.exportFiles.count) return;
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:self.exportFiles applicationActivities:nil];
     vc.popoverPresentationController.sourceView = sender;
