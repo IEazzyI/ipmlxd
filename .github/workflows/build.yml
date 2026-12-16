@@ -1,4 +1,4 @@
-name: Baseline v3.0 Clang LLVM LLD iOS
+name: Baseline v4.0 Local UIKit IPA
 on:
   workflow_dispatch:
   push:
