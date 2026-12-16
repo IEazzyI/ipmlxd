@@ -13,6 +13,10 @@
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
 extern NSString *BuildUIKitIPA(NSString *, NSURL *, NSURL *);
+extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictionary *, NSURL *, NSURL *);
+extern NSDictionary *DefaultProjectSettings(void);
+extern BOOL ProjectSettingsValid(NSDictionary *);
+extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 
@@ -93,6 +97,14 @@ cleanup:
 @property (nonatomic, strong) UIActivityIndicatorView *sdkSpinner;
 @property (nonatomic, strong) UILabel *helperLabel;
 @property (nonatomic, strong) UILabel *sourceLabel;
+@property (nonatomic, strong) NSURL *projectURL;
+@property (nonatomic, strong) NSMutableDictionary<NSString *,NSString *> *projectSources;
+@property (nonatomic, copy) NSDictionary *projectSettings;
+@property (nonatomic, copy) NSString *currentFile;
+@property (nonatomic, strong) UIButton *fileButton;
+@property (nonatomic, strong) UIButton *settingsButton;
+@property (nonatomic, strong) UILabel *projectLabel;
+@property (nonatomic, strong) UIStackView *projectBar;
 @end
 
 @implementation Lab
@@ -187,9 +199,24 @@ cleanup:
     self.sdkProgressPanel.hidden = YES;
     [self.sdkProgressPanel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     [self.sdkProgressPanel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    self.projectSources = [@{@"main.m":self.drafts[5]} mutableCopy];
+    self.projectSettings = DefaultProjectSettings();
+    self.currentFile = @"main.m";
+    self.projectLabel = [UILabel new]; self.projectLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.projectLabel.text = @"Untitled / main.m"; self.projectLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.fileButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.fileButton setTitle:@"Files" forState:UIControlStateNormal];
+    [self.fileButton addTarget:self action:@selector(projectFiles:) forControlEvents:UIControlEventTouchUpInside];
+    self.settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.settingsButton setTitle:@"Settings" forState:UIControlStateNormal];
+    [self.settingsButton addTarget:self action:@selector(editProjectSettings:) forControlEvents:UIControlEventTouchUpInside];
+    self.projectBar = [[UIStackView alloc] initWithArrangedSubviews:@[self.projectLabel,self.fileButton,self.settingsButton]];
+    self.projectBar.axis=UILayoutConstraintAxisHorizontal; self.projectBar.spacing=10; self.projectBar.alignment=UIStackViewAlignmentCenter;
+    [self.projectLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,tools,self.sdkProgressPanel,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title,self.mode,tools,self.sdkProgressPanel,self.projectBar,self.sourceLabel,self.editor,self.helperLabel,self.helper,buttons,self.logView]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack]; UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -203,9 +230,15 @@ cleanup:
     self.equalEditors = [self.helper.heightAnchor constraintEqualToAnchor:self.editor.heightAnchor];
 }
 - (void)changeMode:(UISegmentedControl *)sender {
-    self.drafts[self.activeMode] = self.editor.text;
+    if (self.activeMode==5) {
+        [self captureProjectEdit];
+        if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
+    } else self.drafts[self.activeMode] = self.editor.text;
     self.activeMode = sender.selectedSegmentIndex;
-    self.editor.text = self.drafts[self.activeMode]; [self highlight:self.editor];
+    self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
+    self.projectBar.hidden = self.activeMode!=5;
+    [self updateProjectLabel]; [self highlight:self.editor];
+    [self.editor setContentOffset:CGPointZero animated:NO];
     BOOL link = self.activeMode == 4;
     if (!link) self.equalEditors.active = NO;
     self.helper.hidden = !link; self.sourceLabel.hidden = !link; self.helperLabel.hidden = !link;
@@ -217,18 +250,21 @@ cleanup:
 - (void)run:(UIButton *)sender {
     [self.view endEditing:YES];
     if (self.activeMode == 5 && !SDKIsValid(self.sdkURL)) { self.logView.text = @"FAIL: SDK not installed. Tap Import SDK."; return; }
+    if (self.activeMode==5) { [self captureProjectEdit]; if (![self saveProject]) return; }
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
+    self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
     self.exportButton.enabled = NO; self.exportFiles = nil;
     NSInteger mode = self.activeMode;
     NSURL *sdk = self.sdkURL;
+    NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
     NSString *source = [self.editor.text copy], *helper = [self.helper.text copy];
     self.logView.text = @"Compiling locally...";
     NSURL *dir = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSString *stem = mode == 1 ? @"output-c" : mode == 2 ? @"output-cpp17" : @"output-cpp20";
-            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildUIKitIPA(source,dir,sdk) : CompileSource(source,dir,mode,stem);
+            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : CompileSource(source,dir,mode,stem);
             NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
             NSMutableArray<NSURL *> *files = [NSMutableArray array];
             if ([result hasPrefix:@"PASS:"]) {
@@ -237,8 +273,11 @@ cleanup:
                     if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) [files addObject:url];
                 }
             }
+            NSURL *logURL=[dir URLByAppendingPathComponent:@"last-build.txt"];
+            if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.logView.text = result; sender.enabled = YES; self.mode.enabled = YES;
+                self.fileButton.enabled=YES; self.settingsButton.enabled=YES;
+                self.logView.text = result; [self.logView setContentOffset:CGPointZero animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
             });
@@ -270,6 +309,7 @@ cleanup:
     }
     self.runButton.enabled = !busy; self.mode.enabled = !busy;
     self.projectsButton.enabled = !busy;
+    self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
     if (busy) self.exportButton.enabled = NO;
@@ -430,43 +470,120 @@ cleanup:
     NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     return [docs URLByAppendingPathComponent:@"Projects" isDirectory:YES];
 }
+- (void)captureProjectEdit {
+    if (self.activeMode==5 && self.currentFile) self.projectSources[self.currentFile]=self.editor.text ?: @"";
+}
+- (void)updateProjectLabel {
+    self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",self.projectURL.lastPathComponent ?: @"Untitled",self.currentFile ?: @"main.m"];
+}
+- (BOOL)saveProject {
+    if (!self.projectURL) return YES;
+    NSError *error=nil;
+    for (NSString *name in self.projectSources) {
+        if (!ProjectFileNameValid(name) || ![self.projectSources[name] writeToURL:[self.projectURL URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+            self.logView.text=[NSString stringWithFormat:@"FAIL: Save project: %@",error.localizedDescription ?: @"invalid filename"]; return NO;
+        }
+    }
+    NSData *settings=[NSJSONSerialization dataWithJSONObject:self.projectSettings options:NSJSONWritingPrettyPrinted error:&error];
+    if (!settings || ![settings writeToURL:[self.projectURL URLByAppendingPathComponent:@"project.json"] options:NSDataWritingAtomic error:&error]) {
+        self.logView.text=[NSString stringWithFormat:@"FAIL: Save settings: %@",error.localizedDescription]; return NO;
+    }
+    return YES;
+}
+- (void)showProjectFile:(NSString *)name {
+    self.currentFile=name; self.editor.text=self.projectSources[name];
+    [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointZero animated:NO];
+    self.exportFiles=nil; self.exportButton.enabled=NO;
+}
 - (void)projects:(UIButton *)sender {
-    [self.view endEditing:YES];
-    self.drafts[self.activeMode] = self.editor.text ?: @"";
-    NSURL *root = [self projectRoot];
-    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr];
-    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"UIKit projects" message:@"Save or open a local main.m file. Build output is shared by the demo target." preferredStyle:UIAlertControllerStyleActionSheet];
+    [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
+    NSURL *root=[self projectRoot];
+    NSError *error=nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Projects" message:@"Local Objective-C projects" preferredStyle:UIAlertControllerStyleActionSheet];
     [menu addAction:[UIAlertAction actionWithTitle:@"Save as new project" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        UIAlertController *name = [UIAlertController alertControllerWithTitle:@"Project name" message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [name addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"MyApp"; }];
+        UIAlertController *name=[UIAlertController alertControllerWithTitle:@"Project name" message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [name addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"MyApp"; }];
         [name addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
         [name addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            NSString *value = [name.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (!value.length || value.length > 60 || [value containsString:@"/"] || [value isEqualToString:@"."] || [value isEqualToString:@".."]) { self.logView.text = @"FAIL: Invalid project name."; return; }
-            NSURL *folder = [root URLByAppendingPathComponent:value isDirectory:YES];
-            NSError *err = nil;
-            if ([NSFileManager.defaultManager fileExistsAtPath:folder.path]) { self.logView.text = @"FAIL: Project already exists; choose a new name."; return; }
-            BOOL ok = [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err] &&
-                [self.drafts[5] writeToURL:[folder URLByAppendingPathComponent:@"main.m"] atomically:YES encoding:NSUTF8StringEncoding error:&err];
-            self.logView.text = ok ? [@"Saved project: " stringByAppendingString:value] : [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
+            NSString *value=[name.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (!value.length || value.length>60 || [value rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) { self.logView.text=@"FAIL: Use letters, digits, hyphen or underscore."; return; }
+            NSURL *folder=[root URLByAppendingPathComponent:value isDirectory:YES];
+            NSError *err=nil;
+            if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err]) { self.logView.text=[NSString stringWithFormat:@"FAIL: %@",err.localizedDescription]; return; }
+            NSURL *old=self.projectURL; self.projectURL=folder;
+            if (![self saveProject]) { self.projectURL=old; [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; return; }
+            [self updateProjectLabel]; self.logView.text=[@"Saved project: " stringByAppendingString:value];
         }]];
         [self presentViewController:name animated:YES completion:nil];
     }]];
-    NSArray<NSURL *> *folders = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
-    for (NSURL *folder in folders) {
-        NSURL *file = [folder URLByAppendingPathComponent:@"main.m"];
-        if (![NSFileManager.defaultManager fileExistsAtPath:file.path]) continue;
+    for (NSURL *folder in [NSFileManager.defaultManager contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"main.m"]]) continue;
         [menu addAction:[UIAlertAction actionWithTitle:folder.lastPathComponent style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            NSString *source = [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-            if (!source) { self.logView.text = @"FAIL: Cannot read project."; return; }
-            self.mode.selectedSegmentIndex = 5; [self changeMode:self.mode];
-            self.editor.text = source; self.drafts[5] = source; [self highlight:self.editor];
-            self.logView.text = [@"Opened project: " stringByAppendingString:folder.lastPathComponent];
+            NSMutableDictionary *sources=[NSMutableDictionary dictionary];
+            for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
+                if (!ProjectFileNameValid(file.lastPathComponent)) continue;
+                NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+                if (!source) { self.logView.text=@"FAIL: Cannot read project file."; return; }
+                sources[file.lastPathComponent]=source;
+            }
+            if (!sources[@"main.m"] || sources.count>100) { self.logView.text=@"FAIL: Invalid project."; return; }
+            NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
+            id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+            if (settings && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=@"FAIL: Invalid project settings."; return; }
+            if (self.activeMode!=5) { self.drafts[self.activeMode]=self.editor.text; }
+            self.projectURL=folder; self.projectSources=sources; self.projectSettings=settings ?: DefaultProjectSettings();
+            self.activeMode=5; self.mode.selectedSegmentIndex=5; self.projectBar.hidden=NO;
+            self.equalEditors.active=NO; self.helper.hidden=YES; self.sourceLabel.hidden=YES; self.helperLabel.hidden=YES;
+            [self.runButton setTitle:@"Build IPA" forState:UIControlStateNormal];
+            [self showProjectFile:@"main.m"]; self.logView.text=[@"Opened project: " stringByAppendingString:folder.lastPathComponent];
         }]];
     }
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    menu.popoverPresentationController.sourceView = sender; menu.popoverPresentationController.sourceRect = sender.bounds;
+    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
     [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)projectFiles:(UIButton *)sender {
+    [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Source files" message:self.projectURL.lastPathComponent ?: @"Untitled" preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Add file (.m / .h)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIAlertController *prompt=[UIAlertController alertControllerWithTitle:@"New source file" message:@"Example: Helper.m or Helper.h" preferredStyle:UIAlertControllerStyleAlert];
+        [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) { field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; }];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Create" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+            NSString *name=prompt.textFields.firstObject.text;
+            BOOL duplicate=NO; for (NSString *old in self.projectSources) if ([old.lowercaseString isEqualToString:name.lowercaseString]) duplicate=YES;
+            if (!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100) { self.logView.text=@"FAIL: Invalid, duplicate or too many files."; return; }
+            self.projectSources[name]=@"";
+            if (![self saveProject]) { [self.projectSources removeObjectForKey:name]; return; }
+            [self showProjectFile:name];
+        }]];
+        [self presentViewController:prompt animated:YES completion:nil];
+    }]];
+    for (NSString *name in [[self.projectSources allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showProjectFile:name]; }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)editProjectSettings:(UIButton *)sender {
+    [self.view endEditing:YES]; [self captureProjectEdit];
+    UIAlertController *form=[UIAlertController alertControllerWithTitle:@"App settings" message:@"Display name, Bundle ID, version and build" preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *keys=@[@"name",@"identifier",@"version",@"build"];
+    NSArray *labels=@[@"Display name",@"Bundle identifier",@"Version",@"Build number"];
+    for (NSUInteger i=0;i<keys.count;i++) {
+        [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
+    }
+    [form addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [form addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSMutableDictionary *settings=[NSMutableDictionary dictionary];
+        for (NSUInteger i=0;i<keys.count;i++) settings[keys[i]]=[form.textFields[i].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+        if (!ProjectSettingsValid(settings)) { self.logView.text=@"FAIL: Invalid name, Bundle ID, version or build number."; return; }
+        self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=@"Project settings saved.";
+        self.exportFiles=nil; self.exportButton.enabled=NO;
+    }]];
+    [self presentViewController:form animated:YES completion:nil];
 }
 - (void)shareFiles:(UIButton *)sender {
     if (!self.exportFiles.count) return;
