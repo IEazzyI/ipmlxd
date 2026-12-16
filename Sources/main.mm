@@ -259,6 +259,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Hide console": @"Скрыть консоль",
             @"Mobile IDE": @"Мобильная IDE",
             @"Editor": @"Редактор",
+            @"Build tab": @"Сборка",
             @"Project": @"Проект",
             @"Compile": @"Компилировать",
             @"More actions": @"Другие действия",
@@ -804,6 +805,7 @@ static NSString *L(NSString *english) {
     configuration.imagePlacement=NSDirectionalRectEdgeTop;
     configuration.imagePadding=4;
     configuration.title=L(title);
+    configuration.attributedTitle=[[NSAttributedString alloc] initWithString:L(title) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}];
     configuration.contentInsets=NSDirectionalEdgeInsetsMake(6,2,6,2);
     configuration.baseForegroundColor=[self workspaceColor:2];
     button.configuration=configuration; button.layer.cornerRadius=12;
@@ -816,11 +818,12 @@ static NSString *L(NSString *english) {
     BOOL console=!self.consoleCollapsed && !self.fullEditor && !self.keyboardVisible;
     self.dockEditor.backgroundColor=console ? UIColor.clearColor : [self workspaceColor:3];
     self.dockBuild.backgroundColor=console ? [self workspaceColor:3] : UIColor.clearColor;
-    NSArray *names=@[@"Editor",@"Files",@"Build",@"Settings"];
+    NSArray *names=@[@"Editor",@"Files",@"Build tab",@"Settings"];
     NSArray *buttons=@[self.dockEditor,self.dockFiles,self.dockBuild,self.dockSettings];
     for(NSUInteger i=0;i<buttons.count;i++) {
         UIButton *button=buttons[i]; UIButtonConfiguration *configuration=button.configuration;
-        configuration.title=L(names[i]); button.configuration=configuration;
+        configuration.title=L(names[i]);
+        configuration.attributedTitle=[[NSAttributedString alloc] initWithString:L(names[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}]; button.configuration=configuration;
     }
     self.dockFiles.enabled=self.editor.editable && self.activeMode==5;
     self.dockSettings.enabled=self.editor.editable || self.sdkTask!=nil;
@@ -858,7 +861,7 @@ static NSString *L(NSString *english) {
     BOOL project=ready && self.activeMode==5;
     UIAction *(^item)(NSString *,NSString *,BOOL,BOOL,void(^)(Lab *))=^UIAction *(NSString *title,NSString *symbol,BOOL enabled,BOOL destructive,void(^handler)(Lab *)){
         UIAction *action=[UIAction actionWithTitle:L(title) image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__kindof UIAction *a){Lab *strong=weak; if(strong) handler(strong);}];
-        action.attributes=(enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0); return action;
+        action.attributes=(UIMenuElementAttributes)((enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0)); return action;
     };
     NSArray *projectActions=@[
         item(@"Create project",@"plus",ready,NO,^(Lab *s){[s newProjectTapped:s.projectsButton];}),
@@ -1230,7 +1233,7 @@ static NSString *L(NSString *english) {
     self.fileTabs.layoutMargins=UIEdgeInsetsMake(3,4,3,4);
     self.dockEditor=[self dockButton:@"Editor" symbol:@"chevron.left.forwardslash.chevron.right" action:@selector(dockEditorTapped:)];
     self.dockFiles=[self dockButton:@"Files" symbol:@"folder" action:@selector(dockFilesTapped:)];
-    self.dockBuild=[self dockButton:@"Build" symbol:@"hammer" action:@selector(dockBuildTapped:)];
+    self.dockBuild=[self dockButton:@"Build tab" symbol:@"hammer" action:@selector(dockBuildTapped:)];
     self.dockSettings=[self dockButton:@"Settings" symbol:@"gearshape" action:@selector(dockEditorTapped:)];
     [self.dockSettings removeTarget:self action:@selector(dockEditorTapped:) forControlEvents:UIControlEventTouchUpInside];
     self.dockSettings.showsMenuAsPrimaryAction=YES;
@@ -1360,6 +1363,7 @@ static NSString *L(NSString *english) {
     sender.enabled = NO; self.quickBuildButton.enabled=NO; self.addSourceButton.enabled=NO; self.mode.enabled = NO; self.modePickerButton.enabled=NO; self.editor.editable = NO; self.helper.editable = NO;
     [self refreshUndo];
     self.exportButton.enabled = NO; self.exportFiles = nil;
+    [self refreshWorkspaceMenus];
     NSInteger mode = self.activeMode;
     NSURL *sdk = mode>=6 ? [self activeSwiftSDK] : self.sdkURL;
     NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
@@ -1443,7 +1447,7 @@ static NSString *L(NSString *english) {
     [self refreshUndo];
     if (busy) self.exportButton.enabled = NO;
     else self.exportButton.enabled = self.exportFiles.count > 0;
-    [self refreshSDKButton];
+    [self refreshSDKButton]; [self refreshWorkspaceMenus];
 }
 - (void)finishSDK:(NSURL *)installed message:(NSString *)message {
     BOOL failedAutomatic = self.sdkAutomaticDownload && !installed && !self.sdkURL;
@@ -1696,6 +1700,7 @@ static NSString *L(NSString *english) {
     NSString *filename=self.activeMode==5 ? self.currentFile ?: @"main.m" : self.activeMode>=6 ? @"main.swift" : self.activeMode==0 ? @"main.ll" : self.activeMode==2 || self.activeMode==3 ? @"main.cpp" : @"main.c";
     [self.fileButton setTitle:filename forState:UIControlStateNormal];
     self.fileButton.enabled=self.activeMode==5 && self.editor.editable;
+    [self.fileButton setTitleColor:UIColor.labelColor forState:UIControlStateDisabled];
     self.addSourceButton.hidden=self.activeMode!=5;
     self.addSourceButton.enabled=self.editor.editable;
     [self.runButton setTitle:L(self.activeMode==5 ? @"Build" : @"Compile") forState:UIControlStateNormal];
@@ -1732,7 +1737,7 @@ static NSString *L(NSString *english) {
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
-    self.exportFiles=nil; self.exportButton.enabled=NO;
+    self.exportFiles=nil; self.exportButton.enabled=NO; [self refreshWorkspaceMenus];
 }
 - (BOOL)isManagedProjectFolder:(NSURL *)folder {
     if (!folder.isFileURL || !folder.lastPathComponent.length || [folder.lastPathComponent hasPrefix:@"."]) return NO;
@@ -1785,7 +1790,7 @@ static NSString *L(NSString *english) {
         }]];
     }
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    UIView *anchor=sender.window ? sender : self.projectsButton;
+    UIView *anchor=(sender.window && !self.projectBar.hidden) ? sender : self.overflowButton;
     menu.popoverPresentationController.sourceView=anchor;
     menu.popoverPresentationController.sourceRect=anchor.bounds;
     [self presentViewController:menu animated:YES completion:nil];
