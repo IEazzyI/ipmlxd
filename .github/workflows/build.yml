@@ -1,4 +1,4 @@
-name: Baseline v4.1 SDK Manager
+name: Baseline v4.2 Automatic SDK Setup
 on:
   workflow_dispatch:
   push:
@@ -23,7 +23,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test SDK archive extraction on macOS
         timeout-minutes: 5
-        run: bash Tests/test-sdk-archive.sh
+        shell: bash
+        run: |
+          set -o pipefail
+          bash Tests/test-sdk-archive.sh 2>&1 | tee build.log
       - name: Prepare build tools (no Homebrew)
         id: tools
         timeout-minutes: 5
