@@ -1,4 +1,4 @@
-name: Baseline v5.2 Russian and English
+name: Baseline v5.3 Project Persistence
 on:
   workflow_dispatch:
   push:
