@@ -1,4 +1,17 @@
 #import <Foundation/Foundation.h>
+
+// Apple Objective-C built-in Interface Builder macros collide with
+// the names of Clang AST attributes. This translation unit does not
+// declare any Interface Builder outlets or actions.
+#ifdef IBAction
+#undef IBAction
+#endif
+#ifdef IBOutlet
+#undef IBOutlet
+#endif
+#ifdef IBOutletCollection
+#undef IBOutletCollection
+#endif
 #include "clang/Basic/Diagnostic.h"
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Frontend/CompilerInstance.h"
