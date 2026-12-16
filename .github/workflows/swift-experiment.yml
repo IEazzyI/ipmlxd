@@ -1,4 +1,4 @@
-name: ipmlxd v5.6 - Unified Clang and Swift
+name: ipmlxd v5.7 - IDE Tools and Unified Compiler
 on:
   workflow_dispatch:
   push:
@@ -13,7 +13,7 @@ permissions:
   contents: read
 concurrency:
   group: swift-lab-native
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   base:
     uses: ./.github/workflows/build.yml
