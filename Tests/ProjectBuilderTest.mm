@@ -5,6 +5,7 @@ extern BOOL ProjectFileNameValid(NSString *);
 extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictionary *, NSURL *, NSURL *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
+extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 static NSUInteger compiledCount=0;
 NSString *CompileWithSDK(NSString *source, NSURL *work, NSInteger language, NSString *stem, NSURL *sdk) {
     if (language!=5 || ![NSFileManager.defaultManager fileExistsAtPath:[work.path stringByAppendingPathComponent:@"Helper.h"]]) return @"FAIL: Missing staged header.";
@@ -46,6 +47,11 @@ int main(int argc,char **argv) {
         NSDictionary *read=ReadProjectZIP(zip,&reason);
         if (![read[@"sources"] isEqual:sources] || ![read[@"settings"] isEqual:withIcons]) { NSLog(@"ZIP failure: %@",reason); return 9; }
         if (ReadProjectZIP([dir URLByAppendingPathComponent:@"unsafe.zip"],&reason)) return 10;
+        NSDictionary *xcode=ReadXcodeZIP([dir URLByAppendingPathComponent:@"xcode.zip"],&reason);
+        if (!xcode || [xcode[@"sources"] count]!=3 || ![xcode[@"sources"][@"main.m"] containsString:@"helper()"] ||
+            ![xcode[@"settings"][@"identifier"] isEqual:@"com.example.xcode"] || ![xcode[@"settings"][@"name"] isEqual:@"Sample"] ||
+            ![xcode[@"settings"][@"version"] isEqual:@"2.0"] || ![xcode[@"settings"][@"build"] isEqual:@"7"]) { NSLog(@"Xcode import failure: %@",reason); return 11; }
+        if (ReadXcodeZIP([dir URLByAppendingPathComponent:@"swift.zip"],&reason)) return 12;
         NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
         return [result hasPrefix:@"PASS:"] ? 0 : 6;
