@@ -15,6 +15,35 @@ for name,n in [('AppIcon60x60@2x.png',120),('AppIcon60x60@3x.png',180),('AppIcon
 (root/'icons.json').write_text(json.dumps(icons))
 with zipfile.ZipFile(root/'unsafe.zip','w') as z:
     z.writestr('../outside.m','unsafe')
+pbx = r'''// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ objectVersion = 56;
+ objects = {
+   ROOT = { isa = PBXProject; mainGroup = GROUP; targets = (TARGET); buildConfigurationList = PROJLIST; };
+   GROUP = { isa = PBXGroup; sourceTree = "<group>"; children = (APPGROUP); };
+   APPGROUP = { isa = PBXGroup; sourceTree = "<group>"; path = Sample; children = (MAIN,HELPER,HEADER); };
+   MAIN = { isa = PBXFileReference; path = main.m; sourceTree = "<group>"; };
+   HELPER = { isa = PBXFileReference; path = Helper.m; sourceTree = "<group>"; };
+   HEADER = { isa = PBXFileReference; path = Helper.h; sourceTree = "<group>"; };
+   MAINBUILD = { isa = PBXBuildFile; fileRef = MAIN; };
+   HELPBUILD = { isa = PBXBuildFile; fileRef = HELPER; };
+   PHASE = { isa = PBXSourcesBuildPhase; files = (MAINBUILD, HELPBUILD); };
+   TARGET = { isa = PBXNativeTarget; productType = "com.apple.product-type.application"; name = Sample; buildPhases = (PHASE); buildConfigurationList = TARGETLIST; };
+   PROJLIST = { isa = XCConfigurationList; defaultConfigurationName = Release; buildConfigurations = (PROJCONF); };
+   PROJCONF = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; }; };
+   TARGETLIST = { isa = XCConfigurationList; defaultConfigurationName = Release; buildConfigurations = (TARGETCONF); };
+   TARGETCONF = { isa = XCBuildConfiguration; name = Release; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.example.xcode; MARKETING_VERSION = 2.0; CURRENT_PROJECT_VERSION = 7; }; };
+ };
+ rootObject = ROOT;
+}
+'''
+for filename,unsupported in [('xcode.zip',False),('swift.zip',True)]:
+    with zipfile.ZipFile(root/filename,'w',compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr('Sample/Sample.xcodeproj/project.pbxproj',pbx.replace('path = Helper.m;', 'path = Helper.swift;') if unsupported else pbx)
+        z.writestr('Sample/Sample/main.m','#import "Helper.h"\nint main(void){return helper();}')
+        z.writestr('Sample/Sample/Helper.h','int helper(void);')
+        z.writestr('Sample/Sample/'+('Helper.swift' if unsupported else 'Helper.m'),'int helper(void){return 0;}')
 PY
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
