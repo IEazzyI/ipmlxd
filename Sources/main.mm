@@ -593,6 +593,8 @@ static NSString *L(NSString *english) {
     NSURL *sdk = self.sdkURL;
     NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
     NSString *source = [self.editor.text copy], *helper = [self.helper.text copy];
+    NSString *buildName=mode==5 ? (self.projectURL.lastPathComponent ?: settings[@"name"]) : [self.mode titleForSegmentAtIndex:mode];
+    NSURL *historyRoot=[self historyRoot]; NSDate *started=[NSDate date];
     self.logView.text = L(@"Compiling locally...");
     NSURL *dir = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -609,6 +611,7 @@ static NSString *L(NSString *english) {
             }
             NSURL *logURL=[dir URLByAppendingPathComponent:@"last-build.txt"];
             if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
+            [self recordBuild:result name:buildName started:started root:historyRoot];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.fileButton.enabled=YES; self.settingsButton.enabled=YES;
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
@@ -708,6 +711,7 @@ static NSString *L(NSString *english) {
 }
 - (void)showSDKPicker {
     if (self.sdkInstalling) return;
+    self.pickerPurpose=0;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder, UTTypeZIP] asCopy:NO];
     picker.delegate = self; picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -774,6 +778,9 @@ static NSString *L(NSString *english) {
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url || self.sdkInstalling) return;
+    NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
+    if (purpose==1) { [self importProjectZIP:url]; return; }
+    if (purpose==2) { [self importAppIcon:url]; return; }
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
     self.logView.text = L(@"Importing SDK locally...");
@@ -917,6 +924,12 @@ static NSString *L(NSString *english) {
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self pickProjectFile:1];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self exportProjectZIP:sender];
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Save project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         if (self.activeMode!=5 && !self.projectURL) [self activateUIKitFile:self.currentFile ?: @"main.m"];
         [self captureProjectEdit];
@@ -973,6 +986,10 @@ static NSString *L(NSString *english) {
         }]];
         [self presentViewController:prompt animated:YES completion:nil];
     }]];
+    if (![self.currentFile isEqualToString:@"main.m"]) {
+        [menu addAction:[UIAlertAction actionWithTitle:L(@"Rename file") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self renameCurrentFile]; }]];
+        [menu addAction:[UIAlertAction actionWithTitle:L(@"Delete file") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { [self deleteCurrentFile]; }]];
+    }
     for (NSString *name in [[self.projectSources allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
         [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showProjectFile:name]; }]];
     }
@@ -988,9 +1005,12 @@ static NSString *L(NSString *english) {
     for (NSUInteger i=0;i<keys.count;i++) {
         [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     }
+    [form addAction:[UIAlertAction actionWithTitle:L(@"App icon") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self showIconMenu];
+    }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSMutableDictionary *settings=[NSMutableDictionary dictionary];
+        NSMutableDictionary *settings=[self.projectSettings mutableCopy];
         for (NSUInteger i=0;i<keys.count;i++) settings[keys[i]]=[form.textFields[i].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
         if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"FAIL: Invalid name, Bundle ID, version or build number."); return; }
         self.projectSettings=[settings copy]; if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
@@ -998,6 +1018,166 @@ static NSString *L(NSString *english) {
     }]];
     [self presentViewController:form animated:YES completion:nil];
 }
+- (void)renameCurrentFile {
+    NSString *old=self.currentFile;
+    if ([old isEqualToString:@"main.m"]) return;
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Rename file") message:L(@"Rename does not update imports automatically.") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text=old; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *name=prompt.textFields.firstObject.text;
+        BOOL duplicate=NO; for (NSString *key in self.projectSources) if ([key.lowercaseString isEqualToString:name.lowercaseString]) duplicate=YES;
+        if (!ProjectFileNameValid(name) || duplicate) { self.logView.text=L(@"FAIL: Invalid, duplicate or too many files."); return; }
+        [self captureProjectEdit]; if (![self saveProject]) return;
+        NSError *error=nil;
+        if (self.projectURL && ![NSFileManager.defaultManager moveItemAtURL:[self.projectURL URLByAppendingPathComponent:old] toURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
+            self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
+        }
+        self.projectSources[name]=self.projectSources[old]; [self.projectSources removeObjectForKey:old];
+        [self showProjectFile:name]; [self saveProject];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)deleteCurrentFile {
+    NSString *name=self.currentFile;
+    if ([name isEqualToString:@"main.m"]) return;
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Delete this source file?") message:name preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [self captureProjectEdit]; if (![self saveProject]) return;
+        NSError *error=nil;
+        if (self.projectURL && ![NSFileManager.defaultManager removeItemAtURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
+            self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
+        }
+        [self.projectSources removeObjectForKey:name]; [self showProjectFile:@"main.m"]; [self saveProject];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)pickProjectFile:(NSInteger)purpose {
+    self.pickerPurpose=purpose;
+    NSArray *types=purpose==1 ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    picker.delegate=self; picker.allowsMultipleSelection=NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { self.pickerPurpose=0; }
+- (void)exportProjectZIP:(UIButton *)sender {
+    [self captureProjectEdit]; if (![self saveProject]) return;
+    NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+    NSUInteger total=0;
+    for (NSString *name in self.projectSources) {
+        NSData *data=[self.projectSources[name] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!ProjectFileNameValid(name) || !data || data.length>4*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
+        entries[name]=data; total+=data.length;
+    }
+    NSData *settings=[NSJSONSerialization dataWithJSONObject:self.projectSettings options:NSJSONWritingPrettyPrinted error:nullptr];
+    if (!settings || settings.length>4*1024*1024 || total+settings.length>30*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
+    entries[@"project.json"]=settings;
+    NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { self.logView.text=L(@"ZIP export failed"); return; }
+    NSURL *archive=[folder URLByAppendingPathComponent:[(self.projectURL.lastPathComponent ?: @"UIKitDraft") stringByAppendingPathExtension:@"zip"]];
+    if (!WriteProjectZIP(archive,entries,nullptr)) { [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; self.logView.text=L(@"ZIP export failed"); return; }
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[archive] applicationActivities:nil];
+    share.popoverPresentationController.sourceView=sender; share.popoverPresentationController.sourceRect=sender.bounds;
+    share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
+    [self presentViewController:share animated:YES completion:nil];
+}
+- (void)importProjectZIP:(NSURL *)url {
+    [self captureProjectEdit]; if (![self saveProject]) return;
+    BOOL access=[url startAccessingSecurityScopedResource];
+    NSString *reason=nil; NSDictionary *project=ReadProjectZIP(url,&reason);
+    if (access) [url stopAccessingSecurityScopedResource];
+    if (!project) { self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Import project failed"),reason ?: @"ZIP"]; return; }
+    NSString *stem=url.lastPathComponent.stringByDeletingPathExtension;
+    if (!stem.length || stem.length>45 || [stem rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) stem=@"Imported";
+    NSURL *root=[self projectRoot]; NSFileManager *fm=NSFileManager.defaultManager;
+    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr]) { self.logView.text=L(@"Import project failed"); return; }
+    NSURL *folder=[root URLByAppendingPathComponent:stem isDirectory:YES];
+    if ([fm fileExistsAtPath:folder.path]) folder=[root URLByAppendingPathComponent:[stem stringByAppendingFormat:@"-%@",[NSUUID.UUID.UUIDString substringToIndex:8]] isDirectory:YES];
+    if (![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { self.logView.text=L(@"Import project failed"); return; }
+    NSURL *previous=self.projectURL; NSMutableDictionary *oldSources=self.projectSources; NSDictionary *oldSettings=self.projectSettings; NSString *oldFile=self.currentFile;
+    self.projectURL=folder; self.projectSources=[project[@"sources"] mutableCopy]; self.projectSettings=project[@"settings"]; self.currentFile=@"main.m";
+    if (![self saveProject]) {
+        self.projectURL=previous; self.projectSources=oldSources; self.projectSettings=oldSettings; self.currentFile=oldFile;
+        [self rememberProjectSession]; [fm removeItemAtURL:folder error:nullptr]; return;
+    }
+    [self activateUIKitFile:@"main.m"]; self.logView.text=L(@"ZIP imported");
+}
+- (void)showIconMenu {
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"App icon") message:L(@"Choose PNG or JPEG") preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Choose image") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [self pickProjectFile:2]; }]];
+    if (self.projectSettings[@"icons"]) [menu addAction:[UIAlertAction actionWithTitle:L(@"Remove icon") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        NSMutableDictionary *settings=[self.projectSettings mutableCopy]; [settings removeObjectForKey:@"icons"]; self.projectSettings=settings;
+        if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
+        self.exportFiles=nil; self.exportButton.enabled=NO;
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)importAppIcon:(NSURL *)url {
+    BOOL access=[url startAccessingSecurityScopedResource];
+    NSNumber *size=nil; [url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+    NSData *data=size && size.unsignedLongLongValue<=20*1024*1024 ? [NSData dataWithContentsOfURL:url] : nil;
+    if (access) [url stopAccessingSecurityScopedResource];
+    UIImage *image=data ? [UIImage imageWithData:data] : nil;
+    if (!image || image.size.width<1 || image.size.height<1 || image.size.width>8192 || image.size.height>8192) { self.logView.text=L(@"Invalid image"); return; }
+    NSDictionary *sizes=@{@"AppIcon60x60@2x.png":@120,@"AppIcon60x60@3x.png":@180,@"AppIcon76x76@2x.png":@152,@"AppIcon83.5x83.5@2x.png":@167};
+    NSMutableDictionary *icons=[NSMutableDictionary dictionary];
+    for (NSString *name in sizes) {
+        CGFloat n=[sizes[name] doubleValue], scale=MAX(n/image.size.width,n/image.size.height);
+        UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat]; format.scale=1; format.opaque=YES;
+        UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(n,n) format:format];
+        UIImage *icon=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context){
+            [UIColor.whiteColor setFill]; [context fillRect:CGRectMake(0,0,n,n)];
+            CGFloat w=image.size.width*scale,h=image.size.height*scale;
+            [image drawInRect:CGRectMake((n-w)/2,(n-h)/2,w,h)];
+        }];
+        NSData *png=UIImagePNGRepresentation(icon); if (!png) { self.logView.text=L(@"Invalid image"); return; }
+        icons[name]=[png base64EncodedStringWithOptions:0];
+    }
+    NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"icons"]=icons;
+    if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid image"); return; }
+    self.projectSettings=settings; if ([self saveProject]) self.logView.text=L(@"Icon saved");
+    self.exportFiles=nil; self.exportButton.enabled=NO;
+}
+- (NSURL *)historyRoot {
+    NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    return [base URLByAppendingPathComponent:@"BuildHistory" isDirectory:YES];
+}
+- (void)recordBuild:(NSString *)log name:(NSString *)name started:(NSDate *)started root:(NSURL *)root {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr]) return;
+    NSDictionary *record=@{@"date":@([started timeIntervalSince1970]),@"name":name ?: @"Build",@"success":@([log hasPrefix:@"PASS:"]),@"log":log.length>1000000 ? [log substringToIndex:1000000] : log};
+    NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:nullptr];
+    NSURL *file=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"%020.3f-%@.json",started.timeIntervalSince1970,NSUUID.UUID.UUIDString]];
+    if (![data writeToURL:file options:NSDataWritingAtomic error:nullptr]) return;
+    NSArray *files=[[fm contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr] sortedArrayUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){return [b.lastPathComponent compare:a.lastPathComponent];}];
+    for (NSUInteger i=30;i<files.count;i++) [fm removeItemAtURL:files[i] error:nullptr];
+}
+- (void)showHistory:(UIButton *)sender {
+    NSArray *files=[[NSFileManager.defaultManager contentsOfDirectoryAtURL:[self historyRoot] includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr] sortedArrayUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){return [b.lastPathComponent compare:a.lastPathComponent];}];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Build history") message:files.count ? nil : L(@"No builds yet") preferredStyle:UIAlertControllerStyleActionSheet];
+    NSDateFormatter *date=[NSDateFormatter new]; date.dateStyle=NSDateFormatterShortStyle; date.timeStyle=NSDateFormatterShortStyle;
+    for (NSURL *file in files) {
+        NSData *data=[NSData dataWithContentsOfURL:file];
+        id entry=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+        if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"log"] isKindOfClass:NSString.class]) continue;
+        NSString *title=[NSString stringWithFormat:@"%@ %@ · %@",[entry[@"success"] boolValue] ? @"PASS" : @"FAIL",entry[@"name"],[date stringFromDate:[NSDate dateWithTimeIntervalSince1970:[entry[@"date"] doubleValue]]]];
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+            UIViewController *vc=[UIViewController new]; vc.view.backgroundColor=UIColor.systemBackgroundColor;
+            UITextView *log=[UITextView new]; log.editable=NO; log.text=entry[@"log"]; log.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+            log.translatesAutoresizingMaskIntoConstraints=NO; [vc.view addSubview:log]; UILayoutGuide *g=vc.view.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[[log.topAnchor constraintEqualToAnchor:g.topAnchor],[log.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[log.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[log.trailingAnchor constraintEqualToAnchor:g.trailingAnchor]]];
+            vc.title=L(@"Build history");
+            vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
+            [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:nil];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)closeHistory:(id)sender { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)shareFiles:(UIButton *)sender {
     if (!self.exportFiles.count) return;
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:self.exportFiles applicationActivities:nil];
