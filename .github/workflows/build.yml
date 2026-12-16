@@ -1,10 +1,11 @@
-name: Baseline v4.0 Local UIKit IPA
+name: Baseline v4.1 SDK Manager
 on:
   workflow_dispatch:
   push:
     paths:
       - 'Sources/**'
       - 'Scripts/**'
+      - 'Tests/**'
       - '.github/workflows/build.yml'
 permissions:
   contents: read
@@ -20,6 +21,9 @@ jobs:
       BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v4
+      - name: Test SDK archive extraction on macOS
+        timeout-minutes: 5
+        run: bash Tests/test-sdk-archive.sh
       - name: Prepare build tools (no Homebrew)
         id: tools
         timeout-minutes: 5
