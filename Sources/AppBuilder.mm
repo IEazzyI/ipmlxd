@@ -141,7 +141,9 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
             if (w!=[sizes[name] unsignedIntValue] || h!=w) return NO;
         }
     }
-    return YES;
+    // Settings also travel in project ZIP; keep their serialized size within the importer limit.
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nullptr];
+    return encoded && encoded.length<=4*1024*1024;
 }
 BOOL ProjectFileNameValid(NSString *name) {
     if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
