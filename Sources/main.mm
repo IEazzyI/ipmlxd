@@ -246,6 +246,15 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"No build issues": @"Нет ошибок в последней сборке",
             @"Source format is available for C, C++ and Objective-C.": @"Форматирование доступно для C, C++ и Objective-C.",
             @"New from template": @"Новый по шаблону",
+            @"Create project": @"Создать проект",
+            @"Delete project": @"Удалить проект",
+            @"No saved projects": @"Нет сохранённых проектов",
+            @"Choose a project to delete": @"Выберите проект для удаления",
+            @"Delete project permanently?": @"Удалить проект навсегда?",
+            @"All source files and settings of this project will be deleted.": @"Все исходники и настройки этого проекта будут удалены.",
+            @"Project deleted: ": @"Проект удалён: ",
+            @"Cannot delete project": @"Не удалось удалить проект",
+            @"Project no longer exists or is not a local project.": @"Проект не существует или не является локальным проектом.",
             @"Blank UIKit": @"Пустой UIKit",
             @"Counter": @"Счётчик",
             @"Build configuration": @"Конфигурация сборки",
@@ -433,6 +442,9 @@ static NSString *L(NSString *english) {
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UILabel *projectLabel;
 @property (nonatomic, strong) UIStackView *projectBar;
+@property (nonatomic, strong) UIButton *newProjectButton;
+@property (nonatomic, strong) UIButton *deleteProjectButton;
+@property (nonatomic, copy) NSString *blankUIKitSource;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *languageButton;
 @property (nonatomic, strong) UIButton *findButton;
@@ -862,7 +874,8 @@ static NSString *L(NSString *english) {
     self.sdkProgressPanel.hidden = YES;
     [self.sdkProgressPanel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     [self.sdkProgressPanel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    self.projectSources = [@{@"main.m":self.drafts[5]} mutableCopy];
+    self.blankUIKitSource=[self.drafts[5] copy];
+    self.projectSources = [@{@"main.m":self.blankUIKitSource} mutableCopy];
     self.projectSettings = DefaultProjectSettings();
     self.currentFile = @"main.m";
     self.projectLabel = [UILabel new]; self.projectLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
@@ -873,8 +886,27 @@ static NSString *L(NSString *english) {
     self.settingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
     [self.settingsButton addTarget:self action:@selector(editProjectSettings:) forControlEvents:UIControlEventTouchUpInside];
-    self.projectBar = [[UIStackView alloc] initWithArrangedSubviews:@[self.projectLabel,self.fileButton,self.settingsButton]];
-    self.projectBar.axis=UILayoutConstraintAxisHorizontal; self.projectBar.spacing=10; self.projectBar.alignment=UIStackViewAlignmentCenter;
+    UIStackView *projectInfo=[[UIStackView alloc] initWithArrangedSubviews:@[self.projectLabel,self.fileButton,self.settingsButton]];
+    projectInfo.axis=UILayoutConstraintAxisHorizontal; projectInfo.spacing=10; projectInfo.alignment=UIStackViewAlignmentCenter;
+    self.newProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.newProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
+    [self.newProjectButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
+    [self.newProjectButton addTarget:self action:@selector(newProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
+    self.deleteProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
+    [self.deleteProjectButton setImage:[UIImage systemImageNamed:@"trash"] forState:UIControlStateNormal];
+    self.deleteProjectButton.tintColor=UIColor.systemRedColor;
+    [self.deleteProjectButton addTarget:self action:@selector(deleteProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
+    for(UIButton *button in @[self.newProjectButton,self.deleteProjectButton]) {
+        button.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        button.titleLabel.adjustsFontSizeToFitWidth=YES;
+        button.titleLabel.minimumScaleFactor=0.75;
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:36].active=YES;
+    }
+    UIStackView *management=[[UIStackView alloc] initWithArrangedSubviews:@[self.newProjectButton,self.deleteProjectButton]];
+    management.axis=UILayoutConstraintAxisHorizontal; management.distribution=UIStackViewDistributionFillEqually; management.spacing=8;
+    self.projectBar=[[UIStackView alloc] initWithArrangedSubviews:@[projectInfo,management]];
+    self.projectBar.axis=UILayoutConstraintAxisVertical; self.projectBar.spacing=2; self.projectBar.alignment=UIStackViewAlignmentFill;
     [self.projectLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     self.projectBar.hidden=YES;
     self.sourceLabel = [UILabel new]; self.sourceLabel.text = @"main.c"; self.sourceLabel.font = [UIFont systemFontOfSize:12]; self.sourceLabel.hidden = YES;
@@ -910,6 +942,8 @@ static NSString *L(NSString *english) {
     [self.languageButton setTitle:RussianUI() ? @"RU" : @"EN" forState:UIControlStateNormal];
     self.languageButton.accessibilityLabel = L(@"Language");
     [self refreshSDKButton];
+    [self.newProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
+    [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
     self.findButton.accessibilityLabel = L(@"Find / replace");
@@ -977,6 +1011,7 @@ static NSString *L(NSString *english) {
     self.buildIssues=nil; [self highlight:self.editor]; [self highlight:self.helper];
     self.toolsButton.enabled=NO;
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
+    self.newProjectButton.enabled=NO; self.deleteProjectButton.enabled=NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.mode.enabled = NO; self.editor.editable = NO; self.helper.editable = NO;
@@ -1011,6 +1046,7 @@ static NSString *L(NSString *english) {
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.mode.enabled = YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
+                self.newProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = files.count > 0;
                 [self refreshUndo];
             });
@@ -1057,6 +1093,7 @@ static NSString *L(NSString *english) {
     }
     self.runButton.enabled = !busy; self.mode.enabled = !busy; self.toolsButton.enabled=!busy;
     self.projectsButton.enabled = !busy;
+    self.newProjectButton.enabled=!busy; self.deleteProjectButton.enabled=!busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
     [self refreshUndo];
@@ -1341,12 +1378,111 @@ static NSString *L(NSString *english) {
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
     self.exportFiles=nil; self.exportButton.enabled=NO;
 }
+- (BOOL)isManagedProjectFolder:(NSURL *)folder {
+    if (!folder.isFileURL || !folder.lastPathComponent.length || [folder.lastPathComponent hasPrefix:@"."]) return NO;
+    // Restrict deletion to real direct children of either known project root.
+    NSString *parent=folder.URLByDeletingLastPathComponent.URLByStandardizingPath.path;
+    BOOL allowed=NO;
+    for(NSURL *root in [self projectRoots]) {
+        if ([parent isEqualToString:root.URLByStandardizingPath.path]) { allowed=YES; break; }
+    }
+    if(!allowed) return NO;
+    NSNumber *directory=nil,*symlink=nil,*parentLink=nil,*mainRegular=nil,*mainLink=nil;
+    if(![folder getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr] ||
+       ![folder getResourceValue:&symlink forKey:NSURLIsSymbolicLinkKey error:nullptr] ||
+       ![folder.URLByDeletingLastPathComponent getResourceValue:&parentLink forKey:NSURLIsSymbolicLinkKey error:nullptr] ||
+       !directory.boolValue || symlink.boolValue || parentLink.boolValue) return NO;
+    NSURL *mainFile=[folder URLByAppendingPathComponent:@"main.m"];
+    return [mainFile getResourceValue:&mainRegular forKey:NSURLIsRegularFileKey error:nullptr] &&
+           [mainFile getResourceValue:&mainLink forKey:NSURLIsSymbolicLinkKey error:nullptr] &&
+           mainRegular.boolValue && !mainLink.boolValue;
+}
+- (void)newProjectTapped:(UIButton *)sender {
+    if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling || self.presentedViewController) return;
+    [self hideCodeKeyboard:nil];
+    [self createTemplate:@"Blank UIKit"];
+}
+- (void)deleteProjectTapped:(UIButton *)sender {
+    if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling) return;
+    [self hideCodeKeyboard:nil];
+    [self captureProjectEdit];
+    if(![self saveProject]) return;
+    NSMutableArray<NSURL *> *folders=[NSMutableArray array];
+    for(NSURL *root in [self projectRoots]) {
+        for(NSURL *folder in [NSFileManager.defaultManager contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
+            if([self isManagedProjectFolder:folder]) [folders addObject:folder];
+        }
+    }
+    [folders sortUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){
+        NSComparisonResult order=[a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+        return order==NSOrderedSame ? [a.path compare:b.path] : order;
+    }];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Delete project")
+        message:L(folders.count ? @"Choose a project to delete" : @"No saved projects")
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    for(NSURL *folder in folders) {
+        NSString *title=folder.lastPathComponent;
+        if([folder.URLByDeletingLastPathComponent.lastPathComponent isEqualToString:@"Проекты"])
+            title=[title stringByAppendingString:@" (Проекты)"];
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+            [self confirmProjectDeletion:folder];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    UIView *anchor=sender.window ? sender : self.projectsButton;
+    menu.popoverPresentationController.sourceView=anchor;
+    menu.popoverPresentationController.sourceRect=anchor.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)confirmProjectDeletion:(NSURL *)folder {
+    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:L(@"Delete project permanently?")
+        message:[NSString stringWithFormat:@"%@ (%@)\n\n%@",folder.lastPathComponent,folder.URLByDeletingLastPathComponent.lastPathComponent,L(@"All source files and settings of this project will be deleted.")]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        [self deleteManagedProject:folder];
+    }]];
+    [self presentViewController:confirm animated:YES completion:nil];
+}
+- (void)deleteManagedProject:(NSURL *)folder {
+    if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling) return;
+    if(![self isManagedProjectFolder:folder]) {
+        self.logView.text=L(@"Project no longer exists or is not a local project."); return;
+    }
+    BOOL current=self.projectURL && [self.projectURL.URLByStandardizingPath.path isEqualToString:folder.URLByStandardizingPath.path];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
+    // Rename first inside the same root: the project disappears atomically from the list.
+    NSURL *removed=[folder.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+        [@".deleted-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSError *error=nil;
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if(![fm moveItemAtURL:folder toURL:removed error:&error]) {
+        self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Cannot delete project"),error.localizedDescription]; return;
+    }
+    if(current) {
+        self.projectURL=nil;
+        self.projectSources=[@{@"main.m":self.blankUIKitSource} mutableCopy];
+        self.projectSettings=DefaultProjectSettings(); self.currentFile=@"main.m";
+        self.drafts[5]=self.blankUIKitSource; self.buildIssues=nil;
+        [self activateUIKitFile:@"main.m"];
+        [self rememberProjectSession]; [self saveProject]; [self refreshUndo];
+    }
+    error=nil;
+    if(![fm removeItemAtURL:removed error:&error]) {
+        self.logView.text=[NSString stringWithFormat:@"%@: %@ (%@)",L(@"Cannot delete project"),error.localizedDescription,removed.lastPathComponent];return;
+    }
+    self.logView.text=[L(@"Project deleted: ") stringByAppendingString:folder.lastPathComponent];
+}
 - (void)projects:(UIButton *)sender {
     [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
     NSURL *root=[self projectRoot];
     NSError *error=nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Create project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self createTemplate:@"Blank UIKit"]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Delete project") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self deleteProjectTapped:self.projectsButton]; });
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"New from template") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showTemplates]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Import GitHub Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self githubImport]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
@@ -1802,7 +1938,7 @@ static NSString *L(NSString *english) {
         [self captureProjectEdit]; if(![self saveProject]) return;
         NSURL *root=[self projectRoot],*folder=[root URLByAppendingPathComponent:name isDirectory:YES]; NSFileManager *fm=NSFileManager.defaultManager;
         if(![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr] || [fm fileExistsAtPath:folder.path] || ![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) {self.logView.text=L(@"Invalid or duplicate file");return;}
-        NSString *source=self.drafts[5];
+        NSString *source=self.blankUIKitSource;
         if ([kind isEqual:@"Counter"]) source=@"#import <UIKit/UIKit.h>\n@interface DemoDelegate : UIResponder <UIApplicationDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@property(nonatomic,strong) UIButton *button;\n@property(nonatomic) NSInteger count;\n@end\n@implementation DemoDelegate\n- (void)increment:(UIButton *)sender { self.count++; [sender setTitle:[NSString stringWithFormat:@\"Count: %ld\",(long)self.count] forState:UIControlStateNormal]; }\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {\n    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];\n    UIViewController *vc=[UIViewController new]; vc.view.backgroundColor=UIColor.systemBackgroundColor;\n    self.button=[UIButton buttonWithType:UIButtonTypeSystem]; self.button.translatesAutoresizingMaskIntoConstraints=NO;\n    [self.button setTitle:@\"Count: 0\" forState:UIControlStateNormal]; [self.button addTarget:self action:@selector(increment:) forControlEvents:UIControlEventTouchUpInside];\n    [vc.view addSubview:self.button]; [NSLayoutConstraint activateConstraints:@[[self.button.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[self.button.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor]]];\n    self.window.rootViewController=vc; [self.window makeKeyAndVisible]; return YES;\n}\n@end\nint main(int argc,char **argv){ @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(DemoDelegate.class)); } }\n";
         NSURL *previous=self.projectURL; NSMutableDictionary *oldSources=self.projectSources; NSDictionary *oldSettings=self.projectSettings; NSString *oldFile=self.currentFile;
         NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy]; settings[@"name"]=name;
