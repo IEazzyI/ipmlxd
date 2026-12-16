@@ -1,4 +1,4 @@
-name: ipmlxd v6.0 - Mobile IDE Redesign
+name: ipmlxd v6.1 - Portrait IDE
 on:
   workflow_dispatch:
     inputs:
