@@ -121,7 +121,8 @@ static NSString *BridgeScript(void){
 @property(nonatomic,copy) NSDictionary *(^stateProvider)(void);
 @property(nonatomic,copy) void (^toolHandler)(NSDictionary *,NSString *,void(^)(NSDictionary *));
 @property(nonatomic) BOOL closed;
-@property(nonatomic,strong) UITextView *transcript;
+@property(nonatomic,strong) UIScrollView *transcript;
+@property(nonatomic,strong) UIStackView *bubbles;
 @property(nonatomic,strong) UITextView *composer;
 @property(nonatomic,strong) UIButton *modelButton;
 @property(nonatomic,strong) UIButton *sendButton;
@@ -141,21 +142,38 @@ static NSString *BridgeScript(void){
     UIButton *clear=[UIButton buttonWithType:UIButtonTypeSystem];[clear setTitle:@"Новый чат" forState:UIControlStateNormal];[clear addTarget:self action:@selector(clearChat) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *top=[[UIStackView alloc] initWithArrangedSubviews:@[key,self.contextButton,clear]];top.distribution=UIStackViewDistributionFillEqually;
     self.modelButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.modelButton setTitle:@"Выбрать модель" forState:UIControlStateNormal];[self.modelButton addTarget:self action:@selector(loadModels) forControlEvents:UIControlEventTouchUpInside];
-    self.transcript=[UITextView new];self.transcript.editable=NO;self.transcript.font=[UIFont systemFontOfSize:16];self.transcript.text=@"ipmlxd AI\\nПодключите API и выберите модель.";
-    self.composer=[UITextView new];self.composer.font=[UIFont systemFontOfSize:16];self.composer.backgroundColor=UIColor.secondarySystemBackgroundColor;self.composer.layer.cornerRadius=12;
-    [self.composer.heightAnchor constraintEqualToConstant:76].active=YES;
-    self.sendButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.sendButton setTitle:@"Отправить" forState:UIControlStateNormal];[self.sendButton addTarget:self action:@selector(sendMessage) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,self.transcript,self.composer,self.sendButton]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+    self.view.backgroundColor=[UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:1];
+    self.transcript=[UIScrollView new];self.transcript.alwaysBounceVertical=YES;self.transcript.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
+    self.bubbles=[UIStackView new];self.bubbles.axis=UILayoutConstraintAxisVertical;self.bubbles.spacing=10;self.bubbles.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.transcript addSubview:self.bubbles];
+    [NSLayoutConstraint activateConstraints:@[[self.bubbles.topAnchor constraintEqualToAnchor:self.transcript.contentLayoutGuide.topAnchor constant:12],[self.bubbles.bottomAnchor constraintEqualToAnchor:self.transcript.contentLayoutGuide.bottomAnchor constant:-12],[self.bubbles.leadingAnchor constraintEqualToAnchor:self.transcript.contentLayoutGuide.leadingAnchor constant:8],[self.bubbles.trailingAnchor constraintEqualToAnchor:self.transcript.contentLayoutGuide.trailingAnchor constant:-8],[self.bubbles.widthAnchor constraintEqualToAnchor:self.transcript.frameLayoutGuide.widthAnchor constant:-16]]];
+    self.composer=[UITextView new];self.composer.font=[UIFont systemFontOfSize:16];self.composer.textColor=UIColor.whiteColor;self.composer.backgroundColor=[UIColor colorWithRed:0.13 green:0.16 blue:0.22 alpha:1];self.composer.layer.cornerRadius=22;self.composer.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
+    [self.composer.heightAnchor constraintEqualToConstant:48].active=YES;
+    self.sendButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.sendButton setImage:[UIImage systemImageNamed:@"arrow.up"] forState:UIControlStateNormal];self.sendButton.tintColor=UIColor.whiteColor;self.sendButton.backgroundColor=[UIColor colorWithRed:0.24 green:0.48 blue:0.86 alpha:1];self.sendButton.layer.cornerRadius=22;self.sendButton.accessibilityLabel=@"Отправить";[self.sendButton addTarget:self action:@selector(sendMessage) forControlEvents:UIControlEventTouchUpInside];
+    [self.sendButton.widthAnchor constraintEqualToConstant:44].active=YES;[self.sendButton.heightAnchor constraintEqualToConstant:44].active=YES;
+    UIStackView *input=[[UIStackView alloc] initWithArrangedSubviews:@[self.composer,self.sendButton]];input.spacing=8;input.alignment=UIStackViewAlignmentCenter;
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,self.transcript,input]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=6;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],[stack.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-8],[stack.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8],[top.heightAnchor constraintEqualToConstant:40],[self.modelButton.heightAnchor constraintEqualToConstant:40],[self.sendButton.heightAnchor constraintEqualToConstant:44]]];
+    NSLayoutConstraint *bottom=[stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8];bottom.priority=UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:10],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-10],bottom,[stack.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8],[top.heightAnchor constraintEqualToConstant:36],[self.modelButton.heightAnchor constraintEqualToConstant:34]]];
+    [self appendText:@"ipmlxd AI — выберите модель и напишите задачу."];
     self.model= [NSUserDefaults.standardUserDefaults stringForKey:@"NativeAIModel"];
     if(self.model.length)[self.modelButton setTitle:self.model forState:UIControlStateNormal];
 }
 - (void)appendText:(NSString *)value{
-    self.transcript.text=[self.transcript.text stringByAppendingFormat:@"\\n\\n%@",value ?: @""];
-    [self.transcript scrollRangeToVisible:NSMakeRange(self.transcript.text.length,0)];
+    BOOL outgoing=[value hasPrefix:@"Вы: "],incoming=[value hasPrefix:@"ИИ: "];
+    NSString *body=(outgoing||incoming)?[value substringFromIndex:4]:value;
+    UIView *row=[UIView new],*bubble=[UIView new];bubble.translatesAutoresizingMaskIntoConstraints=NO;bubble.layer.cornerRadius=17;
+    bubble.backgroundColor=outgoing?[UIColor colorWithRed:0.19 green:0.35 blue:0.58 alpha:1]:[UIColor colorWithRed:0.13 green:0.17 blue:0.24 alpha:1];
+    UILabel *label=[UILabel new];label.numberOfLines=0;label.font=[UIFont systemFontOfSize:16];label.textColor=UIColor.whiteColor;label.text=body ?: @"";
+    UILabel *time=[UILabel new];time.font=[UIFont systemFontOfSize:10];time.textColor=[UIColor colorWithWhite:0.85 alpha:0.8];time.textAlignment=NSTextAlignmentRight;
+    NSDateFormatter *fmt=[NSDateFormatter new];fmt.dateFormat=@"HH:mm";time.text=[fmt stringFromDate:[NSDate date]];
+    UIStackView *content=[[UIStackView alloc] initWithArrangedSubviews:@[label,time]];content.axis=UILayoutConstraintAxisVertical;content.spacing=3;content.translatesAutoresizingMaskIntoConstraints=NO;
+    [row addSubview:bubble];[bubble addSubview:content];[self.bubbles addArrangedSubview:row];
+    [NSLayoutConstraint activateConstraints:@[[bubble.topAnchor constraintEqualToAnchor:row.topAnchor],[bubble.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],[bubble.widthAnchor constraintLessThanOrEqualToAnchor:row.widthAnchor multiplier:0.88],outgoing?[bubble.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]:[bubble.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],[content.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:9],[content.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-7],[content.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:12],[content.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-12]]];
+    [self.view layoutIfNeeded];CGFloat y=MAX(0,self.transcript.contentSize.height-self.transcript.bounds.size.height);[self.transcript setContentOffset:CGPointMake(0,y) animated:YES];
 }
-- (void)clearChat{if(self.agentBusy)return;[self.history removeAllObjects];self.transcript.text=@"Новый чат";}
+- (void)clearChat{if(self.agentBusy || !self.sendButton.enabled)return;[self.history removeAllObjects];for(UIView *v in [self.bubbles.arrangedSubviews copy]){[self.bubbles removeArrangedSubview:v];[v removeFromSuperview];}[self appendText:@"Новый чат"];}
 - (void)editKey{
     if(self.agentBusy)return;
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"API-ключ" message:@"TokenFast определяется по префиксу tk_live. Другие провайдеры пока не подключены." preferredStyle:UIAlertControllerStyleAlert];
