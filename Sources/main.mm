@@ -1405,6 +1405,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSDictionary *)aiReadSources:(NSString *)pid {
     if([pid isEqual:[self aiProjectID]] && self.activeMode==5)return [self.projectSources copy];
     NSURL *folder=[self aiProjectFolders][pid];if(!folder)return nil;
+    return [self aiReadFolderSources:folder];
+}
+- (NSDictionary *)aiReadFolderSources:(NSURL *)folder {
     NSMutableDictionary *files=[NSMutableDictionary dictionary];NSUInteger total=0;
     for(NSURL *url in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
         NSString *name=url.lastPathComponent;if(!ProjectFileNameValid(name))continue;
@@ -1429,11 +1432,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (BOOL)aiWriteSnapshot:(NSDictionary *)sources settings:(NSDictionary *)settings toFolder:(NSURL *)folder error:(NSError **)error {
     for(NSString *name in sources){
         NSURL *url=[folder URLByAppendingPathComponent:name];
-        if([NSFileManager.defaultManager fileExistsAtPath:url.path] && ![self aiRegularFile:url])return NO;
+        NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nullptr];
+        if(attrs && (![attrs[NSFileType] isEqual:NSFileTypeRegular] || ![self aiRegularFile:url]))return NO;
         if(![sources[name] writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:error])return NO;
     }
     NSURL *meta=[folder URLByAppendingPathComponent:@"project.json"];
-    if([NSFileManager.defaultManager fileExistsAtPath:meta.path] && ![self aiRegularFile:meta])return NO;
+    NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:meta.path error:nullptr];
+    if(attrs && (![attrs[NSFileType] isEqual:NSFileTypeRegular] || ![self aiRegularFile:meta]))return NO;
     NSData *json=[NSJSONSerialization dataWithJSONObject:settings options:NSJSONWritingPrettyPrinted error:error];
     return json && [json writeToURL:meta options:NSDataWritingAtomic error:error];
 }
@@ -1444,7 +1449,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.projectURL){
         NSURL *folder=self.projectURL;
         if(![self isManagedProjectFolder:folder])return [self aiResult:NO summary:@"Unsafe or missing project folder" data:nil];
-        for(NSString *name in self.projectSources)if(![self aiRegularFile:[folder URLByAppendingPathComponent:name]])return [self aiResult:NO summary:@"Source on disk changed or is not a regular file" data:nil];
+        NSDictionary *disk=[self aiReadFolderSources:folder];
+        if(![disk isEqualToDictionary:self.projectSources])return [self aiResult:NO summary:@"Source on disk changed; reopen project before editing" data:nil];
         NSURL *root=folder.URLByDeletingLastPathComponent;
         NSString *uuid=NSUUID.UUID.UUIDString;
         NSURL *stage=[root URLByAppendingPathComponent:[@".ai-stage-" stringByAppendingString:uuid] isDirectory:YES];
@@ -1473,6 +1479,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         backupName=backup.lastPathComponent;
     }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
+    if(backupName.length){
+        NSMutableDictionary *backups=[[NSUserDefaults.standardUserDefaults dictionaryForKey:@"IDEAILastBackups"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        backups[[self aiProjectID]]=backupName;
+        [NSUserDefaults.standardUserDefaults setObject:backups forKey:@"IDEAILastBackups"];
+    }
     self.projectSources=[sources mutableCopy];self.projectSettings=[settings copy];self.buildIssues=nil;
     [self invalidateBuildExport];[self showProjectFile:file];[self rememberProjectSession];
     self.logView.text=@"AI: project changes saved. Rebuild required.";
@@ -1515,7 +1526,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if([op isEqual:@"read_log"]){
         NSString *log=self.logView.text ?: @"";
-        if(log.length>16000)log=[log substringFromIndex:log.length-16000];
+        if(log.length>16000)log=[log substringWithRange:[log rangeOfComposedCharacterSequencesForRange:NSMakeRange(log.length-16000,16000)]];
         done([self aiResult:YES summary:@"Read current build log" data:@{@"log":log}]);return;
     }
     if(!self.editor.editable || self.sdkInstalling || self.signingBusy || !self.projectsButton.enabled){
@@ -1525,7 +1536,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSURL *folder=[self aiProjectFolders][pid];
         if(!folder){done([self aiResult:NO summary:@"Project not found" data:nil]);return;}
         [self aiConfirm:[NSString stringWithFormat:@"Открыть проект %@?",pid] revision:revision operation:^{
-            if(![self isManagedProjectFolder:folder] || ![self saveProject] || ![self openProjectAtURL:folder file:@"main.m"]){
+            NSURL *meta=[folder URLByAppendingPathComponent:@"project.json"];
+            NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:meta.path error:nullptr];
+            if(![self isManagedProjectFolder:folder] || ![self aiReadFolderSources:folder] ||
+                (attrs && (![self aiRegularFile:meta] || [attrs[NSFileSize] unsignedLongLongValue]>4*1024*1024)) ||
+                ![self saveProject] || ![self openProjectAtURL:folder file:@"main.m"]){
                 done([self aiResult:NO summary:@"Could not open project" data:nil]);return;
             }
             self.workspaceTab=5;[self refreshWorkspaceVisibility];
@@ -1555,6 +1570,31 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if(self.activeMode!=5 || ![pid isEqual:active] || !active.length){
         done([self aiResult:NO summary:@"Select the target UIKit project first" data:nil]);return;
+    }
+    if([op isEqual:@"undo_last"]){
+        NSString *backup=AIString([NSUserDefaults.standardUserDefaults dictionaryForKey:@"IDEAILastBackups"][active]);
+        NSDictionary *sources=nil,*settings=nil;
+        if(self.projectURL && [backup hasPrefix:@".ai-backup-"] && [backup isEqual:backup.lastPathComponent] && [[NSUUID alloc] initWithUUIDString:[backup substringFromIndex:11]]){
+            NSURL *folder=[self.projectURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:backup isDirectory:YES];
+            NSNumber *link=nil,*directory=nil;
+            if([folder getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nullptr] && !link.boolValue &&
+               [folder getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr] && directory.boolValue){
+                sources=[self aiReadFolderSources:folder];NSURL *meta=[folder URLByAppendingPathComponent:@"project.json"];
+                NSNumber *size=nil;
+                if([self aiRegularFile:meta] && [meta getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] && size.unsignedLongLongValue<=4*1024*1024){
+                    NSData *data=[NSData dataWithContentsOfURL:meta];if(data)settings=AIDictionary([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]);
+                }
+            }
+        }else if(!self.projectURL && [backup isEqual:@"AI-draft-backup.json"]){
+            NSURL *url=[[self draftURL].URLByDeletingLastPathComponent URLByAppendingPathComponent:backup];
+            NSNumber *size=nil;
+            if([self aiRegularFile:url] && [url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] && size.unsignedLongLongValue<=80*1024*1024){
+                NSData *data=[NSData dataWithContentsOfURL:url];NSDictionary *doc=data?AIDictionary([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]):nil;
+                sources=AIDictionary(doc[@"sources"]);settings=AIDictionary(doc[@"settings"]);
+            }
+        }
+        if(![self aiValidateSources:sources] || !ProjectSettingsValid(settings)){done([self aiResult:NO summary:@"No valid last AI backup for this project" data:nil]);return;}
+        [self aiConfirm:[NSString stringWithFormat:@"Восстановить %@ из последней резервной копии ИИ? Текущее состояние также будет сохранено.",active] revision:revision operation:^{done([self aiCommitSources:sources settings:settings]);} done:done];return;
     }
     if([op isEqual:@"build"]){
         if(!self.runButton.enabled || !SDKIsValid(self.sdkURL)){done([self aiResult:NO summary:@"SDK missing or build unavailable" data:nil]);return;}
@@ -2573,7 +2613,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
                 if(self.aiBuildCompletion){void(^complete)(NSDictionary *)=self.aiBuildCompletion;self.aiBuildCompletion=nil;
                     BOOL ok=[result hasPrefix:@"PASS:"] && [self unsignedBuildIPA]!=nil;
-                    NSString *tail=result.length>16000?[result substringFromIndex:result.length-16000]:result;
+                    NSString *tail=result.length>16000?[result substringWithRange:[result rangeOfComposedCharacterSequencesForRange:NSMakeRange(result.length-16000,16000)]]:result;
                     complete([self aiResult:YES summary:ok?@"Build succeeded":@"Build failed; inspect log" data:@{@"build_success":@(ok),@"log":tail ?: @"",@"ipa_ready":@(ok)}]);
                 }
             });
