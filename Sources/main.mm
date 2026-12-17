@@ -26,7 +26,8 @@ extern NSString *SignGeneratedIPA(NSURL *,NSURL *,NSData *,NSData *,NSString *,N
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
 extern NSString *BuildUIKitIPA(NSString *, NSURL *, NSURL *);
-extern NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *, NSURL *);
+extern NSDictionary *AnalyzeObjectiveCProject(NSDictionary<NSString *,NSString *> *,NSDictionary *,NSURL *,NSDictionary *);
+extern void ResetObjectiveCBuildCache(void);
 extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictionary *, NSURL *, NSURL *);
 extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
@@ -1048,6 +1049,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic, strong) NSURL *projectURL;
 @property (nonatomic) BOOL initializingProjectSession;
 @property (nonatomic) BOOL objectiveCChecking;
+@property (nonatomic) BOOL liveObjectiveCChecking;
+@property (nonatomic,copy) NSDictionary *objectiveCAnalysis;
+@property (nonatomic,copy) NSDictionary *objectiveCAnalyzedSources;
+@property (nonatomic,copy) NSDictionary *objectiveCAnalyzedSettings;
+@property (nonatomic,copy) NSString *objectiveCAnalyzedProject;
 @property (nonatomic, strong) UIDocumentInteractionController *resourcePreviewController;
 @property (nonatomic, strong) NSURL *resourcePreviewFolder;
 @property (nonatomic, copy) NSString *sourceImportGroup;
@@ -2004,6 +2010,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Добавить в проект",@"Add to project") message:nil preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"New source file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self addSourceTapped:self.navigatorAdd];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новый класс Objective-C",@"New Objective-C class") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self chooseSourceFolder:@"" title:AIText(@"Папка класса",@"Class folder") completion:^(NSString *group){[self createObjectiveCClassInGroup:group];}];}]];
+    for(NSString *kind in @[@"Protocol",@"Category"])[m addAction:[EditorFlatAction actionWithTitle:[kind isEqual:@"Protocol"]?AIText(@"Новый протокол",@"New protocol"):AIText(@"Новая категория",@"New category") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self chooseSourceFolder:@"" title:kind completion:^(NSString *group){[self createObjectiveCDeclaration:kind group:group];}];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новая группа",@"New group") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:nil parent:@""];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Import local sources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:6];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:5];}]];
@@ -2094,10 +2101,17 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self captureProjectEdit];if(![self saveProject])return;[self.openSourceTabs removeObject:file];[self refreshSourceTabs];
     if([self.currentFile isEqualToString:file]){NSString *next=self.openSourceTabs.lastObject;if(!next){[self selectWorkspaceTab:1];return;}[self showProjectFile:next];}
 }
+- (NSArray *)counterpartFiles:(NSString *)file {
+    if(!file.length)return @[];
+    NSMutableArray *result=[NSMutableArray array];
+    for(NSString *ext in @[@"h",@"hpp",@"m",@"mm"]){NSString *other=[file.stringByDeletingPathExtension stringByAppendingPathExtension:ext];if(![other isEqual:file] && self.projectSources[other])[result addObject:other];}
+    return result;
+}
 - (void)showSourceActions:(NSString *)file {
     if(!self.projectSources[file])return;
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:file message:nil preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Открыть",@"Open") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self openSourceFromNavigator:file];}]];
+    for(NSString *other in [self counterpartFiles:file])[m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@: %@",AIText(@"Связанный файл",@"Related file"),other] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self openSourceFromNavigator:other];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Дублировать файл",@"Duplicate file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self duplicateSource:file];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Переместить в группу",@"Move to group") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self moveSourceToGroup:file];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Копировать имя",@"Copy filename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){UIPasteboard.generalPasteboard.string=file;}]];
@@ -2145,10 +2159,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendTreeRow:L(@"Source group") icon:@"folder.fill" depth:1 node:@"sources" selected:NO action:nil];
     if([self.expandedNodes containsObject:@"sources"]) {
         [self appendSourceGroupChildren:@"" depth:2];NSDictionary *groupMap=[self sourceGroupMap];
-        for(NSString *ext in @[@"m",@"h"]) {
+        for(NSString *ext in @[@"m",@"mm",@"h",@"hpp"]) {
             NSString *node=[@"sources." stringByAppendingString:ext];NSMutableArray *files=[NSMutableArray array];
             for(NSString *file in keys) if(![groupMap[file] length] && [file.pathExtension.lowercaseString isEqualToString:ext]) [files addObject:file];
-            NSString *group=[ext isEqualToString:@"m"] ? @"Objective-C (.m)" : L(@"Header group");
+            NSString *group=[ext isEqualToString:@"m"] ? @"Objective-C (.m)" : [ext isEqual:@"mm"]?@"Objective-C++ (.mm)": [ext isEqual:@"hpp"]?@"C++ (.hpp)":L(@"Header group");
             [self appendTreeRow:[NSString stringWithFormat:@"%@ (%lu)",group,(unsigned long)files.count] icon:@"folder.fill" depth:2 node:node selected:NO action:nil];
             if(![self.expandedNodes containsObject:node]) continue;
             if(!files.count) [self appendTreeRow:L(@"No files") icon:@"doc" depth:3 node:nil selected:NO action:nil];
@@ -2380,6 +2394,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }];
     [self appendPreference:self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK" value:L(self.activeMode>=6 ? (SwiftSDKReady([self activeSwiftSDK]) ? @"Installed" : @"Not installed") : (self.sdkURL ? @"Installed" : @"Not installed")) icon:@"shippingbox" enabled:self.sdkButton.enabled action:^(UIButton *b){[weak importSDK:b];}];
     [self appendPreference:@"Build configuration" value:self.projectSettings[@"configuration"] ?: @"Debug" icon:@"slider.horizontal.3" enabled:project action:^(UIButton *b){[weak showConfiguration];}];
+    [self appendPreference:AIText(@"Параметры Objective-C",@"Objective-C options") value:nil icon:@"gearshape" enabled:project action:^(UIButton *b){[weak showObjectiveCOptions];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
     [self appendPreferenceSection:@"Signing"];
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
@@ -3127,7 +3142,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.sdkAutomaticDownload = NO;
     if (installed) {
         NSURL *old = self.sdkURL;
-        self.sdkURL = installed;
+        ResetObjectiveCBuildCache();self.sdkURL = installed;
         [NSUserDefaults.standardUserDefaults setObject:installed.lastPathComponent forKey:@"SDKDirectory"];
         if (old && ![old isEqual:installed]) [NSFileManager.defaultManager removeItemAtURL:old error:nullptr];
     }
@@ -3697,6 +3712,34 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)addSourceTapped:(UIButton *)sender {
     [self chooseSourceFolder:@"" title:AIText(@"Создать файл в папке",@"Create file in folder") completion:^(NSString *group){[self createSourceInGroup:group];}];
 }
+- (void)createObjectiveCDeclaration:(NSString *)kind group:(NSString *)group {
+    BOOL protocol=[kind isEqual:@"Protocol"];
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:protocol?AIText(@"Новый протокол",@"New protocol"):AIText(@"Новая категория",@"New category") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=protocol?@"MyProtocol":@"MyCategory";f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    if(!protocol)[p addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"NSString";f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *name=p.textFields.firstObject.text,*target=protocol?nil:p.textFields.lastObject.text;
+        NSString *pattern=@"^[A-Za-z_][A-Za-z0-9_]*$";
+        if(!name.length || [name rangeOfString:pattern options:NSRegularExpressionSearch].location==NSNotFound || (!protocol && (!target.length || [target rangeOfString:pattern options:NSRegularExpressionSearch].location==NSNotFound))){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        NSString *stem=protocol?name:[NSString stringWithFormat:@"%@_%@",target,name],*header=[stem stringByAppendingPathExtension:@"h"],*implementation=[stem stringByAppendingPathExtension:@"m"];
+        NSArray *names=protocol?@[header]:@[header,implementation];NSFileManager *fm=NSFileManager.defaultManager;
+        BOOL valid=self.projectSources.count+names.count<=100;
+        for(NSString *file in names){if(!ProjectFileNameValid(file))valid=NO;for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:file]==NSOrderedSame)valid=NO;if(self.projectURL && [fm fileExistsAtPath:[self.projectURL URLByAppendingPathComponent:file].path])valid=NO;}
+        if(!valid){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        [self captureProjectEdit];NSDictionary *before=self.projectSettings;NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];
+        if(protocol)self.projectSources[header]=[NSString stringWithFormat:@"#import <Foundation/Foundation.h>\n\n@protocol %@ <NSObject>\n\n@end\n",name];
+        else{
+            NSString *targetHeader=[target stringByAppendingPathExtension:@"h"];
+            NSString *import=self.projectSources[targetHeader]?[NSString stringWithFormat:@"#import \"%@\"",targetHeader]:@"#import <UIKit/UIKit.h>";
+            self.projectSources[header]=[NSString stringWithFormat:@"%@\n\n@interface %@ (%@)\n\n@end\n",import,target,name];
+            self.projectSources[implementation]=[NSString stringWithFormat:@"#import \"%@\"\n\n@implementation %@ (%@)\n\n@end\n",header,target,name];
+        }
+        if(group.length)for(NSString *file in names)map[file]=group;settings[@"sourceGroupMap"]=map;self.projectSettings=settings;
+        if(![self saveProject]){for(NSString *file in names){[self.projectSources removeObjectForKey:file];if(self.projectURL)[fm removeItemAtURL:[self.projectURL URLByAppendingPathComponent:file] error:nullptr];}self.projectSettings=before;[self fileNotice:L(@"File operation failed")];return;}
+        [self expandSourcePath:group];[self.expandedNodes addObject:@"sources.h"];[self.expandedNodes addObject:@"sources.m"];[self invalidateBuildExport];[self showProjectFile:names.lastObject];[self selectWorkspaceTab:0];
+    }]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
 - (void)createObjectiveCClassInGroup:(NSString *)group {
     if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
@@ -3723,7 +3766,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)createSourceInGroup:(NSString *)group {
     if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
-    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"New source file") message:group.length?group:L(@"Example: Helper.m or Helper.h") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"New source file") message:group.length?group:@"Helper.m / Helper.mm / Helper.h / Helper.hpp" preferredStyle:UIAlertControllerStyleAlert];
     [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Helper.m";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -3754,6 +3797,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     for (NSUInteger i=0;i<keys.count;i++) {
         [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     }
+    [form addAction:[UIAlertAction actionWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showObjectiveCOptions];}]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Build configuration") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showConfiguration]; }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Frameworks") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showFrameworks]; }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Resources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showResources]; }]];
@@ -4052,6 +4096,30 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSDictionary *previous=self.projectSettings; self.projectSettings=settings;
     if (![self saveProject]) { self.projectSettings=previous; return NO; }
     [self invalidateBuildExport]; if(self.workspaceTab==1) [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences]; return YES;
+}
+- (void)changeObjectiveCOption:(NSString *)key value:(id)value {
+    [self captureProjectEdit];NSMutableDictionary *settings=[self.projectSettings mutableCopy],*options=[settings[@"objcOptions"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    options[key]=value;settings[@"objcOptions"]=options;if(![self applyProjectSettings:settings])[self fileNotice:L(@"Invalid or duplicate file")];
+    else {self.objectiveCAnalysis=nil;self.buildIssues=nil;[self highlight:self.editor];}
+}
+- (void)showObjectiveCOptions {
+    NSDictionary *options=self.projectSettings[@"objcOptions"] ?: @{};
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") message:AIText(@"Параметры компиляции и проверки кода",@"Compilation and checking options") preferredStyle:UIAlertControllerStyleAlert];
+    BOOL arc=![options[@"arc"] isEqual:@NO];
+    [m addAction:[EditorFlatAction actionWithTitle:arc?@"ARC: ON → OFF":@"ARC: OFF → ON" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self changeObjectiveCOption:@"arc" value:@(!arc)];}]];
+    for(NSString *warning in @[@"Default",@"All",@"Errors"]){
+        NSString *current=options[@"warnings"] ?: @"All";
+        [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@Warnings: %@",[warning isEqual:current]?@"✓ ":@"",warning] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self changeObjectiveCOption:@"warnings" value:warning];}]];
+    }
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Макросы препроцессора (-D)",@"Preprocessor macros (-D)") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:@"-D" message:AIText(@"Через пробел: DEBUG=1 FEATURE=1",@"Space separated: DEBUG=1 FEATURE=1") preferredStyle:UIAlertControllerStyleAlert];
+        [p addTextFieldWithConfigurationHandler:^(UITextField *field){field.text=[options[@"defines"] componentsJoinedByString:@" "];field.autocorrectionType=UITextAutocorrectionTypeNo;field.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){NSMutableArray *values=[NSMutableArray array];for(NSString *part in [p.textFields.firstObject.text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])if(part.length)[values addObject:part];[self changeObjectiveCOption:@"defines" value:values];}]];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+    }]];
+    BOOL live=[NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"];
+    [m addAction:[EditorFlatAction actionWithTitle:live?AIText(@"Живая проверка: вкл.",@"Live check: ON"):AIText(@"Живая проверка: выкл.",@"Live check: OFF") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[NSUserDefaults.standardUserDefaults setBool:!live forKey:@"IDELiveObjectiveC"];if(!live)[self scheduleObjectiveCCheck];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)showConfiguration {
     NSString *current=self.projectSettings[@"configuration"] ?: @"Debug";
