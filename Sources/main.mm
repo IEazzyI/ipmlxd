@@ -484,7 +484,7 @@ static NSString *L(NSString *english) {
 @end
 
 
-@interface CodeView : UITextView
+@interface CodeView : UITextView <NSLayoutManagerDelegate>
 @property(nonatomic,strong) UIView *gutter;
 @property(nonatomic,strong) NSTextStorage *codeStorage;
 @property(nonatomic,strong) NSMutableArray<NSNumber *> *lineStarts;
@@ -495,9 +495,19 @@ static NSString *L(NSString *english) {
 @property(nonatomic,strong) UIButton *accessoryUndo;
 @property(nonatomic,strong) UIButton *accessoryRedo;
 @property(nonatomic,strong) UIView *toolPanel;
+@property(nonatomic) NSRange foldedRange;
+@property(nonatomic) NSUInteger foldedLine;
+@property(nonatomic,copy) NSString *foldIndexSource;
+@property(nonatomic,strong) NSArray<NSDictionary *> *foldIndex;
+- (NSArray<NSDictionary *> *)foldableBlocks;
+- (void)toggleFoldAtLine:(NSUInteger)line;
+- (void)clearCodeFold;
+- (BOOL)toggleFoldAtSelection;
 @end
 @interface LineGutter : UIView
 @property(nonatomic,weak) CodeView *code;
+@property(nonatomic,strong) NSMutableArray<NSDictionary *> *foldHits;
+- (void)foldTap:(UITapGestureRecognizer *)tap;
 @end
 @implementation LineGutter
 - (void)drawRect:(CGRect)rect {
@@ -517,6 +527,8 @@ static NSString *L(NSString *english) {
         }
     }
     NSDictionary *attrs=@{NSFontAttributeName:[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular],NSForegroundColorAttributeName:UIColor.secondaryLabelColor};
+    self.foldHits=[NSMutableArray array];
+    NSMutableDictionary *foldLines=[NSMutableDictionary dictionary];for(NSDictionary *entry in [v foldableBlocks])foldLines[entry[@"line"]]=entry;
     CGFloat top=v.contentOffset.y-v.textContainerInset.top;
     CGRect visible=CGRectMake(0,top,v.textContainer.size.width,v.bounds.size.height);
     NSRange glyphs=[layout glyphRangeForBoundingRect:visible inTextContainer:v.textContainer];
@@ -527,7 +539,9 @@ static NSString *L(NSString *english) {
         if (v.lineStarts[lo].unsignedIntegerValue!=index) return;
         NSString *number=[NSString stringWithFormat:@"%lu",(unsigned long)lo+1];
         CGSize size=[number sizeWithAttributes:attrs];
-        [number drawAtPoint:CGPointMake(MAX(0,self.bounds.size.width-5-size.width),lineRect.origin.y-top+(lineRect.size.height-size.height)/2) withAttributes:attrs];
+        CGFloat y=lineRect.origin.y-top+(lineRect.size.height-size.height)/2;
+        [number drawAtPoint:CGPointMake(MAX(12,self.bounds.size.width-5-size.width),y) withAttributes:attrs];
+        if(foldLines[@(index)]){NSString *arrow=v.foldedRange.length && v.foldedLine==index?@"▸":@"▾";[arrow drawAtPoint:CGPointMake(2,y) withAttributes:attrs];[self.foldHits addObject:@{@"line":@(index),@"rect":[NSValue valueWithCGRect:CGRectMake(0,lineRect.origin.y-top,self.bounds.size.width,lineRect.size.height)]}];}
     }];
     if (!source.length || v.lineStarts.lastObject.unsignedIntegerValue==source.length) {
         CGRect extra=layout.extraLineFragmentRect;
@@ -535,13 +549,72 @@ static NSString *L(NSString *english) {
         CGSize size=[number sizeWithAttributes:attrs];
         [number drawAtPoint:CGPointMake(MAX(0,self.bounds.size.width-5-size.width),extra.origin.y-top) withAttributes:attrs];
     }
+ }
+- (void)foldTap:(UITapGestureRecognizer *)tap {
+    CGPoint point=[tap locationInView:self];
+    for(NSDictionary *hit in self.foldHits)if(CGRectContainsPoint([hit[@"rect"] CGRectValue],point)){[self.code toggleFoldAtLine:[hit[@"line"] unsignedIntegerValue]];break;}
 }
 @end
 @implementation CodeView
+- (NSArray<NSDictionary *> *)foldableBlocks {
+    NSString *source=self.text ?: @"";
+    if([source isEqualToString:self.foldIndexSource] && self.foldIndex)return self.foldIndex;
+    self.foldIndexSource=[source copy];NSMutableArray *blocks=[NSMutableArray array],*stack=[NSMutableArray array];
+    static NSRegularExpression *lex;static dispatch_once_t once;
+    dispatch_once(&once,^{lex=[NSRegularExpression regularExpressionWithPattern:@"//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[{}]" options:0 error:nullptr];});
+    [lex enumerateMatchesInString:source options:0 range:NSMakeRange(0,source.length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags flags,BOOL *stop){
+        if(m.range.length!=1)return;NSUInteger pos=m.range.location;unichar c=[source characterAtIndex:pos];
+        if(c=='{')[stack addObject:@(pos)];
+        else if(c=='}' && stack.count){
+            NSUInteger start=[stack.lastObject unsignedIntegerValue];[stack removeLastObject];
+            NSRange first=[source lineRangeForRange:NSMakeRange(start,0)],last=[source lineRangeForRange:NSMakeRange(pos,0)];
+            NSUInteger inner=NSMaxRange(first);if(last.location<=inner)return;
+            [blocks addObject:@{@"line":@(first.location),@"range":[NSValue valueWithRange:NSMakeRange(inner,last.location-inner)],@"open":@(start),@"close":@(pos)}];
+        }
+    }];
+    self.foldIndex=blocks;return blocks;
+}
+- (void)invalidateFoldRange:(NSRange)range {
+    if(range.length && range.location<=self.textStorage.length && range.length<=self.textStorage.length-range.location){
+        [self.layoutManager invalidateGlyphsForCharacterRange:range changeInLength:0 actualCharacterRange:nullptr];
+        [self.layoutManager invalidateLayoutForCharacterRange:range actualCharacterRange:nullptr];
+    }
+    [self setNeedsLayout];[self.gutter setNeedsDisplay];
+}
+- (void)clearCodeFold {
+    NSRange previous=self.foldedRange;if(!previous.length)return;self.foldedRange=NSMakeRange(0,0);[self invalidateFoldRange:previous];
+}
+- (void)setText:(NSString *)text {
+    [self clearCodeFold];self.foldIndexSource=nil;self.foldIndex=nil;[super setText:text];
+}
+- (void)toggleFoldAtLine:(NSUInteger)line {
+    if(self.foldedRange.length && self.foldedLine==line){[self clearCodeFold];return;}
+    NSDictionary *chosen=nil;for(NSDictionary *entry in [self foldableBlocks])if([entry[@"line"] unsignedIntegerValue]==line){if(!chosen || [entry[@"close"] unsignedIntegerValue]>[chosen[@"close"] unsignedIntegerValue])chosen=entry;}
+    if(!chosen)return;[self clearCodeFold];self.foldedLine=line;self.foldedRange=[chosen[@"range"] rangeValue];
+    if(NSIntersectionRange(self.selectedRange,self.foldedRange).length || NSLocationInRange(self.selectedRange.location,self.foldedRange))self.selectedRange=NSMakeRange([chosen[@"open"] unsignedIntegerValue]+1,0);
+    [self invalidateFoldRange:self.foldedRange];
+}
+- (BOOL)toggleFoldAtSelection {
+    NSUInteger caret=self.selectedRange.location;
+    if(self.foldedRange.length){[self clearCodeFold];return YES;}
+    NSDictionary *chosen=nil;for(NSDictionary *entry in [self foldableBlocks]){
+        NSUInteger open=[entry[@"open"] unsignedIntegerValue],close=[entry[@"close"] unsignedIntegerValue],line=[entry[@"line"] unsignedIntegerValue];
+        if(line<=caret && caret<=close && (!chosen || open>[chosen[@"open"] unsignedIntegerValue]))chosen=entry;
+    }
+    if(!chosen)return NO;[self toggleFoldAtLine:[chosen[@"line"] unsignedIntegerValue]];return YES;
+}
+- (NSUInteger)layoutManager:(NSLayoutManager *)manager shouldGenerateGlyphs:(const CGGlyph *)glyphs properties:(const NSGlyphProperty *)props characterIndexes:(const NSUInteger *)indexes font:(UIFont *)font forGlyphRange:(NSRange)range {
+    if(!self.foldedRange.length || !range.length)return 0;
+    BOOL intersects=NO;for(NSUInteger i=0;i<range.length;i++)if(NSLocationInRange(indexes[i],self.foldedRange)){intersects=YES;break;}
+    if(!intersects)return 0;
+    NSMutableData *data=[NSMutableData dataWithLength:range.length*sizeof(NSGlyphProperty)];NSGlyphProperty *modified=(NSGlyphProperty *)data.mutableBytes;
+    for(NSUInteger i=0;i<range.length;i++)modified[i]=NSLocationInRange(indexes[i],self.foldedRange)?NSGlyphPropertyNull:props[i];
+    [manager setGlyphs:glyphs properties:modified characterIndexes:indexes font:font forGlyphRange:range];return range.length;
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!self.gutter) return;
-    self.gutter.frame=CGRectMake(self.contentOffset.x,self.contentOffset.y,39,self.bounds.size.height);
+    self.gutter.frame=CGRectMake(self.contentOffset.x,self.contentOffset.y,49,self.bounds.size.height);
     [self bringSubviewToFront:self.gutter]; [self.gutter setNeedsDisplay];
 }
 @end
@@ -1003,9 +1076,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSTextContainer *container=[[NSTextContainer alloc] initWithSize:CGSizeMake(0,CGFLOAT_MAX)];
     container.widthTracksTextView=YES; [layout addTextContainer:container];
     CodeView *v=[[CodeView alloc] initWithFrame:CGRectMake(0,0,0,0) textContainer:container];
-    v.codeStorage=storage;
-    v.textContainerInset=UIEdgeInsetsMake(8,42,8,8);
-    LineGutter *gutter=[LineGutter new]; gutter.code=v; gutter.userInteractionEnabled=NO; gutter.accessibilityElementsHidden=YES;
+    v.codeStorage=storage;layout.delegate=v;
+    v.textContainerInset=UIEdgeInsetsMake(8,52,8,8);
+    LineGutter *gutter=[LineGutter new]; gutter.code=v; gutter.userInteractionEnabled=YES; gutter.accessibilityElementsHidden=YES;
+    [gutter addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:gutter action:@selector(foldTap:)]];
     gutter.backgroundColor=[self workspaceColor:1]; v.gutter=gutter; [v addSubview:gutter];
     v.font = [UIFont monospacedSystemFontOfSize:self.editorPointSize>0 ? self.editorPointSize : 15 weight:UIFontWeightRegular];
     v.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -2272,6 +2346,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.helper.findInteraction dismissFindNavigator];
 }
 - (BOOL)textView:(UITextView *)view shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text {
+    if([view isKindOfClass:CodeView.class])[(CodeView *)view clearCodeFold];
     if ((view!=self.editor && view!=self.helper) || view.markedTextRange || !view.editable || text.length!=1) return YES;
     NSString *body=view.text ?: @"";
     if (range.location>body.length || range.length>body.length-range.location) return YES;
@@ -2313,6 +2388,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return NO;
 }
 - (void)textViewDidChange:(UITextView *)view {
+    if([view isKindOfClass:CodeView.class])[(CodeView *)view clearCodeFold];
     self.buildIssues=nil;
     [self highlight:view];
     [self scheduleCompletion];
@@ -3455,6 +3531,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)jumpToRange:(NSRange)range inView:(UITextView *)v {
     if(range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location)return;
+    if([v isKindOfClass:CodeView.class])[(CodeView *)v clearCodeFold];
     self.lastEditor=v;v.selectedRange=range;[self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
     void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];[v scrollRectToVisible:CGRectInset(caret,0,-36) animated:NO];}};
     scroll();dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),scroll);
@@ -3473,6 +3550,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)replaceEditorRange:(NSRange)range withText:(NSString *)text view:(UITextView *)v {
+    if([v isKindOfClass:CodeView.class])[(CodeView *)v clearCodeFold];
     if (!v.editable || v.markedTextRange || range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location) return;
     UITextPosition *a=[v positionFromPosition:v.beginningOfDocument offset:range.location];
     UITextPosition *b=[v positionFromPosition:a offset:range.length];
@@ -3648,37 +3726,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)foldSelection {
-    UITextView *editor=[self focusedCode]; NSString *source=[editor.text copy] ?: @"";
-    NSRange selected=editor.selectedRange;
-    if(selected.location==NSNotFound || NSMaxRange(selected)>source.length) return;
-    if(!selected.length) {
-        NSRegularExpression *lex=[NSRegularExpression regularExpressionWithPattern:@"//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[{}]" options:0 error:nullptr];
-        NSMutableArray<NSNumber *> *stack=[NSMutableArray array]; NSRange best=NSMakeRange(NSNotFound,0);
-        for(NSTextCheckingResult *m in [lex matchesInString:source options:0 range:NSMakeRange(0,source.length)]) {
-            if(m.range.length!=1) continue;
-            unichar c=[source characterAtIndex:m.range.location];
-            if(c=='{') [stack addObject:@(m.range.location)];
-            else if(c=='}' && stack.count) {
-                NSUInteger start=stack.lastObject.unsignedIntegerValue; [stack removeLastObject];
-                if(start<=selected.location && m.range.location>=selected.location && best.location==NSNotFound) best=NSMakeRange(start,m.range.location-start+1);
-            }
-        }
-        if(best.location==NSNotFound) {self.logView.text=L(@"Select multiple lines first.");return;}
-        selected=best;
-    }
-    NSRange block=[source lineRangeForRange:selected];
-    NSString *body=[source substringWithRange:block];
-    NSUInteger lines=[[body componentsSeparatedByString:@"\n"] count];
-    if (lines<3) {self.logView.text=L(@"Select multiple lines first.");return;}
-    NSString *folded=[source stringByReplacingCharactersInRange:block withString:[NSString stringWithFormat:@"/* … %lu lines … */\n",(unsigned long)lines-1]];
-    FoldInspector *vc=[FoldInspector new];vc.title=L(@"Read-only folded view");vc.view.backgroundColor=UIColor.systemBackgroundColor;
-    UITextView *view=[UITextView new];view.editable=NO;view.font=[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];view.text=folded;
-    view.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:view]; UILayoutGuide *g=vc.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[view.topAnchor constraintEqualToAnchor:g.topAnchor],[view.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],[view.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[view.trailingAnchor constraintEqualToAnchor:g.trailingAnchor]]];
-    vc.codeView=view; vc.expandedSource=source; vc.foldedSource=folded; vc.foldOffset=block.location; vc.collapsed=YES;
-    vc.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Expand") style:UIBarButtonItemStylePlain target:vc action:@selector(toggleFold:)];
-    vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
-    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:^{[view scrollRangeToVisible:NSMakeRange(MIN(block.location,folded.length),0)];}];
+    CodeView *editor=(CodeView *)[self focusedCode];
+    if(![editor toggleFoldAtSelection])self.logView.text=AIText(@"Поставьте курсор внутри многострочного блока",@"Place the caret inside a multiline block.");
 }
 - (void)sampleProcess {
     struct rusage usage={}; getrusage(RUSAGE_SELF,&usage);
