@@ -426,6 +426,8 @@ static NSString *L(NSString *english) {
 @property(nonatomic,strong) UIButton *suggestionButton;
 @property(nonatomic,strong) UIButton *commandButton;
 @property(nonatomic,strong) UIButton *hideKeyboardButton;
+@property(nonatomic,strong) UIButton *accessoryUndo;
+@property(nonatomic,strong) UIButton *accessoryRedo;
 @end
 @interface LineGutter : UIView
 @property(nonatomic,weak) CodeView *code;
@@ -963,7 +965,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [v.hideKeyboardButton setImage:[UIImage systemImageNamed:@"keyboard.chevron.compact.down"] forState:UIControlStateNormal];
     v.hideKeyboardButton.accessibilityLabel=L(@"Hide keyboard");
     [v.hideKeyboardButton addTarget:self action:@selector(hideCodeKeyboard:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[v.commandButton,v.suggestionButton,v.hideKeyboardButton]];
+    v.accessoryUndo=[UIButton buttonWithType:UIButtonTypeSystem]; v.accessoryRedo=[UIButton buttonWithType:UIButtonTypeSystem];
+    [v.accessoryUndo setImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] forState:UIControlStateNormal];
+    [v.accessoryRedo setImage:[UIImage systemImageNamed:@"arrow.uturn.forward"] forState:UIControlStateNormal];
+    v.accessoryUndo.accessibilityLabel=L(@"Undo"); v.accessoryRedo.accessibilityLabel=L(@"Redo");
+    [v.accessoryUndo addTarget:self action:@selector(undoCode:) forControlEvents:UIControlEventTouchUpInside];
+    [v.accessoryRedo addTarget:self action:@selector(redoCode:) forControlEvents:UIControlEventTouchUpInside];
+    v.accessoryUndo.enabled=NO; v.accessoryRedo.enabled=NO;
+    UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[v.commandButton,v.accessoryUndo,v.accessoryRedo,v.suggestionButton,v.hideKeyboardButton]];
     bar.axis=UILayoutConstraintAxisHorizontal; bar.alignment=UIStackViewAlignmentFill; bar.spacing=4;
     bar.translatesAutoresizingMaskIntoConstraints=NO; [accessory addSubview:bar];
     [NSLayoutConstraint activateConstraints:@[
@@ -971,7 +980,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [bar.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor constant:-6],
         [bar.topAnchor constraintEqualToAnchor:accessory.topAnchor constant:36],
         [bar.bottomAnchor constraintEqualToAnchor:accessory.bottomAnchor],
-        [v.commandButton.widthAnchor constraintEqualToConstant:48],
+        [v.commandButton.widthAnchor constraintEqualToConstant:40],
+        [v.accessoryUndo.widthAnchor constraintEqualToConstant:40],
+        [v.accessoryRedo.widthAnchor constraintEqualToConstant:40],
         [v.hideKeyboardButton.widthAnchor constraintEqualToConstant:48]
     ]];
     [v.suggestionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -1202,6 +1213,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UITextView *v=[self focusedCode];
     self.undoButton.enabled=v.editable && v.undoManager.canUndo;
     self.redoButton.enabled=v.editable && v.undoManager.canRedo;
+    for(CodeView *code in @[(CodeView *)self.editor ?: (CodeView *)v,(CodeView *)self.helper ?: (CodeView *)v]) {
+        code.accessoryUndo.enabled=code.editable && code.undoManager.canUndo;
+        code.accessoryRedo.enabled=code.editable && code.undoManager.canRedo;
+    }
     [self refreshKeyboardMenus]; [self refreshWorkspaceMenus];
 }
 - (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; [self scheduleCompletion]; }
