@@ -221,7 +221,7 @@ static NSNumber *CountValue(id v){
     UIButton *key=[UIButton buttonWithType:UIButtonTypeSystem];[key setTitle:@"API" forState:UIControlStateNormal];[key addTarget:self action:@selector(editKey) forControlEvents:UIControlEventTouchUpInside];
     self.contextButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.contextButton setTitle:self.includeProject?@"Доступ: вкл.":@"Доступ: выкл." forState:UIControlStateNormal];[self.contextButton addTarget:self action:@selector(toggleContext) forControlEvents:UIControlEventTouchUpInside];
     UIButton *clear=[UIButton buttonWithType:UIButtonTypeSystem];[clear setTitle:@"Чаты ▾" forState:UIControlStateNormal];[clear addTarget:self action:@selector(clearChat) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *top=[[UIStackView alloc] initWithArrangedSubviews:@[key,self.contextButton,clear]];top.distribution=UIStackViewDistributionFillEqually;
+    UIStackView *top=[[UIStackView alloc] initWithArrangedSubviews:@[clear,self.contextButton,key]];top.distribution=UIStackViewDistributionFillEqually;
     self.modelButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.modelButton setTitle:@"Выбрать модель" forState:UIControlStateNormal];[self.modelButton addTarget:self action:@selector(loadModels) forControlEvents:UIControlEventTouchUpInside];
     self.view.backgroundColor=[UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:1];
     self.transcript=[UIScrollView new];self.transcript.alwaysBounceVertical=YES;self.transcript.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
@@ -292,7 +292,7 @@ static NSNumber *CountValue(id v){
 }
 - (void)refreshMeter {
     NSString *spent=[self.thread[@"total"] stringValue] ?: @"—";
-    NSString *line=[NSString stringWithFormat:@"Чат %@%@  ·  API %@  ↻",self.thread[@"partial"] && self.thread[@"total"]?@"≥":@"",spent,self.quota ?: @"—"];
+    NSString *line=[NSString stringWithFormat:@"Чат %@%@  ·  TokenFast %@  ↻",self.thread[@"partial"] && self.thread[@"total"]?@"≥":@"",spent,self.quota ?: @"—"];
     [self.meter setTitle:line forState:UIControlStateNormal];
     self.meter.accessibilityLabel=line;
 }
@@ -343,9 +343,9 @@ static NSNumber *CountValue(id v){
     if(self.agentBusy || !self.stateProvider || !self.isViewLoaded)return;
     NSDictionary *state=self.stateProvider();
     NSData *data=[Str(state[@"context"]) dataUsingEncoding:NSUTF8StringEncoding];
-    if(!data)return;
-    NSString *scope=Str(Dict([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr])[@"active_project"]) ?: @"";
-    if([scope isEqual:self.scope])return;
+    NSString *scope=data?Str(Dict([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr])[@"active_project"]):nil;
+    scope=scope ?: @"";
+    if(self.thread && [scope isEqual:self.scope])return;
     self.scope=scope;
     self.threads=[NSMutableArray array];
     NSURL *folder=[self chatFolder];
@@ -429,7 +429,7 @@ static NSNumber *CountValue(id v){
         if(ticket!=self.balanceID)return;
         NSDictionary *root=[Dict(result)[@"status"] integerValue]==200?Dict(Dict(result)[@"data"]):nil;
         NSDictionary *b=Dict(root[@"data"]) ?: root;
-        NSNumber *left=CountValue(b[@"remaining_tokens"] ?: b[@"tokens_remaining"] ?: b[@"tokens_left"] ?: b[@"token_balance"]);
+        NSNumber *left=CountValue(b[@"remaining_tokens"] ?: b[@"tokens_remaining"] ?: b[@"tokens_left"] ?: b[@"token_balance"] ?: b[@"available_tokens"]);
         self.quota=left?[NSString stringWithFormat:@"осталось %@",left]:@"—";
         [self refreshMeter];
         if(!details || self.agentBusy || self.presentedViewController)return;
@@ -584,14 +584,17 @@ static NSNumber *CountValue(id v){
     if(self.agentBusy)return;
     NSString *key=ChatKey();if(!key.length){[self editKey];return;}if(!self.model.length){[self loadModels];return;}
     NSString *prompt=[self.composer.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!prompt.length && !self.attachments.count)return;
-    if(!self.thread){[self syncProject];if(!self.thread)return;}
+    if(!self.thread){[self syncProject];if(!self.thread){self.threads=[NSMutableArray array];[self showChat:nil];}}
     [self.composer resignFirstResponder];self.composer.text=@"";[self appendText:[@"Вы: " stringByAppendingString:prompt]];
     id content=prompt;if(self.attachments.count){NSMutableArray *parts=[NSMutableArray arrayWithObject:@{@"type":@"text",@"text":prompt.length?prompt:@"Проанализируй вложения"}];[parts addObjectsFromArray:self.attachments];content=parts;[self.attachments removeAllObjects];}
     [self.history addObject:@{@"role":@"user",@"content":content}];[self persistChat];self.sendButton.enabled=NO;
+    long long beforeIn=[self.thread[@"input"] longLongValue],beforeOut=[self.thread[@"output"] longLongValue],beforeTotal=[self.thread[@"total"] longLongValue];
     [self requestAPI:@{@"url":[APIBase stringByAppendingString:@"/chat/completions"],@"method":@"POST",@"headers":@{@"Authorization":[@"Bearer " stringByAppendingString:key]},@"data":@{@"model":self.model,@"messages":[self.history copy]}} reply:^(id result,NSString *error){
         self.sendButton.enabled=YES;self.runningTask=nil;self.sources=nil;
         NSString *answer=Str(Dict(Dict(Arr(Dict(Dict(result)[@"data"])[@"choices"]).firstObject)[@"message"])[@"content"]);
         if(answer.length){[self.history addObject:@{@"role":@"assistant",@"content":answer}];[self appendText:[@"ИИ: " stringByAppendingString:answer]];}
+        long long used=[self.thread[@"total"] longLongValue]-beforeTotal;
+        if(used>0)[self appendText:[NSString stringWithFormat:@"Токены: вход %lld · выход %lld · всего %lld (учтённые API)",[self.thread[@"input"] longLongValue]-beforeIn,[self.thread[@"output"] longLongValue]-beforeOut,used]];
         else [self appendText:error ?: [NSString stringWithFormat:@"Ошибка API: %@",Dict(result)[@"status"] ?: @"нет ответа"]];
         [self persistChat];if(!self.scope)[self syncProject];[self balance:NO];
     }];
