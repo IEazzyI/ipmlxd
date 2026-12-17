@@ -1503,6 +1503,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(![state[@"available"] boolValue]){
         done([self aiResult:NO summary:[NSString stringWithFormat:@"AI workspace unavailable (tab=%ld)",(long)self.workspaceTab] data:nil]);return;
     }
+    if(!readOnly){
+        done([self aiResult:NO summary:@"AI is read-only. Make changes manually in the editor." data:nil]);return;
+    }
     if(!readOnly && (!revision.length || ![state[@"revision"] isEqual:revision])){
         done([self aiResult:NO summary:@"Project revision changed; read current sources before editing" data:nil]);return;
     }
