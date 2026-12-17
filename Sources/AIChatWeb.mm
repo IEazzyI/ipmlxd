@@ -2,6 +2,58 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <Security/Security.h>
+
+@interface AIFlatAction : NSObject
+@property(nonatomic,copy) NSString *title;
+@property(nonatomic) UIAlertActionStyle style;
+@property(nonatomic,copy) void (^handler)(AIFlatAction *);
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(AIFlatAction *))handler;
+@end
+@implementation AIFlatAction
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(AIFlatAction *))handler {
+    AIFlatAction *a=[self new];a.title=title;a.style=style;a.handler=handler;return a;
+}
+@end
+@interface AIFlatMenu : UIViewController
+@property(nonatomic,copy) NSString *heading;
+@property(nonatomic,copy) NSString *message;
+@property(nonatomic,strong) NSMutableArray<AIFlatAction *> *actions;
+@property(nonatomic,strong) NSMutableArray<UITextField *> *textFields;
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(AIFlatAction *)action;
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler;
+@end
+@implementation AIFlatMenu
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style {
+    AIFlatMenu *m=[self new];m.heading=title;m.message=message;m.actions=[NSMutableArray array];m.textFields=[NSMutableArray array];m.modalPresentationStyle=UIModalPresentationOverFullScreen;m.modalTransitionStyle=UIModalTransitionStyleCrossDissolve;return m;
+}
+- (void)addAction:(AIFlatAction *)action {[self.actions addObject:action];}
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler {
+    UITextField *f=[UITextField new];f.textColor=UIColor.whiteColor;f.backgroundColor=[UIColor colorWithRed:0.10 green:0.12 blue:0.17 alpha:1];f.borderStyle=UITextBorderStyleRoundedRect;f.keyboardAppearance=UIKeyboardAppearanceDark;if(handler)handler(f);[self.textFields addObject:f];
+}
+- (void)choose:(UIButton *)sender {
+    if(sender.tag<0 || (NSUInteger)sender.tag>=self.actions.count)return;
+    AIFlatAction *a=self.actions[(NSUInteger)sender.tag];void (^handler)(AIFlatAction *)=[a.handler copy];
+    for(AIFlatAction *item in self.actions)item.handler=nil;
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:^{ (void)self.view;if(handler)handler(a); }];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=[UIColor colorWithWhite:0 alpha:0.65];
+    UIView *panel=[UIView new];panel.translatesAutoresizingMaskIntoConstraints=NO;panel.backgroundColor=[UIColor colorWithRed:0.10 green:0.11 blue:0.16 alpha:1];panel.layer.cornerRadius=18;panel.clipsToBounds=YES;[self.view addSubview:panel];
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:scroll];
+    UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint *center=[panel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];center.priority=750;
+    NSLayoutConstraint *width=[panel.widthAnchor constraintEqualToConstant:420];width.priority=750;
+    NSLayoutConstraint *height=[panel.heightAnchor constraintEqualToAnchor:stack.heightAnchor constant:32];height.priority=750;
+    [NSLayoutConstraint activateConstraints:@[center,width,height,[panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:20],[panel.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-20],[panel.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-12],[panel.heightAnchor constraintGreaterThanOrEqualToConstant:100],[scroll.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-16],[scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],[scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
+    for(NSString *value in @[self.heading ?: @"",self.message ?: @""]){if(!value.length)continue;UILabel *l=[UILabel new];l.numberOfLines=0;l.text=value;BOOL heading=value==self.heading;l.font=heading?[UIFont boldSystemFontOfSize:20]:[UIFont systemFontOfSize:14];l.textColor=heading?UIColor.whiteColor:[UIColor colorWithWhite:0.72 alpha:1];[stack addArrangedSubview:l];}
+    for(UITextField *f in self.textFields){[stack addArrangedSubview:f];[f.heightAnchor constraintEqualToConstant:44].active=YES;}
+    NSInteger index=0;for(AIFlatAction *a in self.actions){UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=index++;b.backgroundColor=[UIColor colorWithRed:0.15 green:0.16 blue:0.22 alpha:1];b.layer.cornerRadius=9;b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;b.contentEdgeInsets=UIEdgeInsetsMake(8,12,8,12);b.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];b.titleLabel.numberOfLines=2;b.titleLabel.lineBreakMode=NSLineBreakByTruncatingMiddle;[b setTitle:a.title forState:UIControlStateNormal];[b setTitleColor:a.style==UIAlertActionStyleDestructive?UIColor.systemRedColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor) forState:UIControlStateNormal];[b addTarget:self action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:b];[b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;}
+}
+@end
+
 static NSString * const APIBase=@"https://tokenfast.click/v1";
 static NSDictionary *Dict(id v){return [v isKindOfClass:NSDictionary.class]?v:nil;}
 static NSString *Str(id v){return [v isKindOfClass:NSString.class]?v:nil;}
@@ -366,33 +418,33 @@ static NSNumber *CountValue(id v){
     [self showChat:nil];
 }
 - (void)manageChat {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Текущий чат" message:self.scope preferredStyle:UIAlertControllerStyleAlert];
+    AIFlatMenu *a=[AIFlatMenu alertControllerWithTitle:@"Текущий чат" message:self.scope preferredStyle:UIAlertControllerStyleAlert];
     [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=self.thread[@"title"];}];
-    __weak UIAlertController *weak=a;
-    [a addAction:[UIAlertAction actionWithTitle:@"Переименовать" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+    __weak AIFlatMenu *weak=a;
+    [a addAction:[AIFlatAction actionWithTitle:@"Переименовать" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){
         NSString *title=[weak.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if(title.length){self.thread[@"title"]=title;[self persistChat];}
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Удалить чат с устройства" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+    [a addAction:[AIFlatAction actionWithTitle:@"Удалить чат с устройства" style:UIAlertActionStyleDestructive handler:^(AIFlatAction *x){
         if([NSFileManager.defaultManager removeItemAtURL:[self chatFile:self.thread] error:nullptr]){
             [self.threads removeObjectIdenticalTo:self.thread];[self showChat:self.threads.firstObject];
         }else [self appendText:@"Ошибка удаления чата."];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
 }
 - (void)clearChat {
     if(self.agentBusy)return;
     [self syncProject];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"История чатов" message:self.scope.length?self.scope:@"Без проекта" preferredStyle:UIAlertControllerStyleActionSheet];
-    [a addAction:[UIAlertAction actionWithTitle:@"+ Новый чат" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self showChat:nil];}]];
-    if(self.history.count)[a addAction:[UIAlertAction actionWithTitle:@"Переименовать или удалить…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self manageChat];}]];
+    AIFlatMenu *a=[AIFlatMenu alertControllerWithTitle:@"История чатов" message:self.scope.length?self.scope:@"Без проекта" preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[AIFlatAction actionWithTitle:@"+ Новый чат" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){[self showChat:nil];}]];
+    if(self.history.count)[a addAction:[AIFlatAction actionWithTitle:@"Переименовать или удалить…" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){[self manageChat];}]];
     for(NSMutableDictionary *entry in self.threads){
         NSString *title=[NSString stringWithFormat:@"%@%@",entry==self.thread?@"✓ ":@"",entry[@"title"]];
-        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self showChat:entry];[self persistChat];}]];
+        [a addAction:[AIFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){[self showChat:entry];[self persistChat];}]];
     }
-    [a addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
-    a.popoverPresentationController.sourceView=self.modelButton;a.popoverPresentationController.sourceRect=self.modelButton.bounds;
+    [a addAction:[AIFlatAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+    
     [self presentViewController:a animated:YES completion:nil];
 }
 
@@ -434,8 +486,8 @@ static NSNumber *CountValue(id v){
         if(capacity && self.thread[@"lastTotal"])[msg appendFormat:@"\nСвободно в контексте последнего запроса (%@) ≈ %lld",self.thread[@"lastModel"],MAX(0LL,capacity.longLongValue-[self.thread[@"lastTotal"] longLongValue])];
         if(self.thread[@"usd"])[msg appendFormat:@"\nСумма известных списаний $%.5f",[self.thread[@"usd"] doubleValue]];
         if(!root)[msg appendString:@"\nСервер не вернул баланс."];
-        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"TokenFast" message:msg preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+        AIFlatMenu *a=[AIFlatMenu alertControllerWithTitle:@"TokenFast" message:msg preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[AIFlatAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:a animated:YES completion:nil];
     }];
 }
@@ -504,10 +556,10 @@ static NSNumber *CountValue(id v){
 
 - (void)editKey{
     if(self.agentBusy)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"API-ключ" message:@"TokenFast определяется по префиксу tk_live. Другие провайдеры пока не подключены." preferredStyle:UIAlertControllerStyleAlert];
+    AIFlatMenu *a=[AIFlatMenu alertControllerWithTitle:@"API-ключ" message:@"TokenFast определяется по префиксу tk_live. Другие провайдеры пока не подключены." preferredStyle:UIAlertControllerStyleAlert];
     [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.secureTextEntry=YES;f.placeholder=@"tk_live…";f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
-    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *k=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(![k hasPrefix:@"tk_live"] || !SetChatKey(k)){[self appendText:@"Неизвестный провайдер или неверный ключ."];return;}[self showChat:nil];self.windowLimit=nil;[self balance:NO];[self loadModels];}]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){NSString *k=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(![k hasPrefix:@"tk_live"] || !SetChatKey(k)){[self appendText:@"Неизвестный провайдер или неверный ключ."];return;}[self showChat:nil];self.windowLimit=nil;[self balance:NO];[self loadModels];}]];
     [self presentViewController:a animated:YES completion:nil];
 }
 - (void)loadModels{
@@ -530,19 +582,19 @@ static NSNumber *CountValue(id v){
     }];
 }
 - (void)chooseModel{
-    UIAlertController *list=[UIAlertController alertControllerWithTitle:@"Доступные модели" message:@"TokenFast" preferredStyle:UIAlertControllerStyleActionSheet];
-    for(NSString *m in [self.models sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]){[list addAction:[UIAlertAction actionWithTitle:[m isEqual:self.model]?[NSString stringWithFormat:@"✓ %@",m]:m style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){self.model=m;[NSUserDefaults.standardUserDefaults setObject:m forKey:@"NativeAIModel"];[self.modelButton setTitle:m forState:UIControlStateNormal];}]];}
-    [list addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
-    list.popoverPresentationController.sourceView=self.modelButton;list.popoverPresentationController.sourceRect=self.modelButton.bounds;
+    AIFlatMenu *list=[AIFlatMenu alertControllerWithTitle:@"Доступные модели" message:@"TokenFast" preferredStyle:UIAlertControllerStyleActionSheet];
+    for(NSString *m in [self.models sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]){[list addAction:[AIFlatAction actionWithTitle:[m isEqual:self.model]?[NSString stringWithFormat:@"✓ %@",m]:m style:UIAlertActionStyleDefault handler:^(AIFlatAction *y){self.model=m;[NSUserDefaults.standardUserDefaults setObject:m forKey:@"NativeAIModel"];[self.modelButton setTitle:m forState:UIControlStateNormal];}]];}
+    [list addAction:[AIFlatAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+    
     [self presentViewController:list animated:YES completion:nil];
 }
 - (void)pickAttachment{
     if(self.agentBusy)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Прикрепить" message:@"Изображения или текстовые файлы" preferredStyle:UIAlertControllerStyleActionSheet];
-    [a addAction:[UIAlertAction actionWithTitle:@"Фото" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIImagePickerController *p=[UIImagePickerController new];p.sourceType=UIImagePickerControllerSourceTypePhotoLibrary;p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Файл" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Очистить вложения" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){[self.attachments removeAllObjects];[self appendText:@"Вложения очищены"];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];a.popoverPresentationController.sourceView=self.composer;a.popoverPresentationController.sourceRect=self.composer.bounds;[self presentViewController:a animated:YES completion:nil];
+    AIFlatMenu *a=[AIFlatMenu alertControllerWithTitle:@"Прикрепить" message:@"Изображения или текстовые файлы" preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[AIFlatAction actionWithTitle:@"Фото" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){UIImagePickerController *p=[UIImagePickerController new];p.sourceType=UIImagePickerControllerSourceTypePhotoLibrary;p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Файл" style:UIAlertActionStyleDefault handler:^(AIFlatAction *x){UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Очистить вложения" style:UIAlertActionStyleDestructive handler:^(AIFlatAction *x){[self.attachments removeAllObjects];[self appendText:@"Вложения очищены"];}]];
+    [a addAction:[AIFlatAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)addImageData:(NSData *)data mime:(NSString *)mime{
     if(!data.length || data.length>3*1024*1024 || self.attachments.count>=3){[self appendText:@"Лимит: 3 вложения, до 3 МБ каждое."];return;}
@@ -596,9 +648,9 @@ static NSNumber *CountValue(id v){
     if(self.agentBusy)return;
     if(self.includeProject){self.includeProject=NO;[NSUserDefaults.standardUserDefaults setBool:NO forKey:@"IDEAIProjectAccess"];[self.contextButton setTitle:@"Доступ: выкл." forState:UIControlStateNormal];return;}
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"IDEAIProjectAccessAsked"];
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Разрешить доступ к проектам?" message:@"Разрешить ИИ видеть список локальных проектов, читать их исходники, настройки и логи по запросу? Эти данные отправляются TokenFast. Изменения файлов, создание/открытие проектов и сборка выполняются автоматически по твоему запросу. Сертификаты и ключи IDE недоступны. Проверь код на секреты." preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Разрешить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){self.includeProject=YES;[NSUserDefaults.standardUserDefaults setBool:YES forKey:@"IDEAIProjectAccess"];[self.contextButton setTitle:@"Доступ: вкл." forState:UIControlStateNormal];}]];
+    AIFlatMenu *alert=[AIFlatMenu alertControllerWithTitle:@"Разрешить доступ к проектам?" message:@"Разрешить ИИ видеть список локальных проектов, читать их исходники, настройки и логи по запросу? Эти данные отправляются TokenFast. Доступ только на чтение. Изменение файлов и сборка недоступны ИИ. Сертификаты и ключи IDE недоступны. Проверь код на секреты." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[AIFlatAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[AIFlatAction actionWithTitle:@"Разрешить" style:UIAlertActionStyleDefault handler:^(AIFlatAction *a){self.includeProject=YES;[NSUserDefaults.standardUserDefaults setBool:YES forKey:@"IDEAIProjectAccess"];[self.contextButton setTitle:@"Доступ: вкл." forState:UIControlStateNormal];}]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void(^)(WKNavigationActionPolicy))decisionHandler{
@@ -837,9 +889,9 @@ static NSNumber *CountValue(id v){
     if([op isEqual:@"external"]){
         NSString *value=Str(args[@"url"]);NSURLComponents *url=value?[NSURLComponents componentsWithString:value]:nil;
         if(![url.scheme.lowercaseString isEqual:@"https"] || !url.host.length || url.user || url.password || !url.URL || self.presentedViewController){reply(@{@"ok":@NO,@"error":@"Unsupported URL"},nil);return;}
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Открыть внешний сайт?" message:url.host preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){reply(@{@"ok":@NO},nil);}]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Открыть" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[UIApplication.sharedApplication openURL:url.URL options:@{} completionHandler:^(BOOL ok){reply(@{@"ok":@(ok)},nil);}];}]];
+        AIFlatMenu *alert=[AIFlatMenu alertControllerWithTitle:@"Открыть внешний сайт?" message:url.host preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[AIFlatAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:^(AIFlatAction *a){reply(@{@"ok":@NO},nil);}]];
+        [alert addAction:[AIFlatAction actionWithTitle:@"Открыть" style:UIAlertActionStyleDefault handler:^(AIFlatAction *a){[UIApplication.sharedApplication openURL:url.URL options:@{} completionHandler:^(BOOL ok){reply(@{@"ok":@(ok)},nil);}];}]];
         [self presentViewController:alert animated:YES completion:nil];return;
     }
     reply(nil,@"Unsupported bridge action");
