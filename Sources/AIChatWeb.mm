@@ -121,51 +121,85 @@ static NSString *BridgeScript(void){
 @property(nonatomic,copy) NSDictionary *(^stateProvider)(void);
 @property(nonatomic,copy) void (^toolHandler)(NSDictionary *,NSString *,void(^)(NSDictionary *));
 @property(nonatomic) BOOL closed;
+@property(nonatomic,strong) UITextView *transcript;
+@property(nonatomic,strong) UITextView *composer;
+@property(nonatomic,strong) UIButton *modelButton;
+@property(nonatomic,strong) UIButton *sendButton;
+@property(nonatomic,strong) NSMutableArray *history;
+@property(nonatomic,copy) NSArray *models;
+@property(nonatomic,copy) NSString *model;
 @end
 
 @implementation ImportedChatController
 - (void)viewDidLoad{
-    [super viewDidLoad];self.title=@"AI Chat";self.view.backgroundColor=UIColor.systemBackgroundColor;
-    UILabel *title=[UILabel new];title.text=@"ipmlxd AI";title.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [super viewDidLoad];
+    self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.includeProject=[NSUserDefaults.standardUserDefaults boolForKey:@"IDEAIProjectAccess"];
-    self.contextButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.contextButton setTitle:self.includeProject?@"Доступ: вкл.":@"Доступ: выкл." forState:UIControlStateNormal];
-    self.contextButton.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [self.contextButton addTarget:self action:@selector(toggleContext) forControlEvents:UIControlEventTouchUpInside];self.contextButton.enabled=NO;
-    self.chatHeader=[[UIStackView alloc] initWithArrangedSubviews:@[title,self.contextButton]];
-    self.chatHeader.axis=UILayoutConstraintAxisHorizontal;self.chatHeader.alignment=UIStackViewAlignmentCenter;self.chatHeader.distribution=UIStackViewDistributionEqualSpacing;
-    self.chatHeader.translatesAutoresizingMaskIntoConstraints=NO;
-    [self.view addSubview:self.chatHeader];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.chatHeader.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.chatHeader.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8],
-        [self.chatHeader.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
-        [self.chatHeader.heightAnchor constraintEqualToConstant:40]
-    ]];
-    // Every distributable build contains the verified, read-only web assets.
-    NSURL *bundled=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"AIChat" isDirectory:YES];
-    if([NSFileManager.defaultManager fileExistsAtPath:[bundled URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:bundled];return;}
-    UILabel *problem=[UILabel new];problem.text=@"Ошибка комплектации: отсутствуют ресурсы AI Chat. Установите полную сборку ipmlxd.";
-    problem.numberOfLines=0;problem.textColor=UIColor.secondaryLabelColor;problem.textAlignment=NSTextAlignmentCenter;
-    problem.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:problem];
-    [NSLayoutConstraint activateConstraints:@[
-        [problem.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor constant:24],
-        [problem.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
-        [problem.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20]
-    ]];
+    self.history=[NSMutableArray array];
+    UIButton *key=[UIButton buttonWithType:UIButtonTypeSystem];[key setTitle:@"API" forState:UIControlStateNormal];[key addTarget:self action:@selector(editKey) forControlEvents:UIControlEventTouchUpInside];
+    self.contextButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.contextButton setTitle:self.includeProject?@"Доступ: вкл.":@"Доступ: выкл." forState:UIControlStateNormal];[self.contextButton addTarget:self action:@selector(toggleContext) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *clear=[UIButton buttonWithType:UIButtonTypeSystem];[clear setTitle:@"Новый чат" forState:UIControlStateNormal];[clear addTarget:self action:@selector(clearChat) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *top=[[UIStackView alloc] initWithArrangedSubviews:@[key,self.contextButton,clear]];top.distribution=UIStackViewDistributionFillEqually;
+    self.modelButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.modelButton setTitle:@"Выбрать модель" forState:UIControlStateNormal];[self.modelButton addTarget:self action:@selector(loadModels) forControlEvents:UIControlEventTouchUpInside];
+    self.transcript=[UITextView new];self.transcript.editable=NO;self.transcript.font=[UIFont systemFontOfSize:16];self.transcript.text=@"ipmlxd AI\\nПодключите API и выберите модель.";
+    self.composer=[UITextView new];self.composer.font=[UIFont systemFontOfSize:16];self.composer.backgroundColor=UIColor.secondarySystemBackgroundColor;self.composer.layer.cornerRadius=12;
+    [self.composer.heightAnchor constraintEqualToConstant:76].active=YES;
+    self.sendButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.sendButton setTitle:@"Отправить" forState:UIControlStateNormal];[self.sendButton addTarget:self action:@selector(sendMessage) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,self.transcript,self.composer,self.sendButton]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],[stack.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-8],[stack.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8],[top.heightAnchor constraintEqualToConstant:40],[self.modelButton.heightAnchor constraintEqualToConstant:40],[self.sendButton.heightAnchor constraintEqualToConstant:44]]];
+    self.model= [NSUserDefaults.standardUserDefaults stringForKey:@"NativeAIModel"];
+    if(self.model.length)[self.modelButton setTitle:self.model forState:UIControlStateNormal];
 }
-- (void)openWeb:(NSURL *)root{
-    for(UIView *v in [self.view.subviews copy])if(v!=self.chatHeader)[v removeFromSuperview];
-    self.webRoot=root;
-    WKWebViewConfiguration *config=[WKWebViewConfiguration new];config.websiteDataStore=WKWebsiteDataStore.defaultDataStore;
-    config.preferences.javaScriptCanOpenWindowsAutomatically=NO;
-    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:BridgeScript() injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"ipmlxdChat"];
-    self.webView=[[WKWebView alloc] initWithFrame:CGRectMake(0,0,0,0) configuration:config];self.webView.navigationDelegate=self;self.webView.translatesAutoresizingMaskIntoConstraints=NO;
-    self.webView.scrollView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
-    [self.view addSubview:self.webView];UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[self.webView.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor],[self.webView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[self.webView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[self.webView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]]];
-    self.contextButton.enabled=YES;
-    [self.webView loadFileURL:[root URLByAppendingPathComponent:@"index.html"] allowingReadAccessToURL:root];
+- (void)appendText:(NSString *)value{
+    self.transcript.text=[self.transcript.text stringByAppendingFormat:@"\\n\\n%@",value ?: @""];
+    [self.transcript scrollRangeToVisible:NSMakeRange(self.transcript.text.length,0)];
+}
+- (void)clearChat{if(self.agentBusy)return;[self.history removeAllObjects];self.transcript.text=@"Новый чат";}
+- (void)editKey{
+    if(self.agentBusy)return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"API-ключ" message:@"TokenFast определяется по префиксу tk_live. Другие провайдеры пока не подключены." preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.secureTextEntry=YES;f.placeholder=@"tk_live…";f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *k=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(![k hasPrefix:@"tk_live"] || !SetChatKey(k)){[self appendText:@"Неизвестный провайдер или неверный ключ."];return;}[self.history removeAllObjects];[self loadModels];}]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)loadModels{
+    if(self.agentBusy)return;
+    NSString *key=ChatKey();if(!key.length){[self editKey];return;}
+    self.modelButton.enabled=NO;
+    [self requestAPI:@{@"url":[APIBase stringByAppendingString:@"/models"],@"method":@"GET",@"headers":@{@"Authorization":[@"Bearer " stringByAppendingString:key]}} reply:^(id result,NSString *error){
+        self.modelButton.enabled=YES;
+        NSArray *items=Arr(Dict(Dict(result)[@"data"])[@"data"]);
+        NSMutableArray *models=[NSMutableArray array];for(id item in items){NSString *name=Str(Dict(item)[@"id"]);if(name.length)[models addObject:name];}
+        if(!models.count){[self appendText:error ?: @"Не удалось получить модели. Проверьте API-ключ."];return;}
+        self.models=models;[self chooseModel];
+    }];
+}
+- (void)chooseModel{
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Модель" message:@"Введите часть названия или точный ID" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Поиск модели";}];
+    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Найти" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        NSString *q=a.textFields.firstObject.text ?: @"";
+        UIAlertController *list=[UIAlertController alertControllerWithTitle:@"Доступные модели" message:nil preferredStyle:UIAlertControllerStyleAlert];
+        for(NSString *m in self.models){if(q.length && [m rangeOfString:q options:NSCaseInsensitiveSearch].location==NSNotFound)continue;[list addAction:[UIAlertAction actionWithTitle:m style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){self.model=m;[NSUserDefaults.standardUserDefaults setObject:m forKey:@"NativeAIModel"];[self.modelButton setTitle:m forState:UIControlStateNormal];}]];}
+        [list addAction:[UIAlertAction actionWithTitle:@"Назад" style:UIAlertActionStyleCancel handler:^(UIAlertAction *y){[self chooseModel];}]];
+        dispatch_async(dispatch_get_main_queue(), ^{[self presentViewController:list animated:YES completion:nil];});
+    }]];[self presentViewController:a animated:YES completion:nil];
+}
+- (void)sendMessage{
+    if(self.agentBusy)return;
+    NSString *key=ChatKey();if(!key.length){[self editKey];return;}if(!self.model.length){[self loadModels];return;}
+    NSString *prompt=[self.composer.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!prompt.length)return;
+    self.composer.text=@"";[self.composer resignFirstResponder];[self appendText:[@"Вы: " stringByAppendingString:prompt]];
+    [self.history addObject:@{@"role":@"user",@"content":prompt}];self.sendButton.enabled=NO;
+    [self requestAPI:@{@"url":[APIBase stringByAppendingString:@"/chat/completions"],@"method":@"POST",@"headers":@{@"Authorization":[@"Bearer " stringByAppendingString:key]},@"data":@{@"model":self.model,@"messages":[self.history copy]}} reply:^(id result,NSString *error){
+        self.sendButton.enabled=YES;
+        NSString *answer=Str(Dict(Dict(Arr(Dict(Dict(result)[@"data"])[@"choices"]).firstObject)[@"message"])[@"content"]);
+        if(answer.length){[self.history addObject:@{@"role":@"assistant",@"content":answer}];[self appendText:[@"ИИ: " stringByAppendingString:answer]];}
+        else [self appendText:error ?: [NSString stringWithFormat:@"Ошибка API: %@",Dict(result)[@"status"] ?: @"нет ответа"]];
+    }];
 }
 - (void)toggleContext{
     if(self.agentBusy)return;
