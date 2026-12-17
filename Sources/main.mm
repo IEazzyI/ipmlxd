@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
+extern void PresentImportedAIChat(UIViewController *,NSString *,NSString *);
 extern NSData *SigningData(NSString *);
 extern BOOL StoreSigningData(NSString *,NSData *);
 extern BOOL ValidateSigningP12(NSData *,NSString *,NSString **);
@@ -1345,9 +1346,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     }else{[snapshot appendFormat:@"\n--- source ---\n%@\n",AILimit(self.editor.text,24000)];if(self.activeMode==4)[snapshot appendFormat:@"\n--- helper ---\n%@\n",AILimit(self.helper.text,24000)];}
     [snapshot appendFormat:@"\n--- Build log ---\n%@",AILimit(self.logView.text,12000)];
-    chat.projectContext=snapshot;
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:chat];nav.modalPresentationStyle=UIModalPresentationFullScreen;
-    [self presentViewController:nav animated:YES completion:nil];
+    PresentImportedAIChat(self,chat.portContext,snapshot);
 }
 - (void)reloadSourcePreview {
     if(self.workspaceTab!=4 || self.activeMode!=5 || !self.previewHost) return;
