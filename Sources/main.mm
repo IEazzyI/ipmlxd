@@ -15,7 +15,8 @@
 #include <sys/resource.h>
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
-extern void PresentImportedAIChat(UIViewController *,NSString *,NSString *);
+extern UIViewController *CreateImportedAIChat(void);
+extern void UpdateImportedAIChat(UIViewController *,NSString *,NSString *);
 extern NSData *SigningData(NSString *);
 extern BOOL StoreSigningData(NSString *,NSData *);
 extern BOOL ValidateSigningP12(NSData *,NSString *,NSString **);
@@ -861,6 +862,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic,strong) UIButton *dockBuild;
 @property (nonatomic,strong) UIButton *dockSettings;
 @property (nonatomic,strong) UIButton *dockAI;
+@property (nonatomic,strong) UIViewController *aiController;
+@property (nonatomic,strong) NSLayoutConstraint *dockSafeBottom;
+@property (nonatomic,strong) NSLayoutConstraint *dockKeyboardBottom;
 @property (nonatomic, strong) NSMutableArray<NSString *> *drafts;
 @property (nonatomic, strong) UIButton *runButton;
 @property (nonatomic, strong) UIButton *exportButton;
@@ -1089,7 +1093,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (action==@selector(kFiles:)) return self.activeMode==5 && self.fileButton.enabled;
     if (action==@selector(kProjects:)) return self.projectsButton.enabled;
     if (action==@selector(kBuild:)) return self.runButton.enabled;
-    if((self.workspaceTab==3 || (self.workspaceTab==4 && self.previewExpanded)) && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
+    if((self.workspaceTab==3 || self.workspaceTab==5 || (self.workspaceTab==4 && self.previewExpanded)) && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
     if (action==@selector(kFormat:)) return self.activeMode!=0 && self.activeMode<6;
     if (action==@selector(kUndo:)) return [self focusedCode].undoManager.canUndo;
     if (action==@selector(kRedo:)) return [self focusedCode].undoManager.canRedo;
@@ -1250,6 +1254,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     BOOL preview=self.workspaceTab==4 && self.activeMode==5;
     BOOL tree=self.workspaceTab==1 && self.activeMode==5;
     BOOL build=self.workspaceTab==2;
+    BOOL ai=self.workspaceTab==5;
     BOOL link=editor && self.activeMode==4;
     BOOL hideDock=preview || (editor && self.keyboardVisible);
     self.workspaceLeading.constant=preview?0:12;
@@ -1262,6 +1267,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         self.workspaceBottom.active=NO;self.workspaceDockBottom.active=YES;
     }
     self.bottomDock.hidden=hideDock;
+    if(ai){self.dockSafeBottom.active=NO;self.dockKeyboardBottom.active=YES;}
+    else{self.dockKeyboardBottom.active=NO;self.dockSafeBottom.active=YES;}
     self.equalEditors.active=NO;
     self.logHeight.active=NO;self.navigatorHeight.active=NO;self.previewHeight.active=NO;
     self.quickBuildButton.hidden=YES;
@@ -1278,6 +1285,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if(build){[visible addObject:self.logView];[visible addObject:self.buildButtons];}
     if(settings)[visible addObject:self.preferencesScroll];
+    if(ai && self.aiController)[visible addObject:self.aiController.view];
     // Remove inactive screens from the stack rather than forcing their required
     // internal constraints to coexist with UIStackView's zero-height hiding rule.
     for(UIView *view in [self.workspaceStack.arrangedSubviews copy]){
@@ -1294,8 +1302,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self refreshConsole];[self updateDock];
 }
 - (void)selectWorkspaceTab:(NSInteger)tab {
-    if(tab<0 || tab>4 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
-    if(tab!=0) [self hideCodeKeyboard:nil];
+    if(tab<0 || tab>5 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
+    if(tab!=0 || self.workspaceTab==5) [self hideCodeKeyboard:nil];
     if(tab!=4) [self.previewHost endEditing:YES];
     if(self.activeMode==5 && self.editor.editable) {
         [self captureProjectEdit]; if(![self saveProject]) return;
@@ -1303,6 +1311,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(tab==4 && self.workspaceTab!=4)self.previewReturnTab=self.workspaceTab;
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
     self.previewExpanded=tab==4;
+    if(tab==5)[self prepareAIWorkspace];
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     [self refreshWorkspaceVisibility];
     if(tab==1) [self reloadNavigator];
@@ -1317,11 +1326,18 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)dockBuildTapped:(UIButton *)sender { [self selectWorkspaceTab:2]; }
 - (void)dockSettingsTapped:(UIButton *)sender { [self selectWorkspaceTab:3]; }
 - (void)dockPreviewTapped:(UIButton *)sender { [self selectWorkspaceTab:4]; }
-- (void)dockAITapped:(UIButton *)sender {
-    if(self.presentedViewController)return;
-    [self hideCodeKeyboard:nil];[self captureProjectEdit];
-    IDEAIChat *chat=[IDEAIChat new];chat.accent=[self workspaceColor:2];
-    chat.portContext=[NSString stringWithFormat:
+- (void)dockAITapped:(UIButton *)sender { [self selectWorkspaceTab:5]; }
+- (void)prepareAIWorkspace {
+    if(!self.aiController){
+        self.aiController=CreateImportedAIChat();
+        [self addChildViewController:self.aiController];
+        UIView *body=self.aiController.view;
+        [body setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisVertical];
+        [body setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisVertical];
+        [self.workspaceStack addArrangedSubview:body];
+        [self.aiController didMoveToParentViewController:self];
+    }
+    NSString *portContext=[NSString stringWithFormat:
         @"You are the coding assistant for ipmlxd v%@, a native iPhone IDE. Answer in the user's language. "
         "The IDE compiles locally using embedded Clang/LLVM/LLD 19.1.7 for arm64. UIKit Objective-C projects support .m and .h source files, with UIKit and Foundation linked by default. "
         "Additional frameworks must be selected from this supported list: %@. Headers alone do not link a framework. "
@@ -1346,7 +1362,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     }else{[snapshot appendFormat:@"\n--- source ---\n%@\n",AILimit(self.editor.text,24000)];if(self.activeMode==4)[snapshot appendFormat:@"\n--- helper ---\n%@\n",AILimit(self.helper.text,24000)];}
     [snapshot appendFormat:@"\n--- Build log ---\n%@",AILimit(self.logView.text,12000)];
-    PresentImportedAIChat(self,chat.portContext,snapshot);
+    UpdateImportedAIChat(self.aiController,portContext,snapshot);
 }
 - (void)reloadSourcePreview {
     if(self.workspaceTab!=4 || self.activeMode!=5 || !self.previewHost) return;
@@ -1367,7 +1383,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)previewExpandTapped:(UIButton *)sender {
     [self.previewHost endEditing:YES];
     NSInteger tab=self.previewReturnTab;
-    [self selectWorkspaceTab:tab>=0 && tab<=3 ? tab:0];
+    [self selectWorkspaceTab:(tab>=0 && tab<=3) || tab==5 ? tab:0];
 }
 - (UIScrollView *)workspaceScrollWithRows:(UIStackView **)rows {
     UIScrollView *scroll=[UIScrollView new]; scroll.alwaysBounceVertical=YES;
@@ -1721,7 +1737,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(!self.overflowButton || !self.dockSettings || !self.mode) return;
     __weak Lab *weak=self;
     BOOL ready=self.editor.editable && self.projectsButton.enabled && !self.sdkInstalling;
-    BOOL editing=ready && self.workspaceTab!=3 && !(self.workspaceTab==4 && self.previewExpanded);
+    BOOL editing=ready && self.workspaceTab!=3 && self.workspaceTab!=5 && !(self.workspaceTab==4 && self.previewExpanded);
     UIAction *(^item)(NSString *,NSString *,BOOL,BOOL,void(^)(Lab *))=^UIAction *(NSString *title,NSString *symbol,BOOL enabled,BOOL destructive,void(^handler)(Lab *)){
         UIAction *action=[UIAction actionWithTitle:L(title) image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__kindof UIAction *a){Lab *strong=weak; if(strong) handler(strong);}];
         action.attributes=(UIMenuElementAttributes)((enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0)); return action;
@@ -2149,11 +2165,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.workspaceDockBottom=[stack.bottomAnchor constraintEqualToAnchor:self.bottomDock.topAnchor constant:-7];
     self.workspaceLeading=[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12];
     self.workspaceTrailing=[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12];
+    self.dockSafeBottom=[self.bottomDock.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8];
+    self.dockKeyboardBottom=[self.bottomDock.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8];
     [NSLayoutConstraint activateConstraints:@[
         self.workspaceTop,self.workspaceDockBottom,self.workspaceLeading,self.workspaceTrailing,
         [self.bottomDock.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12],
         [self.bottomDock.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12],
-        [self.bottomDock.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],
+        self.dockSafeBottom,
         [self.bottomDock.heightAnchor constraintEqualToConstant:64]
     ]];
     [header.heightAnchor constraintEqualToConstant:44].active=YES;
