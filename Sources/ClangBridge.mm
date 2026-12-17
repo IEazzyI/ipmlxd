@@ -148,14 +148,28 @@ NSString *CompileSource(NSString *source, NSURL *dir, NSInteger language, NSStri
     return CompileWithSDK(source, dir, language, stem, nil);
 }
 
-NSString *FormatNativeSource(NSString *source, BOOL objc) {
+NSString *FormatNativeSourceRange(NSString *source, BOOL objc, NSRange selected) {
     NSData *bytes=[source dataUsingEncoding:NSUTF8StringEncoding];
     if (!bytes.length || bytes.length>2*1024*1024) return source;
     llvm::StringRef input((const char *)bytes.bytes,bytes.length);
     auto style=clang::format::getLLVMStyle(objc ? clang::format::FormatStyle::LK_ObjC : clang::format::FormatStyle::LK_Cpp);
     style.SortIncludes=clang::format::FormatStyle::SI_Never;
-    auto replacements=clang::format::reformat(style,input,{clang::tooling::Range(0,(unsigned)input.size())},objc ? "file.m" : "file.cpp");
+    style.IndentWidth=4;
+    style.ContinuationIndentWidth=4;
+    style.ColumnLimit=100;
+    style.BreakAfterReturnType=clang::format::FormatStyle::RTBS_None;
+    style.AllowShortFunctionsOnASingleLine=clang::format::FormatStyle::SFS_None;
+    style.AllowShortBlocksOnASingleLine=clang::format::FormatStyle::SBS_Never;
+    if(selected.location>source.length || selected.length>source.length-selected.location)return source;
+    NSUInteger offset=[[source substringToIndex:selected.location] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger length=[[source substringWithRange:selected] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if(offset>input.size() || length>input.size()-offset)return source;
+    auto replacements=clang::format::reformat(style,input,{clang::tooling::Range((unsigned)offset,(unsigned)length)},objc ? "file.m" : "file.cpp");
     auto result=clang::tooling::applyAllReplacements(input,replacements);
     if (!result) { llvm::consumeError(result.takeError()); return nil; }
     return [[NSString alloc] initWithBytes:result->data() length:result->size() encoding:NSUTF8StringEncoding];
+}
+
+NSString *FormatNativeSource(NSString *source, BOOL objc) {
+    return FormatNativeSourceRange(source,objc,NSMakeRange(0,source.length));
 }
