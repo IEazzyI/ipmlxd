@@ -1,4 +1,4 @@
-name: Internal ipmlxd base compiler build
+name: ipmlxd - Build and package IPA
 on:
   workflow_dispatch:
   workflow_call:

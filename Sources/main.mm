@@ -552,7 +552,7 @@ static NSString *L(NSString *english) {
  }
 - (void)foldTap:(UITapGestureRecognizer *)tap {
     CGPoint point=[tap locationInView:self];
-    for(NSDictionary *hit in self.foldHits)if(CGRectContainsPoint([hit[@"rect"] CGRectValue],point)){[self.code toggleFoldAtLine:[hit[@"line"] unsignedIntegerValue]];break;}
+    for(NSDictionary *hit in self.foldHits){CGRect rect=[hit[@"rect"] CGRectValue];if(point.x>=rect.origin.x && point.x<rect.origin.x+rect.size.width && point.y>=rect.origin.y && point.y<rect.origin.y+rect.size.height){[self.code toggleFoldAtLine:[hit[@"line"] unsignedIntegerValue]];break;}}
 }
 @end
 @implementation CodeView
@@ -3533,7 +3533,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location)return;
     if([v isKindOfClass:CodeView.class])[(CodeView *)v clearCodeFold];
     self.lastEditor=v;v.selectedRange=range;[self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
-    void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];[v scrollRectToVisible:CGRectInset(caret,0,-36) animated:NO];}};
+    void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];caret.origin.y-=36;caret.size.height+=72;[v scrollRectToVisible:caret animated:NO];}};
     scroll();dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),scroll);
 }
 - (void)showIssues {
