@@ -42,7 +42,13 @@ int main(int argc,char **argv) {
         withIcons[@"configuration"]=@"Release";
         withIcons[@"frameworks"]=@[@"CoreGraphics",@"WebKit"];
         withIcons[@"resources"]=@{@"hello.txt":[[@"hello resource" dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]};
+        withIcons[@"sourceGroups"]=@[@"Controllers",@"Controllers/UI",@"Models"];
+        withIcons[@"sourceGroupMap"]=@{@"Helper.m":@"Controllers/UI",@"Helper.h":@"Models"};
         if (!icons || !ProjectSettingsValid(withIcons)) return 7;
+        NSMutableDictionary *badGroups=[withIcons mutableCopy];badGroups[@"sourceGroups"]=@[@"Controllers",@"controllers"];if(ProjectSettingsValid(badGroups))return 16;
+        badGroups=[withIcons mutableCopy];badGroups[@"sourceGroups"]=@[@"../bad"];if(ProjectSettingsValid(badGroups))return 17;
+        badGroups=[withIcons mutableCopy];badGroups[@"sourceGroupMap"]=@{@"Helper.m":@"Missing"};if(ProjectSettingsValid(badGroups))return 18;
+        badGroups=[withIcons mutableCopy];badGroups[@"sourceGroups"]=@[@"Missing/Child"];if(ProjectSettingsValid(badGroups))return 19;
         NSMutableDictionary *invalid=[withIcons mutableCopy]; invalid[@"resources"]=@{@"../bad.txt":@"YWJj"};
         if (ProjectSettingsValid(invalid)) return 13;
         invalid=[withIcons mutableCopy]; invalid[@"frameworks"]=@[@"-L"];

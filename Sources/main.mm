@@ -3287,6 +3287,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSMutableDictionary *sources=[NSMutableDictionary dictionary];
     for (NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
         if (!ProjectFileNameValid(file.lastPathComponent)) continue;
+        if(![self aiRegularFile:file]){self.logView.text=L(@"FAIL: Cannot read project file.");return NO;}
         NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
         if (!source) { self.logView.text=L(@"FAIL: Cannot read project file."); return NO; }
         sources[file.lastPathComponent]=source;
@@ -4101,40 +4102,42 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)renameCurrentFile {
-    NSString *old=self.currentFile;
-    if ([old isEqualToString:@"main.m"]) return;
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Rename file") message:L(@"Rename does not update imports automatically.") preferredStyle:UIAlertControllerStyleAlert];
-    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text=old; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *name=prompt.textFields.firstObject.text;
-        BOOL duplicate=NO; for (NSString *key in self.projectSources) if ([key.lowercaseString isEqualToString:name.lowercaseString]) duplicate=YES;
-        if (!ProjectFileNameValid(name) || duplicate) { self.logView.text=L(@"FAIL: Invalid, duplicate or too many files."); return; }
-        [self captureProjectEdit]; if (![self saveProject]) return;
-        NSError *error=nil;
-        if (self.projectURL && ![NSFileManager.defaultManager moveItemAtURL:[self.projectURL URLByAppendingPathComponent:old] toURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
-            self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
-        }
-        self.projectSources[name]=self.projectSources[old]; [self.projectSources removeObjectForKey:old];
-        NSMutableDictionary *settings=[self.projectSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(map[old])map[name]=map[old];[map removeObjectForKey:old];settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.openSourceTabs removeObject:old];
-        [self invalidateBuildExport];[self showProjectFile:name]; [self saveProject];
-    }]];
-    [self presentViewController:prompt animated:YES completion:nil];
+    NSString *old=self.currentFile;if(!self.projectSources[old] || [old isEqualToString:@"main.m"])return;
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"Rename file") message:AIText(@"Точные ссылки #import и #include в кавычках будут обновлены.",@"Exact quoted #import and #include references will be updated.") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=old;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if([name isEqualToString:old])return;
+        BOOL duplicate=NO;for(NSString *key in self.projectSources)if([key caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
+        NSURL *oldURL=self.projectURL?[self.projectURL URLByAppendingPathComponent:old]:nil,*newURL=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;
+        NSFileManager *fm=NSFileManager.defaultManager;
+        if(!ProjectFileNameValid(name) || duplicate || (newURL && [fm fileExistsAtPath:newURL.path])){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        [self captureProjectEdit];if(![self saveProject]){[self fileNotice:L(@"File operation failed")];return;}
+        NSMutableDictionary *before=[self.projectSources mutableCopy],*next=[before mutableCopy];NSDictionary *oldSettings=self.projectSettings;
+        next[name]=next[old];[next removeObjectForKey:old];
+        NSString *pattern=[NSString stringWithFormat:@"(^[ \\t]*#[ \\t]*(?:import|include)[ \\t]*\")%@(\")",[NSRegularExpression escapedPatternForString:old]];
+        NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionAnchorsMatchLines error:nullptr];
+        if(re)for(NSString *file in next.allKeys){NSString *body=next[file];next[file]=[re stringByReplacingMatchesInString:body options:0 range:NSMakeRange(0,body.length) withTemplate:[NSString stringWithFormat:@"$1%@$2",name]];}
+        NSMutableDictionary *settings=[oldSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(map[old])map[name]=map[old];[map removeObjectForKey:old];settings[@"sourceGroupMap"]=map;
+        if(oldURL && ![fm moveItemAtURL:oldURL toURL:newURL error:nullptr]){[self fileNotice:L(@"File operation failed")];return;}
+        self.projectSources=next;self.projectSettings=settings;self.currentFile=name;
+        if(![self saveProject]){self.projectSources=before;self.projectSettings=oldSettings;self.currentFile=old;if(newURL)[fm moveItemAtURL:newURL toURL:oldURL error:nullptr];[self saveProject];[self fileNotice:L(@"File operation failed")];return;}
+        [self.openSourceTabs removeObject:old];[self invalidateBuildExport];[self showProjectFile:name];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)deleteCurrentFile {
-    NSString *name=self.currentFile;
-    if ([name isEqualToString:@"main.m"]) return;
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Delete this source file?") message:name preferredStyle:UIAlertControllerStyleAlert];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [self captureProjectEdit]; if (![self saveProject]) return;
-        NSError *error=nil;
-        if (self.projectURL && ![NSFileManager.defaultManager removeItemAtURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
-            self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
-        }
-        [self.projectSources removeObjectForKey:name];NSMutableDictionary *settings=[self.projectSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];[map removeObjectForKey:name];settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.openSourceTabs removeObject:name];[self invalidateBuildExport]; [self showProjectFile:@"main.m"]; [self saveProject];
-    }]];
-    [self presentViewController:prompt animated:YES completion:nil];
+    NSString *name=self.currentFile;if(!self.projectSources[name] || [name isEqualToString:@"main.m"])return;
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"Delete this source file?") message:name preferredStyle:UIAlertControllerStyleAlert];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
+        [self captureProjectEdit];if(![self saveProject]){[self fileNotice:L(@"File operation failed")];return;}
+        NSMutableDictionary *before=[self.projectSources mutableCopy];NSDictionary *oldSettings=self.projectSettings;
+        NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil,*backup=self.projectURL?[self.projectURL URLByAppendingPathComponent:[@".removed-" stringByAppendingString:NSUUID.UUID.UUIDString]]:nil;
+        NSFileManager *fm=NSFileManager.defaultManager;if(url && ![fm moveItemAtURL:url toURL:backup error:nullptr]){[self fileNotice:L(@"File operation failed")];return;}
+        NSMutableDictionary *settings=[oldSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];[map removeObjectForKey:name];settings[@"sourceGroupMap"]=map;
+        [self.projectSources removeObjectForKey:name];self.projectSettings=settings;self.currentFile=@"main.m";
+        if(![self saveProject]){self.projectSources=before;self.projectSettings=oldSettings;self.currentFile=name;if(backup)[fm moveItemAtURL:backup toURL:url error:nullptr];[self saveProject];[self fileNotice:L(@"File operation failed")];return;}
+        if(backup)[fm removeItemAtURL:backup error:nullptr];[self.openSourceTabs removeObject:name];[self invalidateBuildExport];[self showProjectFile:@"main.m"];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
