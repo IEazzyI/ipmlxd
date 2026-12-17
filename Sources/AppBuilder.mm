@@ -253,7 +253,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
             BOOL cacheable=YES;
             NSRegularExpression *include=[NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*#\\s*(?:include|import|include_next)\\s+([^\\r\\n]+)" options:0 error:nullptr];
             for(NSString *body in sources.allValues){
-                if([body containsString:@"__TIME__"] || [body containsString:@"__DATE__"] || [body containsString:@"__TIMESTAMP__"] || [body containsString:@"__has_include"] || [body containsString:@"include_next"] || [body containsString:@"\\\n"]){cacheable=NO;break;}
+                if([body containsString:@"__TIME__"] || [body containsString:@"__DATE__"] || [body containsString:@"__TIMESTAMP__"] || [body containsString:@"__has_include"] || [body containsString:@"include_next"] || [body containsString:@"%:"] || [body containsString:@"??="] || [body containsString:@"\\\n"]){cacheable=NO;break;}
                 for(NSTextCheckingResult *match in [include matchesInString:body options:0 range:NSMakeRange(0,body.length)]){
                     NSString *target=[[body substringWithRange:[match rangeAtIndex:1]] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
                     if([target hasPrefix:@"\""] && [target hasSuffix:@"\""] && target.length>2){NSString *header=[target substringWithRange:NSMakeRange(1,target.length-2)];if(!headers[header]){cacheable=NO;break;}}

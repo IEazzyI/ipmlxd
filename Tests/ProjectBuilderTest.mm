@@ -83,6 +83,8 @@ int main(int argc,char **argv) {
         badOptions[@"objcOptions"]=@{@"arc":@YES,@"warnings":@"Errors",@"defines":@[@"FEATURE=1"]};if(!ProjectSettingsValid(badOptions))return 23;
         NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
-        return [result hasPrefix:@"PASS:"] ? 0 : 6;
+        if(![result hasPrefix:@"PASS:"])return 6;
+        result=BuildProjectIPA(sources,withIcons,dir,sdk);if(![result hasPrefix:@"PASS:"] || ![result containsString:@"Reused unchanged object"] || compiledCount!=2)return 24;
+        return 0;
     }
 }

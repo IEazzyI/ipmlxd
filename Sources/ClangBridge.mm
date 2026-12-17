@@ -25,6 +25,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Expr.h"
 #include <mutex>
+#include <algorithm>
 #include <vector>
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/CodeCompleteConsumer.h"
@@ -49,16 +50,16 @@ static NSString *LabString(llvm::StringRef value) {
 }
 class LabCompletion final : public clang::CodeCompleteConsumer {
     clang::CodeCompletionTUInfo info{std::make_shared<clang::GlobalCodeCompletionAllocator>()};
-    __strong NSMutableArray *rows;
+    __strong NSMutableArray *rows;__strong NSString *prefix;
 public:
-    LabCompletion(const clang::CodeCompleteOptions &options, NSMutableArray *out):CodeCompleteConsumer(options),rows(out){}
+    LabCompletion(const clang::CodeCompleteOptions &options, NSMutableArray *out,NSString *filter):CodeCompleteConsumer(options),rows(out),prefix(filter){}
     clang::CodeCompletionAllocator &getAllocator() override{return info.getAllocator();}
     clang::CodeCompletionTUInfo &getCodeCompletionTUInfo() override{return info;}
     void ProcessCodeCompleteResults(clang::Sema &S, clang::CodeCompletionContext context, clang::CodeCompletionResult *results,unsigned count) override{
         for(unsigned i=0;i<count && rows.count<400;i++){
             auto *str=results[i].CreateCodeCompletionString(S,context,getAllocator(),info,true);
             if(!str || !str->getTypedText())continue;
-            NSString *word=LabString(str->getTypedText());if(!word.length)continue;
+            NSString *word=LabString(str->getTypedText());if(!word.length || (prefix.length && ![word hasPrefix:prefix]))continue;
             NSString *signature=LabString(str->getAsString()),*doc=str->getBriefComment()?LabString(str->getBriefComment()):@"";
             [rows addObject:@{@"word":word,@"signature":signature,@"documentation":doc,@"priority":@(results[i].Priority)}];
         }
@@ -174,7 +175,7 @@ public:
             for(const auto &hint:info.getFixItHints()){
                 if(fixes.count>=200 || hint.InsertFromRange.isValid())continue;
                 auto range=clang::Lexer::makeFileCharRange(hint.RemoveRange,sm,*lang);
-                if(range.isInvalid() || range.getBegin().isMacroID() || range.getEnd().isMacroID())continue;
+                if(hint.RemoveRange.getBegin().isMacroID() || hint.RemoveRange.getEnd().isMacroID() || range.isInvalid() || range.getBegin().isMacroID() || range.getEnd().isMacroID())continue;
                 auto b=range.getBegin(),e=range.getEnd();
                 if(sm.getFileID(b)!=sm.getFileID(e))continue;
                 NSString *path=LabString(sm.getFilename(b));if(![path hasPrefix:root])continue;
@@ -256,12 +257,12 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                 args.push_back("-nostdsysteminc");
             }
             NSString *at=completion && !completion[@"rename"]?[NSString stringWithFormat:@"%@:%@:%@",input.path,completion[@"line"],completion[@"column"]]:nil;
-            if(at){args.push_back("-code-completion-at");args.push_back(at.UTF8String);}
+            if(at){args.push_back("-code-completion-at");args.push_back(at.UTF8String);args.push_back("-code-completion-brief-comments");}
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
                 if(completion[@"rename"]){LabRenameAction action([completion[@"offset"] unsignedIntValue],suggestions);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
-                else if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
+                else if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions,completion[@"prefix"]));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
                 else if(index){LabIndexAction action(index,dir.path);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else if(syntaxOnly){clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else {clang::EmitObjAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}

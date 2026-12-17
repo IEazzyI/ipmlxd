@@ -4112,7 +4112,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSUInteger start=selection.location;NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy];[chars addCharactersInString:@"_"];while(start && [chars characterIsMember:[body characterAtIndex:start-1]])start--;
     NSRange range=NSMakeRange(start,selection.location-start);NSString *prefix=[body substringWithRange:range];
     NSString *before=[body substringToIndex:start];NSArray *lines=[before componentsSeparatedByString:@"\n"];NSUInteger column=[lines.lastObject lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+1;
-    [self captureProjectEdit];NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy],*loc=@{@"file":file,@"line":@(lines.count),@"column":@(column)};NSURL *sdk=self.sdkURL;
+    [self captureProjectEdit];NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy],*loc=@{@"file":file,@"line":@(lines.count),@"column":@(column),@"prefix":prefix};NSURL *sdk=self.sdkURL;
     [self hideCodeKeyboard:nil];self.objectiveCChecking=YES;[self setSDKBusy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool{NSDictionary *result=AnalyzeObjectiveCProject(sources,settings,sdk,loc);
