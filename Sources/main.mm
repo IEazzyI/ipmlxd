@@ -946,7 +946,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     v.clipsToBounds=YES;
     v.delegate = self;
     v.findInteractionEnabled = YES;
-    UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,46)];
+    UIView *accessory=[[UIView alloc] initWithFrame:CGRectMake(0,0,320,82)];
     accessory.autoresizingMask=UIViewAutoresizingFlexibleWidth;
     accessory.backgroundColor=UIColor.secondarySystemBackgroundColor;
     v.commandButton=[UIButton buttonWithType:UIButtonTypeSystem];
@@ -969,12 +969,20 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [NSLayoutConstraint activateConstraints:@[
         [bar.leadingAnchor constraintEqualToAnchor:accessory.leadingAnchor constant:6],
         [bar.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor constant:-6],
-        [bar.topAnchor constraintEqualToAnchor:accessory.topAnchor],
+        [bar.topAnchor constraintEqualToAnchor:accessory.topAnchor constant:36],
         [bar.bottomAnchor constraintEqualToAnchor:accessory.bottomAnchor],
         [v.commandButton.widthAnchor constraintEqualToConstant:48],
         [v.hideKeyboardButton.widthAnchor constraintEqualToConstant:48]
     ]];
     [v.suggestionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *symbols=[UIStackView new]; symbols.axis=UILayoutConstraintAxisHorizontal; symbols.distribution=UIStackViewDistributionFillEqually;
+    for(NSString *symbol in @[@"{",@"}",@"(",@")",@"[",@"]",@";",@"=" ,@"Tab"]) {
+        UIButton *key=[UIButton buttonWithType:UIButtonTypeSystem]; [key setTitle:symbol forState:UIControlStateNormal];
+        key.titleLabel.font=[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightMedium];
+        [key addTarget:self action:@selector(insertCodeSymbol:) forControlEvents:UIControlEventTouchUpInside]; [symbols addArrangedSubview:key];
+    }
+    symbols.translatesAutoresizingMaskIntoConstraints=NO; [accessory addSubview:symbols];
+    [NSLayoutConstraint activateConstraints:@[[symbols.leadingAnchor constraintEqualToAnchor:accessory.leadingAnchor],[symbols.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor],[symbols.topAnchor constraintEqualToAnchor:accessory.topAnchor],[symbols.heightAnchor constraintEqualToConstant:36]]];
     v.inputAccessoryView=accessory;
     return v;
 }
@@ -3382,7 +3390,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         budget-=length; if (!budget) break;
     }
     NSMutableArray *matches=[NSMutableArray array];
-    for(NSString *word in [words.allObjects sortedArrayUsingSelector:@selector(compare:)])
+    for(NSString *word in [words.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){ BOOL localA=[text rangeOfString:a].location!=NSNotFound,localB=[text rangeOfString:b].location!=NSNotFound; if(localA!=localB) return localA?NSOrderedAscending:NSOrderedDescending; if(a.length!=b.length) return a.length<b.length?NSOrderedAscending:NSOrderedDescending; return [a compare:b]; }])
         if([word hasPrefix:prefix] && ![word isEqual:prefix] && matches.count<15) [matches addObject:word];
     return matches;
 }
@@ -3420,7 +3428,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (![formatted isEqualToString:v.text]) [self replaceEditorRange:NSMakeRange(0,v.text.length) withText:formatted view:v];
 }
 - (void)searchCode:(BOOL)definition {
-    UITextView *v=[self focusedCode]; NSString *selected=v.selectedRange.length && NSMaxRange(v.selectedRange)<=v.text.length ? [v.text substringWithRange:v.selectedRange] : @"";
+    UITextView *v=[self focusedCode]; NSString *selected=[self editorSymbol:v];
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:nil preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){ f.text=selected; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
@@ -3434,7 +3442,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             NSRegularExpression *re=nil;
             if (definition) {
                 NSString *symbol=[NSRegularExpression escapedPatternForString:q];
-                NSString *pattern=[NSString stringWithFormat:@"\\b%@\\s*\\([^;{}]*\\)\\s*(?:const\\s*)?\\{",symbol];
+                NSString *pattern=[NSString stringWithFormat:@"(?:\\b%@\\s*\\([^;{}]*\\)\\s*(?:const\\s*)?\\{|\\b(?:class|struct|enum|protocol|func|let|var|int|char|float|double|BOOL|NSInteger|NSString|auto)\\s+\\*?\\s*%@\\b|@(?:interface|implementation|protocol)\\s+%@\\b)",symbol,symbol,symbol];
                 re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nullptr];
             }
             NSUInteger pos=0;
@@ -3462,6 +3470,57 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
+- (void)insertCodeSymbol:(UIButton *)sender {
+    UITextView *v=[self focusedCode]; if(!v.editable || v.markedTextRange) return;
+    NSString *symbol=sender.currentTitle;
+    if([symbol isEqualToString:@"Tab"]) symbol=@"    ";
+    if([self textView:v shouldChangeTextInRange:v.selectedRange replacementText:symbol]) [self replaceEditorRange:v.selectedRange withText:symbol view:v];
+}
+- (NSString *)editorSymbol:(UITextView *)v {
+    NSString *body=v.text ?: @""; NSRange r=v.selectedRange;
+    if(r.location>body.length || r.length>body.length-r.location) return @"";
+    if(r.length) return [body substringWithRange:r];
+    NSMutableCharacterSet *set=[NSCharacterSet.alphanumericCharacterSet mutableCopy]; [set addCharactersInString:@"_"];
+    NSUInteger a=r.location,b=a;
+    while(a>0 && [set characterIsMember:[body characterAtIndex:a-1]]) a--;
+    while(b<body.length && [set characterIsMember:[body characterAtIndex:b]]) b++;
+    return [body substringWithRange:NSMakeRange(a,b-a)];
+}
+- (void)renameEditorSymbol {
+    UITextView *v=[self focusedCode]; if(!v.editable || v.markedTextRange) return;
+    NSString *old=[self editorSymbol:v];
+    NSRegularExpression *valid=[NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z_][A-Za-z0-9_]*$" options:0 error:nullptr];
+    if([valid numberOfMatchesInString:old options:0 range:NSMakeRange(0,old.length)]!=1) return;
+    UIAlertController *p=[UIAlertController alertControllerWithTitle:AIText(@"Переименование символа",@"Rename symbol") message:AIText(@"Текстовая замена целых идентификаторов во всех исходниках. Проверьте совпадения имён в разных областях видимости.",@"Whole identifier replacement across sources. Check names in different scopes.") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=old; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [p addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [p addAction:[UIAlertAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *name=p.textFields.firstObject.text ?: @"";
+        if([valid numberOfMatchesInString:name options:0 range:NSMakeRange(0,name.length)]!=1 || [name isEqual:old]) return;
+        NSString *pattern=[NSString stringWithFormat:@"//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(\\b%@\\b)",old];
+        NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nullptr];
+        if(!re) return;
+        NSString *(^rename)(NSString *)=^NSString *(NSString *body){
+            NSMutableString *out=[body mutableCopy];
+            NSArray *matches=[re matchesInString:body options:0 range:NSMakeRange(0,body.length)];
+            for(NSTextCheckingResult *m in [matches reverseObjectEnumerator]) if([m rangeAtIndex:1].location!=NSNotFound) [out replaceCharactersInRange:m.range withString:name];
+            return out;
+        };
+        if(self.activeMode==5) {
+            [self captureProjectEdit]; if(![self saveProject]) return;
+            NSMutableDictionary *before=[self.projectSources mutableCopy];
+            for(NSString *key in before) if([@[@"m",@"mm",@"h",@"hpp",@"c",@"cpp",@"cc",@"swift"] containsObject:key.pathExtension.lowercaseString]) self.projectSources[key]=rename(before[key]);
+            if(![self saveProject]) {self.projectSources=before; [self saveProject]; return;}
+            [self invalidateBuildExport]; [self showProjectFile:self.currentFile];
+        } else {
+            for(UITextView *target in (self.activeMode==4?@[self.editor,self.helper]:@[v])) {
+                NSString *body=target.text ?: @""; NSString *next=rename(body);
+                if(![next isEqual:body]) [self replaceEditorRange:NSMakeRange(0,body.length) withText:next view:target];
+            }
+        }
+    }]];
+    [self presentViewController:p animated:YES completion:nil];
+}
 - (void)showEditorTools:(UIButton *)sender {
     if (!self.editor.editable) return;
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -3470,6 +3529,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:NO];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:YES];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showIssues];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self renameEditorSymbol];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Fold selected lines") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self foldSelection];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self toggleMonitor];}]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -3479,7 +3539,22 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)foldSelection {
     UITextView *editor=[self focusedCode]; NSString *source=[editor.text copy] ?: @"";
     NSRange selected=editor.selectedRange;
-    if (!selected.length || selected.location==NSNotFound || NSMaxRange(selected)>source.length) {self.logView.text=L(@"Select multiple lines first.");return;}
+    if(selected.location==NSNotFound || NSMaxRange(selected)>source.length) return;
+    if(!selected.length) {
+        NSRegularExpression *lex=[NSRegularExpression regularExpressionWithPattern:@"//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[{}]" options:0 error:nullptr];
+        NSMutableArray<NSNumber *> *stack=[NSMutableArray array]; NSRange best=NSMakeRange(NSNotFound,0);
+        for(NSTextCheckingResult *m in [lex matchesInString:source options:0 range:NSMakeRange(0,source.length)]) {
+            if(m.range.length!=1) continue;
+            unichar c=[source characterAtIndex:m.range.location];
+            if(c=='{') [stack addObject:@(m.range.location)];
+            else if(c=='}' && stack.count) {
+                NSUInteger start=stack.lastObject.unsignedIntegerValue; [stack removeLastObject];
+                if(start<=selected.location && m.range.location>=selected.location && best.location==NSNotFound) best=NSMakeRange(start,m.range.location-start+1);
+            }
+        }
+        if(best.location==NSNotFound) {self.logView.text=L(@"Select multiple lines first.");return;}
+        selected=best;
+    }
     NSRange block=[source lineRangeForRange:selected];
     NSString *body=[source substringWithRange:block];
     NSUInteger lines=[[body componentsSeparatedByString:@"\n"] count];
