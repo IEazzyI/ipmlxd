@@ -249,14 +249,14 @@ static NSNumber *CountValue(id v){
     self.live=[UITextView new];self.live.hidden=YES;self.live.editable=NO;
     self.live.backgroundColor=[UIColor colorWithWhite:0.10 alpha:1];
     self.live.layer.cornerRadius=12;
-    for(UIView *pane in @[self.canvas,self.live]){
-        NSLayoutConstraint *height=[pane.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:pane==self.canvas?0.30:0.22];
-        height.priority=740;height.active=YES;
-    }
     self.thread=[@{@"id":NSUUID.UUID.UUIDString,@"project":@""} mutableCopy];
     self.threads=[NSMutableArray array];
     [self refreshMeter];
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,stats,self.transcript,self.canvas,self.live,input]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=6;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+    for(UIView *pane in @[self.canvas,self.live]){
+        NSLayoutConstraint *height=[pane.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:pane==self.canvas?0.30:0.22];
+        height.priority=740;height.active=YES;
+    }
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *bottom=[stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8];bottom.priority=UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:10],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-10],bottom,[stack.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8],[top.heightAnchor constraintEqualToConstant:36],[self.modelButton.heightAnchor constraintEqualToConstant:34]]];
