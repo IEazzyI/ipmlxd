@@ -337,6 +337,8 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Frameworks": @"Фреймворки",
             @"Export IPA": @"Экспорт IPA",
             @"Copy log": @"Копировать лог",
+            @"Saved projects": @"Сохранённые проекты",
+            @"Current project": @"Текущий проект",
             @"Ready to sign": @"Готово к подписи",
             @"Requires HTTPS hosting": @"Нужен HTTPS-сервер",
             @"Sign a current UIKit IPA first.": @"Сначала подпишите IPA текущего проекта.",
@@ -2351,33 +2353,9 @@ static NSString *L(NSString *english) {
     }
     self.logView.text=[L(@"Project deleted: ") stringByAppendingString:folder.lastPathComponent];
 }
-- (void)projects:(UIButton *)sender {
-    [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
+- (void)saveProjectAsNew {
     NSURL *root=[self projectRoot];
-    NSError *error=nil;
-    if (![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { self.logView.text=error.localizedDescription; return; }
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Projects") message:L(@"Local Objective-C projects") preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Create project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self createTemplate:@"Blank UIKit"]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Delete project") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self deleteProjectTapped:self.projectsButton]; });
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"New from template") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showTemplates]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import GitHub Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self githubImport]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self pickProjectFile:3];
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self pickProjectFile:1];
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self exportProjectZIP:sender];
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Save project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        if (self.activeMode!=5 && !self.projectURL) [self activateUIKitFile:self.currentFile ?: @"main.m"];
-        [self captureProjectEdit];
-        if ([self saveProject]) self.logView.text=L(self.projectURL ? @"Project saved" : @"Draft saved");
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Save as new project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    if(![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr])return;
         UIAlertController *name=[UIAlertController alertControllerWithTitle:L(@"Project name") message:nil preferredStyle:UIAlertControllerStyleAlert];
         [name addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"MyApp"; }];
         [name addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -2390,27 +2368,121 @@ static NSString *L(NSString *english) {
             if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&err]) { self.logView.text=[NSString stringWithFormat:L(@"FAIL: %@"),err.localizedDescription]; return; }
             NSURL *old=self.projectURL; self.projectURL=folder;
             if (![self saveProject]) { self.projectURL=old; [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; return; }
-            [self updateProjectLabel]; self.logView.text=[L(@"Saved project: ") stringByAppendingString:value];
+            [self invalidateBuildExport];[self updateProjectLabel]; self.logView.text=[L(@"Saved project: ") stringByAppendingString:value];
         }]];
         [self presentViewController:name animated:YES completion:nil];
-    }]];
-    for (NSURL *projectRoot in [self projectRoots]) {
-        NSArray<NSURL *> *folders=[NSFileManager.defaultManager contentsOfDirectoryAtURL:projectRoot includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
-        for (NSURL *folder in folders) {
-            if (![NSFileManager.defaultManager fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"main.m"]]) continue;
-            NSString *title=folder.lastPathComponent;
-            if (![projectRoot isEqual:root] && [NSFileManager.defaultManager fileExistsAtPath:[[root URLByAppendingPathComponent:title] path]]) {
-                title=[title stringByAppendingString:@" (Проекты)"];
-            }
-            [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-                [self openProjectAtURL:folder file:@"main.m"];
-            }]];
-        }
+
+}
+- (UILabel *)projectSectionLabel:(NSString *)title {
+    UILabel *label=[UILabel new];
+    label.text=title;label.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    label.textColor=UIColor.secondaryLabelColor;
+    [label.heightAnchor constraintGreaterThanOrEqualToConstant:30].active=YES;
+    return label;
+}
+- (UIButton *)projectMenuRow:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol {
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *config=[UIButtonConfiguration plainButtonConfiguration];
+    config.title=title;config.subtitle=subtitle;
+    config.image=[UIImage systemImageNamed:symbol];config.imagePadding=12;config.titlePadding=4;
+    config.titleAlignment=UIButtonConfigurationTitleAlignmentLeading;
+    config.baseForegroundColor=UIColor.labelColor;
+    config.contentInsets=NSDirectionalEdgeInsetsMake(12,14,12,14);
+    button.configuration=config;button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    button.backgroundColor=[self workspaceColor:1];button.layer.cornerRadius=12;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:54].active=YES;
+    return button;
+}
+- (void)projects:(UIButton *)sender {
+    if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling || self.presentedViewController)return;
+    [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
+    NSURL *root=[self projectRoot];NSError *error=nil;
+    if(![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]){
+        self.logView.text=error.localizedDescription;[self selectWorkspaceTab:2];return;
     }
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    UIView *anchor=sender.window && !self.projectBar.hidden ? sender : self.overflowButton;
-    menu.popoverPresentationController.sourceView=anchor; menu.popoverPresentationController.sourceRect=anchor.bounds;
-    [self presentViewController:menu animated:YES completion:nil];
+    NSMutableArray<NSURL *> *folders=[NSMutableArray array];
+    for(NSURL *projectRoot in [self projectRoots]){
+        for(NSURL *folder in [NSFileManager.defaultManager contentsOfDirectoryAtURL:projectRoot includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr])
+            if([self isManagedProjectFolder:folder])[folders addObject:folder];
+    }
+    [folders sortUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){
+        NSComparisonResult order=[a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+        return order==NSOrderedSame?[a.path compare:b.path]:order;
+    }];
+    UIViewController *vc=[UIViewController new];vc.title=L(@"Projects");
+    vc.view.backgroundColor=[self workspaceColor:0];
+    vc.navigationItem.largeTitleDisplayMode=UINavigationItemLargeTitleDisplayModeAlways;
+    vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    nav.navigationBar.prefersLargeTitles=YES;
+    __weak Lab *weak=self;__weak UINavigationController *weakNav=nav;
+    void(^afterClose)(void(^)(Lab *))=^(void(^action)(Lab *)){
+        Lab *lab=weak;UINavigationController *controller=weakNav;
+        if(!lab || !controller || controller.isBeingDismissed)return;
+        [controller dismissViewControllerAnimated:YES completion:^{Lab *strong=weak;if(strong && action)action(strong);}];
+    };
+    UIStackView *rows=nil;UIScrollView *scroll=[self workspaceScrollWithRows:&rows];
+    rows.spacing=8;scroll.translatesAutoresizingMaskIntoConstraints=NO;
+    [vc.view addSubview:scroll];UILayoutGuide *safe=vc.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:10],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-10]
+    ]];
+    UIButton *create=[self projectMenuRow:L(@"Create project") subtitle:nil symbol:@"plus"];
+    create.configuration=[UIButtonConfiguration filledButtonConfiguration];
+    UIButtonConfiguration *createConfig=create.configuration;createConfig.title=L(@"Create project");createConfig.image=[UIImage systemImageNamed:@"plus"];createConfig.imagePadding=8;createConfig.baseBackgroundColor=[self workspaceColor:2];createConfig.baseForegroundColor=UIColor.whiteColor;create.configuration=createConfig;
+    [create addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *action){afterClose(^(Lab *lab){[lab createTemplate:@"Blank UIKit"];});}] forControlEvents:UIControlEventTouchUpInside];
+    UIButton *importButton=[self projectMenuRow:L(@"Import") subtitle:nil symbol:@"square.and.arrow.down"];
+    UIAction *github=[UIAction actionWithTitle:L(@"Import GitHub Xcode ZIP") image:[UIImage systemImageNamed:@"arrow.down.circle"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab githubImport];});}];
+    UIAction *xcode=[UIAction actionWithTitle:L(@"Import Xcode ZIP") image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:3];});}];
+    UIAction *zip=[UIAction actionWithTitle:L(@"Import ZIP") image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:1];});}];
+    importButton.menu=[UIMenu menuWithTitle:L(@"Import") children:@[github,xcode,zip]];importButton.showsMenuAsPrimaryAction=YES;
+    [rows addArrangedSubview:create];[rows addArrangedSubview:importButton];
+    UIButton *templates=[self projectMenuRow:L(@"New from template") subtitle:nil symbol:@"square.grid.2x2"];
+    [templates addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab showTemplates];});}] forControlEvents:UIControlEventTouchUpInside];
+    [rows addArrangedSubview:templates];
+    [rows addArrangedSubview:[self projectSectionLabel:[NSString stringWithFormat:@"%@ · %lu",L(@"Saved projects"),(unsigned long)folders.count]]];
+    if(!folders.count){
+        UILabel *empty=[UILabel new];empty.text=L(@"No saved projects");empty.textColor=UIColor.secondaryLabelColor;empty.textAlignment=NSTextAlignmentCenter;
+        empty.font=[UIFont systemFontOfSize:15];[empty.heightAnchor constraintEqualToConstant:65].active=YES;
+        [rows addArrangedSubview:empty];
+    }
+    for(NSURL *folder in folders){
+        BOOL current=self.projectURL && [self.projectURL.URLByStandardizingPath.path isEqualToString:folder.URLByStandardizingPath.path];
+        NSString *title=folder.lastPathComponent;
+        if(![folder.URLByDeletingLastPathComponent isEqual:root] && [NSFileManager.defaultManager fileExistsAtPath:[root URLByAppendingPathComponent:title].path])
+            title=[title stringByAppendingString:@" (Проекты)"];
+        NSString *subtitle=current?L(@"Current project"):@"Objective-C";
+        UIButton *open=[self projectMenuRow:title subtitle:subtitle symbol:current?@"folder.fill":@"folder"];
+        [open addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
+            if([lab openProjectAtURL:folder file:@"main.m"])[lab selectWorkspaceTab:1];else [lab selectWorkspaceTab:2];
+        });}] forControlEvents:UIControlEventTouchUpInside];
+        UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];[more setImage:[UIImage systemImageNamed:@"ellipsis.circle"] forState:UIControlStateNormal];
+        more.accessibilityLabel=[NSString stringWithFormat:@"%@: %@",L(@"More actions"),title];
+        [more.widthAnchor constraintEqualToConstant:46].active=YES;
+        UIAction *remove=[UIAction actionWithTitle:L(@"Delete project") image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab confirmProjectDeletion:folder];});}];
+        remove.attributes=UIMenuElementAttributesDestructive;
+        more.menu=[UIMenu menuWithTitle:title children:@[remove]];more.showsMenuAsPrimaryAction=YES;
+        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[open,more]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentFill;
+        row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=12;
+        [rows addArrangedSubview:row];
+    }
+    [rows addArrangedSubview:[self projectSectionLabel:L(@"Current project")]];
+    NSArray *titles=@[@"Save project",@"Save as new project",@"Export ZIP"];
+    NSArray *symbols=@[@"checkmark.circle",@"doc.on.doc",@"square.and.arrow.up"];
+    for(NSUInteger i=0;i<titles.count;i++){
+        UIButton *button=[self projectMenuRow:L(titles[i]) subtitle:nil symbol:symbols[i]];
+        [button addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
+            if(i==0){if(lab.activeMode!=5 && !lab.projectURL)[lab activateUIKitFile:lab.currentFile ?: @"main.m"];[lab captureProjectEdit];if([lab saveProject])lab.logView.text=L(lab.projectURL?@"Project saved":@"Draft saved");}
+            else if(i==1)[lab saveProjectAsNew];
+            else [lab exportProjectZIP:lab.projectsButton];
+        });}] forControlEvents:UIControlEventTouchUpInside];
+        [rows addArrangedSubview:button];
+    }
+    [self presentViewController:nav animated:YES completion:nil];
 }
 - (void)addSourceTapped:(UIButton *)sender {
     if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling) return;
@@ -2917,7 +2989,8 @@ static NSString *L(NSString *english) {
     NSURL *archive=[folder URLByAppendingPathComponent:[(self.projectURL.lastPathComponent ?: @"UIKitDraft") stringByAppendingPathExtension:@"zip"]];
     if (!WriteProjectZIP(archive,entries,nullptr)) { [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; self.logView.text=L(@"ZIP export failed"); return; }
     UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[archive] applicationActivities:nil];
-    share.popoverPresentationController.sourceView=sender; share.popoverPresentationController.sourceRect=sender.bounds;
+    UIView *anchor=(sender.window && !self.projectBar.hidden)?sender:self.view;
+    share.popoverPresentationController.sourceView=anchor; share.popoverPresentationController.sourceRect=anchor.bounds;
     share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
     [self presentViewController:share animated:YES completion:nil];
 }
