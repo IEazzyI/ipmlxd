@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Reuse only the native Swift module from the successful, pinned v5.6 run.
 # The base IPA (editor, Clang, projects) is freshly compiled for this commit.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "::error::Swift packaging failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="$1"
 PRIOR="$2"
@@ -19,7 +20,14 @@ FW="Frameworks/IPMLXDSwiftCompiler.framework"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$OLD/Info.plist")" = com.ipmlxd.lab
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OLD/Info.plist")" = 0.5.6
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = com.ipmlxd.lab
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = 0.6.3
+for key in CFBundleShortVersionString CFBundleVersion; do
+    expected="$(/usr/libexec/PlistBuddy -c "Print :$key" "$ROOT/Sources/Info.plist")"
+    actual="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP/Info.plist")"
+    if [ "$actual" != "$expected" ]; then
+        echo "::error::Base IPA $key is $actual, expected $expected"
+        exit 1
+    fi
+done
 test -f "$APP/ipmlxd"
 test -f "$OLD/$FW/IPMLXDSwiftCompiler"
 test -f "$OLD/SwiftResources/clang/include/stddef.h"
@@ -37,7 +45,7 @@ grep -qx _ipmlxd_swift_frontend "$TMP/exports.txt"
 test "$(wc -l < "$TMP/exports.txt" | tr -d ' ')" = 1
 cmp "$OLD/$FW/IPMLXDSwiftCompiler" "$APP/$FW/IPMLXDSwiftCompiler"
 (cd "$OUT" && zip -qr ipmlxd-unified-unsigned.ipa Payload && unzip -t ipmlxd-unified-unsigned.ipa)
-python3 - "$OUT/ipmlxd-unified-unsigned.ipa" <<'PY'
+python3 - "$OUT/ipmlxd-unified-unsigned.ipa" "$ROOT/Sources/Info.plist" <<'PY'
 import zipfile,sys,plistlib
 with zipfile.ZipFile(sys.argv[1]) as z:
     apps={n.split('/')[1] for n in z.namelist() if n.startswith('Payload/') and n.count('/')>=2}
@@ -46,7 +54,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert prefix+'Frameworks/IPMLXDSwiftCompiler.framework/IPMLXDSwiftCompiler' in z.namelist()
     p=plistlib.loads(z.read(prefix+'Info.plist'))
     assert p['CFBundleIdentifier']=='com.ipmlxd.lab'
-    assert p['CFBundleShortVersionString']=='0.6.3'
+    with open(sys.argv[2], 'rb') as f:
+        expected=plistlib.load(f)
+    for key in ('CFBundleIdentifier','CFBundleShortVersionString','CFBundleVersion'):
+        assert p[key]==expected[key], (key,p[key],expected[key])
     assert p['MinimumOSVersion']=='17.0'
-print('PASS: one fresh ipmlxd v0.6.3 app with byte-identical v5.6 Swift framework')
+print(f"PASS: one fresh ipmlxd v{p['CFBundleShortVersionString']} app with byte-identical v5.6 Swift framework")
 PY
