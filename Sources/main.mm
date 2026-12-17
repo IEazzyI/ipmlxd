@@ -32,6 +32,7 @@ extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
 extern NSString *FormatNativeSource(NSString *, BOOL);
+extern NSString *FormatNativeSourceRange(NSString *, BOOL, NSRange);
 extern NSArray<NSString *> *AvailableProjectFrameworks(void);
 extern BOOL ProjectResourceNameValid(NSString *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
@@ -418,6 +419,71 @@ static NSString *L(NSString *english) {
 }
 
 // TextKit 1 gutter. Wrapped fragments retain their logical source line number.
+@interface EditorFlatAction : NSObject
+@property(nonatomic,copy) NSString *title;
+@property(nonatomic,copy) NSString *hint;
+@property(nonatomic) BOOL disabled;
+@property(nonatomic) BOOL section;
+@property(nonatomic) UIAlertActionStyle style;
+@property(nonatomic,copy) void (^handler)(EditorFlatAction *);
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(EditorFlatAction *))handler;
+@end
+@implementation EditorFlatAction
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(EditorFlatAction *))handler {
+    EditorFlatAction *a=[self new];a.title=title;a.style=style;a.handler=handler;return a;
+}
+@end
+@interface EditorFlatMenu : UIViewController
+@property(nonatomic,copy) NSString *heading;
+@property(nonatomic,copy) NSString *message;
+@property(nonatomic,strong) NSMutableArray<EditorFlatAction *> *actions;
+@property(nonatomic,strong) NSMutableArray<UITextField *> *textFields;
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(EditorFlatAction *)action;
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler;
+@end
+@implementation EditorFlatMenu
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style {
+    EditorFlatMenu *m=[self new];m.heading=title;m.message=message;m.actions=[NSMutableArray array];m.textFields=[NSMutableArray array];m.modalPresentationStyle=UIModalPresentationOverFullScreen;m.modalTransitionStyle=UIModalTransitionStyleCrossDissolve;return m;
+}
+- (void)addAction:(EditorFlatAction *)action {[self.actions addObject:action];}
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler {
+    UITextField *f=[UITextField new];f.textColor=UIColor.whiteColor;f.backgroundColor=[UIColor colorWithRed:0.10 green:0.12 blue:0.17 alpha:1];f.borderStyle=UITextBorderStyleRoundedRect;f.keyboardAppearance=UIKeyboardAppearanceDark;if(handler)handler(f);[self.textFields addObject:f];
+}
+- (void)choose:(UIButton *)sender {
+    if(sender.tag<0 || (NSUInteger)sender.tag>=self.actions.count)return;
+    EditorFlatAction *a=self.actions[(NSUInteger)sender.tag];void (^handler)(EditorFlatAction *)=[a.handler copy];
+    for(EditorFlatAction *item in self.actions)item.handler=nil;
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:^{ (void)self.view;if(handler)handler(a); }];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=[UIColor colorWithWhite:0 alpha:0.65];
+    UIView *panel=[UIView new];panel.translatesAutoresizingMaskIntoConstraints=NO;panel.backgroundColor=[UIColor colorWithRed:0.10 green:0.11 blue:0.16 alpha:1];panel.layer.cornerRadius=18;panel.clipsToBounds=YES;[self.view addSubview:panel];
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:scroll];
+    UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint *center=[panel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];center.priority=750;
+    NSLayoutConstraint *width=[panel.widthAnchor constraintEqualToConstant:420];width.priority=750;
+    NSLayoutConstraint *height=[panel.heightAnchor constraintEqualToAnchor:stack.heightAnchor constant:32];height.priority=750;
+    [NSLayoutConstraint activateConstraints:@[center,width,height,[panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:20],[panel.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-20],[panel.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-12],[panel.heightAnchor constraintGreaterThanOrEqualToConstant:100],[scroll.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-16],[scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],[scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
+    for(NSString *value in @[self.heading ?: @"",self.message ?: @""]){if(!value.length)continue;UILabel *l=[UILabel new];l.numberOfLines=0;l.text=value;BOOL heading=value==self.heading;l.font=heading?[UIFont boldSystemFontOfSize:20]:[UIFont systemFontOfSize:14];l.textColor=heading?UIColor.whiteColor:[UIColor colorWithWhite:0.72 alpha:1];[stack addArrangedSubview:l];}
+    for(UITextField *f in self.textFields){[stack addArrangedSubview:f];[f.heightAnchor constraintEqualToConstant:44].active=YES;}
+    NSInteger index=0;
+    for(EditorFlatAction *a in self.actions){
+        NSInteger tag=index++;
+        if(a.section){UILabel *section=[UILabel new];section.text=a.title;section.font=[UIFont boldSystemFontOfSize:12];section.textColor=[UIColor colorWithWhite:0.68 alpha:1];[stack addArrangedSubview:section];continue;}
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=tag;b.enabled=!a.disabled;b.backgroundColor=[UIColor colorWithRed:0.15 green:0.16 blue:0.22 alpha:1];b.layer.cornerRadius=9;
+        UILabel *label=[UILabel new];label.text=a.title;label.numberOfLines=0;label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.textColor=a.disabled?UIColor.grayColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor);
+        UILabel *hint=[UILabel new];hint.text=a.hint;hint.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];hint.textColor=UIColor.lightGrayColor;[hint setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];hint.hidden=!a.hint.length;
+        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,hint]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;row.alignment=UIStackViewAlignmentCenter;row.userInteractionEnabled=NO;row.translatesAutoresizingMaskIntoConstraints=NO;[b addSubview:row];
+        [NSLayoutConstraint activateConstraints:@[[row.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:12],[row.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-12],[row.topAnchor constraintEqualToAnchor:b.topAnchor constant:10],[row.bottomAnchor constraintEqualToAnchor:b.bottomAnchor constant:-10],[b.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
+        b.accessibilityLabel=a.title;[b addTarget:self action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:b];
+    }
+}
+@end
+
+
 @interface CodeView : UITextView
 @property(nonatomic,strong) UIView *gutter;
 @property(nonatomic,strong) NSTextStorage *codeStorage;
@@ -428,6 +494,7 @@ static NSString *L(NSString *english) {
 @property(nonatomic,strong) UIButton *hideKeyboardButton;
 @property(nonatomic,strong) UIButton *accessoryUndo;
 @property(nonatomic,strong) UIButton *accessoryRedo;
+@property(nonatomic,strong) UIView *toolPanel;
 @end
 @interface LineGutter : UIView
 @property(nonatomic,weak) CodeView *code;
@@ -832,6 +899,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic,strong) NSLayoutConstraint *workspaceBottom;
 @property (nonatomic,strong) NSLayoutConstraint *workspaceDockBottom;
 @property (nonatomic,strong) UIStackView *workspaceStack;
+@property(nonatomic,strong) UIView *persistentEditorPanel;
+@property(nonatomic,strong) NSLayoutConstraint *persistentEditorHeight;
+@property(nonatomic,strong) UIButton *panelToggle;
 @property (nonatomic,strong) UIButton *signBuildButton;
 @property (nonatomic,strong) UIStackView *previewPanel;
 @property (nonatomic,strong) UIView *previewHost;
@@ -954,8 +1024,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     v.commandButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [v.commandButton setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
     v.commandButton.accessibilityLabel=L(@"Keyboard commands");
-    v.commandButton.showsMenuAsPrimaryAction=YES;
-    v.commandButton.menu=[self keyboardMenu];
+    [v.commandButton addTarget:self action:@selector(showEditorCommands:) forControlEvents:UIControlEventTouchUpInside];
     v.suggestionButton=[UIButton buttonWithType:UIButtonTypeSystem];
     v.suggestionButton.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     v.suggestionButton.titleLabel.lineBreakMode=NSLineBreakByTruncatingTail;
@@ -994,7 +1063,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     symbols.translatesAutoresizingMaskIntoConstraints=NO; [accessory addSubview:symbols];
     [NSLayoutConstraint activateConstraints:@[[symbols.leadingAnchor constraintEqualToAnchor:accessory.leadingAnchor],[symbols.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor],[symbols.topAnchor constraintEqualToAnchor:accessory.topAnchor],[symbols.heightAnchor constraintEqualToConstant:36]]];
-    v.inputAccessoryView=accessory;
+    v.toolPanel=accessory;
     return v;
 }
 - (void)highlight:(UITextView *)view {
@@ -1038,17 +1107,36 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.view endEditing:YES];
 }
 - (void)findFocusedCode:(BOOL)replace {
-    UITextView *target=[self focusedCode];
-    if (!target.editable || target.hidden) return;
-    [self closeCodeSearch]; self.lastEditor=target;
-    [target becomeFirstResponder];
-    [target.findInteraction presentFindNavigatorShowingReplace:replace];
+    UITextView *target=[self focusedCode];if(!target.editable || target.hidden)return;
+    [self closeCodeSearch];self.lastEditor=target;
+    if(!replace){[target becomeFirstResponder];[target.findInteraction presentFindNavigatorShowingReplace:NO];return;}
+    EditorFlatMenu *prompt=[EditorFlatMenu alertControllerWithTitle:AIText(@"Поиск / замена",@"Find / replace") message:AIText(@"Замена текста в текущем файле",@"Replace text in current file") preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=AIText(@"Найти",@"Find");f.text=[self editorSymbol:target];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=AIText(@"Заменить на",@"Replace with");f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    for(NSNumber *all in @[@NO,@YES]){
+        [prompt addAction:[EditorFlatAction actionWithTitle:all.boolValue?AIText(@"Заменить всё",@"Replace all"):AIText(@"Заменить",@"Replace") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            NSString *query=prompt.textFields[0].text ?: @"",*replacement=prompt.textFields[1].text ?: @"",*body=target.text ?: @"";
+            if(!query.length || !target.editable)return;
+            NSUInteger count=0;
+            if(all.boolValue){
+                NSMutableString *out=[body mutableCopy];count=[out replaceOccurrencesOfString:query withString:replacement options:NSLiteralSearch range:NSMakeRange(0,body.length)];
+                if(count){NSUndoManager *undo=target.undoManager;[undo beginUndoGrouping];[self replaceEditorRange:NSMakeRange(0,body.length) withText:out view:target];[undo endUndoGrouping];}
+            }else{
+                NSRange range=target.selectedRange;NSUInteger from=MIN(range.location,body.length);
+                NSRange found=[body rangeOfString:query options:NSLiteralSearch range:NSMakeRange(from,body.length-from)];if(found.location==NSNotFound)found=[body rangeOfString:query options:NSLiteralSearch];
+                if(found.location!=NSNotFound){[self replaceEditorRange:found withText:replacement view:target];count=1;[self jumpToRange:NSMakeRange(found.location,replacement.length) inView:target];}
+            }
+            EditorFlatMenu *done=[EditorFlatMenu alertControllerWithTitle:AIText(@"Замена завершена",@"Replacement complete") message:[NSString stringWithFormat:AIText(@"Заменено совпадений: %lu",@"Replaced matches: %lu"),(unsigned long)count] preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:done animated:YES completion:nil];
+        }]];
+    }
+    [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)goToCodeLine {
     UITextView *v=[self focusedCode];
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Go to line") message:L(@"Line number") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *prompt=[EditorFlatMenu alertControllerWithTitle:L(@"Go to line") message:L(@"Line number") preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *field){field.keyboardType=UIKeyboardTypeNumberPad;field.placeholder=@"1";}];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Go to line") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Go to line") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *action){
         NSString *input=prompt.textFields.firstObject.text;
         if (!input.length || input.length>9 || [input rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) {self.logView.text=L(@"Invalid line number");return;}
         NSUInteger line=(NSUInteger)input.integerValue;
@@ -1062,7 +1150,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [v becomeFirstResponder];
         [self jumpToRange:NSMakeRange(range.location,0) inView:v];
     }]];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)toggleLineComment {
@@ -1150,37 +1238,44 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(action==NSSelectorFromString(spec[@"action"])) return [self keyboardActionAvailable:action];
     return [super canPerformAction:action withSender:sender];
 }
-- (UIMenu *)keyboardMenu {
-    NSMutableArray<UIMenu *> *groups=[NSMutableArray array];
+- (void)showEditorCommands:(id)sender {
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Keyboard shortcuts") message:nil preferredStyle:UIAlertControllerStyleAlert];
     NSArray *names=@[@"Navigation",@"Editing",@"Project and build"];
     __weak Lab *weak=self;
-    for (NSUInteger i=0;i<names.count;i++) {
-        NSMutableArray<UIMenuElement *> *items=[NSMutableArray array];
-        for (NSDictionary *spec in [self keyboardCommandSpecs]) {
-            if ([spec[@"group"] unsignedIntegerValue]!=i) continue;
+    for(NSUInteger i=0;i<names.count;i++){
+        EditorFlatAction *section=[EditorFlatAction actionWithTitle:L(names[i]) style:UIAlertActionStyleDefault handler:nil];section.section=YES;[menu addAction:section];
+        for(NSDictionary *spec in [self keyboardCommandSpecs]){
+            if([spec[@"group"] unsignedIntegerValue]!=i)continue;
             SEL action=NSSelectorFromString(spec[@"action"]);
-            NSString *title=[NSString stringWithFormat:@"%@    %@",L(spec[@"title"]),spec[@"hint"]];
-            UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction *a){
-                Lab *strong=weak; if ([strong keyboardActionAvailable:action]) {
-                    // Invoke the same responder action as the hardware shortcut.
-                    [UIApplication.sharedApplication sendAction:action to:strong from:nil forEvent:nil];
-                }
-            }];
-            if(![self keyboardActionAvailable:action]) item.attributes=UIMenuElementAttributesDisabled;
-            [items addObject:item];
+            EditorFlatAction *item=[EditorFlatAction actionWithTitle:L(spec[@"title"]) style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){Lab *strong=weak;if([strong keyboardActionAvailable:action])[UIApplication.sharedApplication sendAction:action to:strong from:nil forEvent:nil];}];item.hint=spec[@"hint"];item.disabled=![self keyboardActionAvailable:action];[menu addAction:item];
         }
-        if(i==2) {
-            UIAction *unavailable=[UIAction actionWithTitle:[NSString stringWithFormat:@"%@    ⌘R",L(@"Build & Run (not implemented)")] image:nil identifier:nil handler:^(__kindof UIAction *a){}];
-            unavailable.attributes=UIMenuElementAttributesDisabled; [items addObject:unavailable];
+        if(i==1){
+            [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak renameEditorSymbol];}]];
+            [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Свернуть / развернуть код",@"Fold / expand code") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak foldSelection];}]];
         }
-        [groups addObject:[UIMenu menuWithTitle:L(names[i]) image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items]];
     }
-    return [UIMenu menuWithTitle:L(@"Keyboard shortcuts") children:groups];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
 }
-- (void)refreshKeyboardMenus {
-    if (!self.editor || !self.helper) return;
-    for (CodeView *v in @[(CodeView *)self.editor,(CodeView *)self.helper])
-        v.commandButton.menu=[self keyboardMenu];
+- (void)refreshKeyboardMenus {}
+- (void)togglePersistentEditorPanel:(id)sender {
+    BOOL hidden=![[NSUserDefaults standardUserDefaults] boolForKey:@"IDEEditorPanelHidden"];
+    [[NSUserDefaults standardUserDefaults] setBool:hidden forKey:@"IDEEditorPanelHidden"];
+    [self applyPersistentEditorPanel];
+}
+- (void)applyPersistentEditorPanel {
+    BOOL hidden=[[NSUserDefaults standardUserDefaults] boolForKey:@"IDEEditorPanelHidden"];
+    ((CodeView *)self.editor).toolPanel.hidden=hidden;
+    self.persistentEditorHeight.constant=hidden?30:112;
+    [self.panelToggle setTitle:hidden?AIText(@"Показать инструменты",@"Show tools"):AIText(@"Скрыть инструменты",@"Hide tools") forState:UIControlStateNormal];
+}
+- (void)setupPersistentEditorPanel {
+    UIView *panel=[UIView new];panel.clipsToBounds=YES;panel.backgroundColor=[self workspaceColor:1];panel.layer.cornerRadius=10;self.persistentEditorPanel=panel;
+    self.panelToggle=[UIButton buttonWithType:UIButtonTypeSystem];self.panelToggle.titleLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];[self.panelToggle addTarget:self action:@selector(togglePersistentEditorPanel:) forControlEvents:UIControlEventTouchUpInside];
+    UIView *tools=((CodeView *)self.editor).toolPanel;tools.translatesAutoresizingMaskIntoConstraints=NO;self.panelToggle.translatesAutoresizingMaskIntoConstraints=NO;
+    [panel addSubview:self.panelToggle];[panel addSubview:tools];self.persistentEditorHeight=[panel.heightAnchor constraintEqualToConstant:112];
+    [NSLayoutConstraint activateConstraints:@[self.persistentEditorHeight,[self.panelToggle.topAnchor constraintEqualToAnchor:panel.topAnchor],[self.panelToggle.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[self.panelToggle.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],[self.panelToggle.heightAnchor constraintEqualToConstant:30],[tools.topAnchor constraintEqualToAnchor:self.panelToggle.bottomAnchor],[tools.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[tools.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],[tools.heightAnchor constraintEqualToConstant:82]]];
+    [self applyPersistentEditorPanel];
 }
 - (void)kFind:(id)sender { if([self keyboardActionAvailable:_cmd]) [self findFocusedCode:NO]; }
 - (void)kReplace:(id)sender { if([self keyboardActionAvailable:_cmd]) [self findFocusedCode:YES]; }
@@ -1198,13 +1293,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)kFiles:(id)sender { if([self keyboardActionAvailable:_cmd]) [self showNavigator]; }
 - (void)kHistory:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self showHistory:self.overflowButton]; } }
 - (void)findCode:(UIButton *)sender {
-    UITextView *target = sender == self.findHelperButton ? self.helper : self.editor;
-    if (!target.editable || target.hidden) return;
-    UITextView *other = target == self.editor ? self.helper : self.editor;
-    [other.findInteraction dismissFindNavigator];
-    [target becomeFirstResponder];
-    self.lastEditor=target;
-    [target.findInteraction presentFindNavigatorShowingReplace:YES];
+    self.lastEditor=sender==self.findHelperButton?self.helper:self.editor;[self findFocusedCode:YES];
 }
 - (UITextView *)focusedCode {
     return self.activeMode==4 && self.lastEditor==self.helper ? self.helper : self.editor;
@@ -1217,6 +1306,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         code.accessoryUndo.enabled=code.editable && code.undoManager.canUndo;
         code.accessoryRedo.enabled=code.editable && code.undoManager.canRedo;
     }
+    ((CodeView *)self.editor).accessoryUndo.enabled=v.editable && v.undoManager.canUndo;
+    ((CodeView *)self.editor).accessoryRedo.enabled=v.editable && v.undoManager.canRedo;
     [self refreshKeyboardMenus]; [self refreshWorkspaceMenus];
 }
 - (void)textViewDidBeginEditing:(UITextView *)view { self.lastEditor=view; [self refreshUndo]; [self scheduleCompletion]; }
@@ -1321,6 +1412,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(link)[visible addObject:self.sourceLabel];
         [visible addObject:self.editor];
         if(link){[visible addObject:self.helperLabel];[visible addObject:self.helper];}
+        if(self.persistentEditorPanel)[visible addObject:self.persistentEditorPanel];
     }
     if(build){[visible addObject:self.logView];[visible addObject:self.buildButtons];}
     if(settings)[visible addObject:self.preferencesScroll];
@@ -2297,6 +2389,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.drafts addObject:@"import SwiftUI\n@main struct Demo: App {\n    var body: some Scene {\n        WindowGroup { Text(\"SwiftUI built on iPhone!\") }\n    }\n}\n"];
     self.editor = [self codeEditor];
     self.helper = [self codeEditor];
+    [self setupPersistentEditorPanel];
     self.helper.text = @"int helper(int x) { return x * 2; }\n";
     self.mode = [[UISegmentedControl alloc] initWithItems:@[@"IR", @"C17", @"C++17", @"C++20", @"LLD", @"UIKit", @"Swift", @"SwiftUI"]];
     [self.mode setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
@@ -3361,20 +3454,22 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return self.activeMode!=0 && v==self.editor && [file isEqualToString:stem];
 }
 - (void)jumpToRange:(NSRange)range inView:(UITextView *)v {
-    if (range.location==NSNotFound || NSMaxRange(range)>v.text.length) return;
-    self.lastEditor=v; v.selectedRange=range; [v scrollRangeToVisible:range];
+    if(range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location)return;
+    self.lastEditor=v;v.selectedRange=range;[self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
+    void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];[v scrollRectToVisible:CGRectInset(caret,0,-36) animated:NO];}};
+    scroll();dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),scroll);
 }
 - (void)showIssues {
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Issues") message:self.buildIssues.count ? nil : L(@"No build issues") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Issues") message:self.buildIssues.count ? nil : L(@"No build issues") preferredStyle:UIAlertControllerStyleAlert];
     for (NSDictionary *issue in self.buildIssues) {
         NSString *title=[NSString stringWithFormat:@"%@:%@ %@",issue[@"file"],issue[@"line"],issue[@"message"]];
-        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-            if (self.activeMode==5 && self.projectSources[issue[@"file"]]) { [self captureProjectEdit]; [self showProjectFile:issue[@"file"]]; }
+        [menu addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            if (self.activeMode==5 && self.projectSources[issue[@"file"]]) { [self captureProjectEdit]; if(![self.currentFile isEqualToString:issue[@"file"]])[self showProjectFile:issue[@"file"]]; }
             UITextView *v=self.activeMode==4 && [issue[@"file"] isEqual:@"link-helper.c"] ? self.helper : self.editor;
             if ([self issue:issue matchesView:v]) [self jumpToRange:[self lineRange:[issue[@"line"] unsignedIntegerValue] inText:v.text] inView:v];
         }]];
     }
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)replaceEditorRange:(NSRange)range withText:(NSString *)text view:(UITextView *)v {
@@ -3417,9 +3512,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)refreshCompletion {
     if(!self.automaticSuggestions) return;
     CodeView *v=(CodeView *)[self focusedCode];
-    if (!v.isFirstResponder || !v.editable) return;
+    if (!v.editable) return;
     NSString *first=[self completionsForView:v prefixRange:nullptr].firstObject;
-    [v.suggestionButton setTitle:first ? [NSString stringWithFormat:@"%@  ·  %@",L(@"Complete"),first] : L(@"Complete") forState:UIControlStateNormal];
+    [((CodeView *)self.editor).suggestionButton setTitle:first ? [NSString stringWithFormat:@"%@  ·  %@",L(@"Complete"),first] : L(@"Complete") forState:UIControlStateNormal];
 }
 - (void)acceptSuggestion:(UIButton *)sender {
     UITextView *v=[self focusedCode]; NSRange range=NSMakeRange(NSNotFound,0);
@@ -3430,27 +3525,28 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)completeCode {
     UITextView *v=[self focusedCode]; NSRange range=NSMakeRange(NSNotFound,0);
     NSArray *matches=[self completionsForView:v prefixRange:&range];
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Complete") message:matches.count ? nil : L(@"No completions") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Complete") message:matches.count ? nil : L(@"No completions") preferredStyle:UIAlertControllerStyleAlert];
     for (NSString *word in matches)
-        [menu addAction:[UIAlertAction actionWithTitle:word style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self replaceEditorRange:range withText:word view:v];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [menu addAction:[EditorFlatAction actionWithTitle:word style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self replaceEditorRange:range withText:word view:v];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)formatCode {
     if (self.activeMode==0 || self.activeMode>=6) { self.logView.text=L(@"Source format is available for C, C++ and Objective-C."); return; }
-    UITextView *v=[self focusedCode]; NSString *formatted=FormatNativeSource(v.text ?: @"",self.activeMode==5);
+    UITextView *v=[self focusedCode];NSRange selected=v.selectedRange;
+    NSString *formatted=selected.length?FormatNativeSourceRange(v.text ?: @"",self.activeMode==5,selected):FormatNativeSource(v.text ?: @"",self.activeMode==5);
     if (!formatted) { self.logView.text=L(@"Format failed"); return; }
     if (![formatted isEqualToString:v.text]) [self replaceEditorRange:NSMakeRange(0,v.text.length) withText:formatted view:v];
 }
 - (void)searchCode:(BOOL)definition {
     UITextView *v=[self focusedCode]; NSString *selected=[self editorSymbol:v];
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *prompt=[EditorFlatMenu alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:nil preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){ f.text=selected; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+    [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         NSString *q=prompt.textFields.firstObject.text; if(!q.length || q.length>200) return;
         [self captureProjectEdit];
         NSDictionary *sources=self.activeMode==5 ? self.projectSources : self.activeMode==4 ? @{@"main.c":self.editor.text,@"helper.c":self.helper.text} : @{@"current":v.text ?: @""};
-        UIAlertController *results=[UIAlertController alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:q preferredStyle:UIAlertControllerStyleAlert];
+        EditorFlatMenu *results=[EditorFlatMenu alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:q preferredStyle:UIAlertControllerStyleAlert];
         NSUInteger count=0;
         for (NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
             NSString *body=sources[name]; if(!body.length) continue;
@@ -3468,10 +3564,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 NSRange line=[body lineRangeForRange:NSMakeRange(match.location,0)];
                 NSString *snippet=[[body substringWithRange:line] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                 if(snippet.length>100) snippet=[snippet substringWithRange:[snippet rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,100)]];
-                NSString *title=[NSString stringWithFormat:@"%@: %@",name,snippet];
-                [results addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                NSUInteger lineNumber=1;for(NSUInteger k=0;k<line.location;k++)if([body characterAtIndex:k]=='\n')lineNumber++;
+                NSString *title=[NSString stringWithFormat:@"%@:%lu  %@",name,(unsigned long)lineNumber,snippet];
+                [results addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *action){
                     UITextView *target=v;
-                    if (self.activeMode==5) { [self showProjectFile:name]; target=self.editor; }
+                    if (self.activeMode==5) { if(![name isEqualToString:self.currentFile])[self showProjectFile:name]; target=self.editor; }
                     else if (self.activeMode==4) target=[name isEqual:@"helper.c"] ? self.helper : self.editor;
                     [self jumpToRange:match inView:target];
                 }]];
@@ -3479,10 +3576,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             }
         }
         if(!count) results.message=L(@"No matches");
-        [results addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
+        [results addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:results animated:YES completion:nil];
     }]];
-    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)insertCodeSymbol:(UIButton *)sender {
@@ -3506,10 +3603,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *old=[self editorSymbol:v];
     NSRegularExpression *valid=[NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z_][A-Za-z0-9_]*$" options:0 error:nullptr];
     if([valid numberOfMatchesInString:old options:0 range:NSMakeRange(0,old.length)]!=1) return;
-    UIAlertController *p=[UIAlertController alertControllerWithTitle:AIText(@"Переименование символа",@"Rename symbol") message:AIText(@"Текстовая замена целых идентификаторов во всех исходниках. Проверьте совпадения имён в разных областях видимости.",@"Whole identifier replacement across sources. Check names in different scopes.") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Переименование символа",@"Rename symbol") message:AIText(@"Текстовая замена целых идентификаторов во всех исходниках. Проверьте совпадения имён в разных областях видимости.",@"Whole identifier replacement across sources. Check names in different scopes.") preferredStyle:UIAlertControllerStyleAlert];
     [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=old; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
-    [p addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [p addAction:[UIAlertAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *action){
         NSString *name=p.textFields.firstObject.text ?: @"";
         if([valid numberOfMatchesInString:name options:0 range:NSMakeRange(0,name.length)]!=1 || [name isEqual:old]) return;
         NSString *pattern=[NSString stringWithFormat:@"//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(\\b%@\\b)",old];
@@ -3538,17 +3635,16 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)showEditorTools:(UIButton *)sender {
     if (!self.editor.editable) return;
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Complete") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self completeCode];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Format source") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self formatCode];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:NO];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self searchCode:YES];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showIssues];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self renameEditorSymbol];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Fold selected lines") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self foldSelection];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self toggleMonitor];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    UIView *anchor=sender.window?sender:self.view;menu.popoverPresentationController.sourceView=anchor;menu.popoverPresentationController.sourceRect=anchor.bounds;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Complete") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self completeCode];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Format source") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self formatCode];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self searchCode:NO];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self searchCode:YES];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showIssues];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self renameEditorSymbol];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Fold selected lines") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self foldSelection];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self toggleMonitor];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)foldSelection {
