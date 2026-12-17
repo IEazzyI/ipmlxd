@@ -1520,6 +1520,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if(tab==4 && self.workspaceTab!=4)self.previewReturnTab=self.workspaceTab;
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
+    if(tab==0 && self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];}
     self.previewExpanded=tab==4;
     if(tab==5)[self prepareAIWorkspace];
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
@@ -2100,7 +2101,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendTreeRow:[NSString stringWithFormat:@"%@ (%lu)",L(@"Resources"),(unsigned long)resources.count] icon:@"folder.fill" depth:1 node:@"resources" selected:NO action:nil];
     if([self.expandedNodes containsObject:@"resources"]) {
         for(NSString *resource in [resources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
-            void(^open)(void)=nil;if(ready) open=^{[weak showResources];};
+            void(^open)(void)=nil;if(ready) open=^{[weak showResourceActions:resource];};
             [self appendTreeRow:resource icon:@"doc" depth:2 node:nil selected:NO action:open];
         }
         if(ready) [self appendTreeRow:L(@"Add resource") icon:@"plus.circle" depth:2 node:nil selected:NO action:^{[weak pickMoreFiles:5];}];
@@ -2930,6 +2931,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if((self.workspaceTab==1 || self.workspaceTab==4) && self.activeMode!=5) self.workspaceTab=0;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
+    if(self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];}
     [self refreshWorkspaceVisibility];
     [self updateProjectLabel]; [self highlight:self.editor];
     [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
@@ -3959,23 +3961,38 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
+- (void)showResourceActions:(NSString *)file {
+    NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};NSData *data=[[NSData alloc] initWithBase64EncodedString:resources[file] ?: @"" options:0];if(!resources[file] || !data)return;
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:file message:[NSString stringWithFormat:AIText(@"Размер: %lu байт",@"Size: %lu bytes"),(unsigned long)data.length] preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Поделиться файлом",@"Share file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        if(!ProjectResourceNameValid(file))return;
+        NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];NSFileManager *fm=NSFileManager.defaultManager;
+        if(![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]){[self fileNotice:L(@"File operation failed")];return;}
+        NSURL *url=[folder URLByAppendingPathComponent:file];if(![data writeToURL:url atomically:YES]){[fm removeItemAtURL:folder error:nullptr];[self fileNotice:L(@"File operation failed")];return;}
+        UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=self.view.bounds;share.completionWithItemsHandler=^(UIActivityType type,BOOL done,NSArray *items,NSError *error){[fm removeItemAtURL:folder error:nullptr];};[self presentViewController:share animated:YES completion:nil];
+    }]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Rename file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"Rename file") message:AIText(@"Ссылки на ресурсы в коде не изменяются.",@"References to resources in code are not changed.") preferredStyle:UIAlertControllerStyleAlert];
+        [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=file;f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){
+            NSString *name=p.textFields.firstObject.text;if([name isEqualToString:file])return;
+            if(!ProjectResourceNameValid(name)){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            for(NSString *old in resources)if(![old isEqualToString:file] && [old caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            NSMutableDictionary *next=[resources mutableCopy];next[name]=next[file];[next removeObjectForKey:file];NSMutableDictionary *settings=[self.projectSettings mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];
+        }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+    }]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
+        EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Удалить ресурс?",@"Delete resource?") message:file preferredStyle:UIAlertControllerStyleAlert];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableDictionary *next=[resources mutableCopy];[next removeObjectForKey:file];NSMutableDictionary *settings=[self.projectSettings mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];}]];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+    }]];[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
 - (void)showResources {
     NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Resources") message:resources.count ? @"Bundle resources • 1 MB/file, 2 MB total" : L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self pickMoreFiles:5];}]];
-    for (NSString *name in [resources.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        [menu addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-            UIAlertController *confirm=[UIAlertController alertControllerWithTitle:name message:nil preferredStyle:UIAlertControllerStyleAlert];
-            [confirm addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *b){
-                NSMutableDictionary *next=[resources mutableCopy]; [next removeObjectForKey:name];
-                NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"resources"]=next; [self applyProjectSettings:settings];
-            }]];
-            [confirm addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-            [self presentViewController:confirm animated:YES completion:nil];
-        }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:menu animated:YES completion:nil];
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"Resources") message:resources.count?@"1 MB/file, 2 MB total":L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:5];}]];
+    for(NSString *file in [resources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])[m addAction:[EditorFlatAction actionWithTitle:file style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showResourceActions:file];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)pickMoreFiles:(NSInteger)purpose {
     self.pickerPurpose=purpose;
