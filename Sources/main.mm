@@ -1491,16 +1491,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return [self aiResult:YES summary:@"Changes saved; original backed up" data:@{@"project":[self aiProjectID],@"backup":backupName ?: @"",@"files":[[sources allKeys] sortedArrayUsingSelector:@selector(compare:)]}];
 }
 - (void)aiConfirm:(NSString *)message revision:(NSString *)revision operation:(void(^)(void))operation done:(void(^)(NSDictionary *))done {
-    if(self.presentedViewController || self.workspaceTab!=5){done([self aiResult:NO summary:@"IDE not available for confirmation" data:nil]);return;}
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"ИИ — подтвердить действие" message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){done([self aiResult:NO summary:@"Cancelled by user" data:nil]);}]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Выполнить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        if(self.workspaceTab!=5 || !self.editor.editable || self.sdkInstalling || self.signingBusy || ![[self aiWorkspaceState][@"revision"] isEqual:revision]){
-            done([self aiResult:NO summary:@"Project changed or IDE busy; ask again" data:nil]);return;
-        }
-        operation();
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    if(self.workspaceTab!=5 || !self.editor.editable || self.sdkInstalling || self.signingBusy || ![[self aiWorkspaceState][@"revision"] isEqual:revision]){
+        done([self aiResult:NO summary:@"Project changed or IDE busy; ask again" data:nil]);return;
+    }
+    operation();
 }
 - (void)performAIAction:(NSDictionary *)action revision:(NSString *)revision done:(void(^)(NSDictionary *))done {
     NSDictionary *state=[self aiWorkspaceState];
