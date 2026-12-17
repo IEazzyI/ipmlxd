@@ -250,9 +250,17 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
             NSURL *object=[work URLByAppendingPathComponent:[stem stringByAppendingString:[name.pathExtension isEqual:@"mm"]?@".mm.o":@".o"]];
             NSDictionary *cached=unitCache[name];
             // Only reuse when there are no includes of implementation units or __DATE__/__TIME__.
-            BOOL cacheable=YES;for(NSString *body in sources.allValues)if([body containsString:@"__TIME__"] || [body containsString:@"__DATE__"] || [body containsString:@"__TIMESTAMP__"] || [body containsString:@"__has_include"] || [body containsString:@".m\""] || [body containsString:@".mm\""]){cacheable=NO;break;}
-            // Do not cache preprocessor include graphs we cannot safely determine.
-            if([sources[name] rangeOfString:@"(?m)^\\s*#\\s*(?:include|import)\\s+[^<\"]" options:NSRegularExpressionSearch].location!=NSNotFound)cacheable=NO;
+            BOOL cacheable=YES;
+            NSRegularExpression *include=[NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*#\\s*(?:include|import|include_next)\\s+([^\\r\\n]+)" options:0 error:nullptr];
+            for(NSString *body in sources.allValues){
+                if([body containsString:@"__TIME__"] || [body containsString:@"__DATE__"] || [body containsString:@"__TIMESTAMP__"] || [body containsString:@"__has_include"] || [body containsString:@"include_next"] || [body containsString:@"\\\n"]){cacheable=NO;break;}
+                for(NSTextCheckingResult *match in [include matchesInString:body options:0 range:NSMakeRange(0,body.length)]){
+                    NSString *target=[[body substringWithRange:[match rangeAtIndex:1]] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                    if([target hasPrefix:@"\""] && [target hasSuffix:@"\""] && target.length>2){NSString *header=[target substringWithRange:NSMakeRange(1,target.length-2)];if(!headers[header]){cacheable=NO;break;}}
+                    else if([target rangeOfString:@"^<[A-Za-z0-9_./+-]+>$" options:NSRegularExpressionSearch].location==NSNotFound || [target containsString:@".."] || [target hasPrefix:@"</"]){cacheable=NO;break;}
+                }
+                if(!cacheable)break;
+            }
             NSString *one=nil;
             if(cacheable && [cached[@"source"] isEqual:sources[name]] && [cached[@"object"] writeToURL:object atomically:YES])one=[@"PASS: Reused unchanged object.\n" stringByAppendingString:cached[@"log"]];
             else{

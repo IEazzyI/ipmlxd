@@ -79,6 +79,8 @@ int main(int argc,char **argv) {
         if (ReadXcodeZIP([dir URLByAppendingPathComponent:@"swift.zip"],&reason)) return 12;
         NSString *check=CheckObjectiveCProject(sources,sdk);if(![check hasPrefix:@"PASS:"] || checkedCount!=2)return 20;
         NSMutableDictionary *broken=[sources mutableCopy];broken[@"Helper.m"]=@"broken";check=CheckObjectiveCProject(broken,sdk);if(![check hasPrefix:@"FAIL:"] || checkedCount!=4)return 21;
+        NSMutableDictionary *badOptions=[withIcons mutableCopy];badOptions[@"objcOptions"]=@{@"defines":@[@"-load"]};if(ProjectSettingsValid(badOptions))return 22;
+        badOptions[@"objcOptions"]=@{@"arc":@YES,@"warnings":@"Errors",@"defines":@[@"FEATURE=1"]};if(!ProjectSettingsValid(badOptions))return 23;
         NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
         return [result hasPrefix:@"PASS:"] ? 0 : 6;

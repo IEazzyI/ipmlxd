@@ -66,3 +66,12 @@ fi
 grep -q 'error:' "$TMP/diagnostics.txt"
 test ! -e "$TMP/Helper.o"
 echo "PASS: Objective-C semantic checking and invalid source rejection (host Apple Clang)"
+
+# Objective-C++ compatibility with device SDK libc++ headers and ARC.
+cat > "$TMP/bridge.mm" <<'EOF'
+#import <Foundation/Foundation.h>
+#include <vector>
+int bridge(void) { std::vector<int> values{1, 2, 3}; NSString *s = @"hello"; return (int)values.size() + (int)s.length; }
+EOF
+"$CLANG" -cc1 -triple arm64-apple-ios16.0 -fsyntax-only -x objective-c++ -std=c++17 -fobjc-runtime=ios-16.0.0 -fobjc-arc -fblocks -fgnuc-version=4.2.1 -target-abi darwinpcs -target-cpu apple-a7 -fobjc-exceptions -fexceptions -fcxx-exceptions -fencode-extended-block-signature -isysroot "$SDK" -resource-dir "$RESOURCE" -internal-isystem "$RESOURCE/include" -internal-externc-isystem "$SDK/usr/include" -internal-isystem "$SDK/usr/include/c++/v1" -F "$SDK/System/Library/Frameworks" -nostdsysteminc -nobuiltininc "$TMP/bridge.mm"
+echo "PASS: Objective-C++17 with ARC and libc++ (host Apple Clang)"

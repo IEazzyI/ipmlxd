@@ -4152,6 +4152,49 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(!count)m.message=L(@"No matches");[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
     }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
+- (void)renameLocalObjectiveCVariable {
+    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling || ![self.currentFile.pathExtension isEqual:@"m"] || !SDKIsValid(self.sdkURL))return;
+    NSString *file=self.currentFile,*body=[self.editor.text copy];NSUInteger start=self.editor.selectedRange.location;
+    if(start>body.length)return;NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy];[chars addCharactersInString:@"_"];
+    while(start && [chars characterIsMember:[body characterAtIndex:start-1]])start--;
+    NSUInteger offset=[[body substringToIndex:start] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    [self captureProjectEdit];NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy],*request=@{@"file":file,@"offset":@(offset),@"rename":@YES};NSURL *sdk=self.sdkURL;
+    [self hideCodeKeyboard:nil];self.objectiveCChecking=YES;[self setSDKBusy:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool{NSDictionary *result=AnalyzeObjectiveCProject(sources,settings,sdk,request);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.objectiveCChecking=NO;[self setSDKBusy:NO];
+                if(![self.currentFile isEqual:file] || ![self.editor.text isEqual:body])return;
+                NSArray *rows=result[@"completions"];NSString *old=rows.firstObject[@"name"];
+                if(![result[@"log"] hasPrefix:@"PASS:"] || !old.length){[self fileNotice:AIText(@"Нет безопасного переименования. Выберите локальную переменную в корректном .m без макросов.",@"No safe rename. Select a local variable in a valid .m file without macros.")];return;}
+                EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Переименование переменной AST",@"AST variable rename") message:[NSString stringWithFormat:@"%@ · %lu",old,(unsigned long)rows.count] preferredStyle:UIAlertControllerStyleAlert];
+                [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=old;f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+                [p addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+                    NSString *name=p.textFields.firstObject.text;if([name isEqual:old])return;
+                    if(!name.length || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location==NSNotFound || ![self.currentFile isEqual:file] || ![self.editor.text isEqual:body])return;
+                    NSString *pattern=[NSString stringWithFormat:@"\\b%@\\b",[NSRegularExpression escapedPatternForString:name]];
+                    for(NSString *source in sources.allValues)if([source rangeOfString:pattern options:NSRegularExpressionSearch].location!=NSNotFound){[self fileNotice:AIText(@"Имя уже встречается в проекте",@"Name already occurs in project")];return;}
+                    NSData *bytes=[body dataUsingEncoding:NSUTF8StringEncoding];NSMutableData *updated=[bytes mutableCopy];NSUInteger limit=bytes.length;
+                    NSArray *sorted=[[[NSOrderedSet orderedSetWithArray:rows] array] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *x,NSDictionary *y){return [y[@"offset"] compare:x[@"offset"]];}];
+                    NSData *replacement=[name dataUsingEncoding:NSUTF8StringEncoding],*oldBytes=[old dataUsingEncoding:NSUTF8StringEncoding];
+                    for(NSDictionary *row in sorted){NSUInteger pos=[row[@"offset"] unsignedIntegerValue],len=[row[@"length"] unsignedIntegerValue];if(pos>limit || len>limit-pos || ![[bytes subdataWithRange:NSMakeRange(pos,len)] isEqual:oldBytes])return;[updated replaceBytesInRange:NSMakeRange(pos,len) withBytes:replacement.bytes length:replacement.length];limit=pos;}
+                    NSString *next=[[NSString alloc] initWithData:updated encoding:NSUTF8StringEncoding];if(!next)return;
+                    // Validate the modified translation unit before any source edit.
+                    NSMutableDictionary *candidate=[sources mutableCopy];candidate[file]=next;
+                    self.objectiveCChecking=YES;[self setSDKBusy:YES];
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+                        NSDictionary *check=AnalyzeObjectiveCProject(candidate,settings,sdk,nil);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            self.objectiveCChecking=NO;[self setSDKBusy:NO];
+                            if(![check[@"log"] hasPrefix:@"PASS:"]){[self fileNotice:AIText(@"Новое имя не прошло проверку Clang. Код не изменён.",@"New name failed Clang validation. Source unchanged.")];return;}
+                            if([self.currentFile isEqual:file] && [self.editor.text isEqual:body]){[self replaceEditorRange:NSMakeRange(0,body.length) withText:next view:self.editor];[self captureProjectEdit];[self saveProject];}
+                        });
+                    });
+                }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+            });
+        }
+    });
+}
 - (void)showEditorTools:(UIButton *)sender {
     if (!self.editor.editable) return;
     EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -4159,6 +4202,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Проверить Objective-C",@"Check Objective-C") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self checkObjectiveC];}]];
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Дополнение Clang (семантика)",@"Clang semantic completion") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self selectWorkspaceTab:0];[self semanticObjectiveCCompletion];}]];
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Символы и объявления AST",@"AST symbols and declarations") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCSymbols];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать локальную переменную (AST)",@"Rename local variable (AST)") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self selectWorkspaceTab:0];[self renameLocalObjectiveCVariable];}]];
         [menu addAction:[EditorFlatAction actionWithTitle:@"Clang Fix-it" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCFixits];}]];
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Документация / заголовки SDK",@"SDK documentation / headers") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSDKHeaders];}]];
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCOptions];}]];

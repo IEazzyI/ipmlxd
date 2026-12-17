@@ -22,6 +22,10 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/Expr.h"
+#include <mutex>
+#include <vector>
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/CodeCompleteConsumer.h"
 #include "clang/Sema/Sema.h"
@@ -89,6 +93,53 @@ public:
     LabIndexAction(NSMutableArray *out,NSString *dir):rows(out),root(dir){}
     std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &,llvm::StringRef) override{return std::make_unique<LabIndexConsumer>(rows,root);}
 };
+// Only rename local automatic variables in the active .m translation unit.
+// Refuse macros and non-local declarations rather than doing a text replacement.
+class LabRenameVisitor final : public clang::RecursiveASTVisitor<LabRenameVisitor> {
+    clang::ASTContext &ctx;
+    unsigned cursor;
+    struct Occurrence{const clang::VarDecl *decl;unsigned offset,length;};
+    std::vector<Occurrence> occurrences;
+    std::vector<const clang::VarDecl *> unsafe;
+    const clang::VarDecl *selected=nullptr;
+    void add(const clang::VarDecl *v,clang::SourceLocation loc){
+        if(!v || !v->isLocalVarDecl() || !v->hasLocalStorage() || !loc.isValid())return;
+        v=v->getCanonicalDecl();auto &sm=ctx.getSourceManager();
+        if(loc.isMacroID()){unsafe.push_back(v);return;}
+        if(!sm.isWrittenInMainFile(loc))return;
+        auto end=clang::Lexer::getLocForEndOfToken(loc,0,sm,ctx.getLangOpts());
+        if(!end.isValid() || sm.getFileID(loc)!=sm.getFileID(end))return;
+        unsigned offset=sm.getFileOffset(loc),last=sm.getFileOffset(end);
+        if(last<=offset)return;
+        occurrences.push_back({v,offset,last-offset});
+        if(cursor>=offset && cursor<last)selected=v;
+    }
+public:
+    LabRenameVisitor(clang::ASTContext &c,unsigned pos):ctx(c),cursor(pos){}
+    bool VisitVarDecl(clang::VarDecl *d){add(d,d->getLocation());return true;}
+    bool VisitDeclRefExpr(clang::DeclRefExpr *e){add(llvm::dyn_cast<clang::VarDecl>(e->getDecl()),e->getLocation());return true;}
+    void collect(NSMutableArray *out){
+        if(!selected || std::find(unsafe.begin(),unsafe.end(),selected)!=unsafe.end())return;
+        NSString *name=LabString(selected->getName());
+        if(!name.length)return;
+        for(const auto &o:occurrences)if(o.decl==selected)[out addObject:@{@"offset":@(o.offset),@"length":@(o.length),@"name":name}];
+    }
+};
+class LabRenameConsumer final : public clang::ASTConsumer {
+    unsigned cursor;__strong NSMutableArray *rows;
+public:
+    LabRenameConsumer(unsigned pos,NSMutableArray *out):cursor(pos),rows(out){}
+    void HandleTranslationUnit(clang::ASTContext &ctx) override{
+        if(ctx.getDiagnostics().hasErrorOccurred())return;
+        LabRenameVisitor visitor(ctx,cursor);visitor.TraverseDecl(ctx.getTranslationUnitDecl());visitor.collect(rows);
+    }
+};
+class LabRenameAction final : public clang::ASTFrontendAction {
+    unsigned cursor;__strong NSMutableArray *rows;
+public:
+    LabRenameAction(unsigned pos,NSMutableArray *out):cursor(pos),rows(out){}
+    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &,llvm::StringRef) override{return std::make_unique<LabRenameConsumer>(cursor,rows);}
+};
 class LabDiagnostics final : public clang::DiagnosticConsumer {
     std::string &log;
     __strong NSMutableArray *fixes;
@@ -136,6 +187,7 @@ public:
 }
 
 static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly, NSDictionary *options, NSMutableArray *fixes, NSMutableArray *index, NSDictionary *completion, NSMutableArray *suggestions) {
+    static std::mutex compilerMutex;std::lock_guard<std::mutex> guard(compilerMutex);
     BOOL objc = language == 5 || language == 8;
     BOOL objcxx = language == 8;
     BOOL cpp = language == 2 || language == 3 || objcxx;
@@ -203,12 +255,13 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                 args.push_back("-nobuiltininc");
                 args.push_back("-nostdsysteminc");
             }
-            NSString *at=completion?[NSString stringWithFormat:@"%@:%@:%@",input.path,completion[@"line"],completion[@"column"]]:nil;
+            NSString *at=completion && !completion[@"rename"]?[NSString stringWithFormat:@"%@:%@:%@",input.path,completion[@"line"],completion[@"column"]]:nil;
             if(at){args.push_back("-code-completion-at");args.push_back(at.UTF8String);}
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
-                if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
+                if(completion[@"rename"]){LabRenameAction action([completion[@"offset"] unsignedIntValue],suggestions);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
+                else if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
                 else if(index){LabIndexAction action(index,dir.path);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else if(syntaxOnly){clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else {clang::EmitObjAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
