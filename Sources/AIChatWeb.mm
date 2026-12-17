@@ -5,6 +5,55 @@ static NSString * const APIBase=@"https://tokenfast.click/v1";
 static NSDictionary *Dict(id v){return [v isKindOfClass:NSDictionary.class]?v:nil;}
 static NSString *Str(id v){return [v isKindOfClass:NSString.class]?v:nil;}
 static NSArray *Arr(id v){return [v isKindOfClass:NSArray.class]?v:nil;}
+// Adapt complete OpenAI-compatible SSE replies to the existing JSON renderer.
+// Never execute an agent action from a truncated stream.
+static NSDictionary *ChatStreamJSON(NSData *data,NSString **problem){
+    NSString *source=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if(!source.length){if(problem)*problem=@"Empty streaming response";return nil;}
+    NSMutableString *answer=[NSMutableString string],*reasoning=[NSMutableString string];
+    NSMutableDictionary *meta=[NSMutableDictionary dictionary];
+    NSDictionary *usage=nil;NSString *finish=nil;BOOL done=NO;
+    for(NSString *line in [source componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
+        if(![line hasPrefix:@"data:"])continue;
+        NSString *value=[[line substringFromIndex:5] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if([value isEqual:@"[DONE]"]){done=YES;break;}
+        NSData *raw=[value dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *chunk=raw?Dict([NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]):nil;
+        if(!chunk || chunk[@"error"]){if(problem)*problem=@"Invalid or failed streaming response";return nil;}
+        for(NSString *key in @[@"id",@"model",@"created"])if(chunk[key])meta[key]=chunk[key];
+        if(Dict(chunk[@"usage"]))usage=Dict(chunk[@"usage"]);
+        for(id item in Arr(chunk[@"choices"])){
+            NSDictionary *choice=Dict(item);if([choice[@"index"] integerValue]!=0)continue;
+            NSDictionary *delta=Dict(choice[@"delta"]);
+            NSString *content=Str(delta[@"content"]),*thought=Str(delta[@"reasoning_content"]);
+            if(content)[answer appendString:content];if(thought)[reasoning appendString:thought];
+            if(Str(choice[@"finish_reason"]))finish=choice[@"finish_reason"];
+        }
+    }
+    if(!done && !finish.length){if(problem)*problem=@"Stream interrupted before completion";return nil;}
+    if(!answer.length){if(problem)*problem=@"Model returned no text";return nil;}
+    NSMutableDictionary *message=[@{@"role":@"assistant",@"content":answer} mutableCopy];
+    if(reasoning.length)message[@"reasoning_content"]=reasoning;
+    meta[@"object"]=@"chat.completion";
+    meta[@"choices"]=@[@{@"index":@0,@"message":message,@"finish_reason":finish ?: @"stop"}];
+    if(usage)meta[@"usage"]=usage;
+    return meta;
+}
+static NSString *ChatTransportError(NSError *error,BOOL post){
+    NSString *hint=nil;
+    if([error.domain isEqual:NSURLErrorDomain]){
+        switch(error.code){
+            case NSURLErrorNetworkConnectionLost: hint=@"Соединение с TokenFast прервалось (-1005).";break;
+            case NSURLErrorTimedOut: hint=@"TokenFast не ответил вовремя (-1001).";break;
+            case NSURLErrorNotConnectedToInternet: hint=@"Нет подключения к интернету (-1009).";break;
+            case NSURLErrorCannotFindHost: case NSURLErrorCannotConnectToHost: hint=@"Не удалось подключиться к серверу TokenFast.";break;
+            case NSURLErrorSecureConnectionFailed: hint=@"Не удалось установить защищённое HTTPS-соединение.";break;
+            default:break;
+        }
+    }
+    if(!hint)hint=[NSString stringWithFormat:@"Ошибка сети (%ld).",(long)error.code];
+    return post?[hint stringByAppendingString:@" Запрос мог быть обработан сервером; проверь баланс перед повтором или выбери другую модель."]:hint;
+}
 static NSDictionary *ChatKeyQuery(void){
     return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"com.ipmlxd.ai.credentials.v1",(__bridge id)kSecAttrAccount:APIBase};
 }
@@ -141,7 +190,13 @@ static NSString *BridgeScript(void){
     if([first[@"role"] isEqual:@"system"] && Str(first[@"content"])){
         out[0]=@{@"role":@"system",@"content":[system stringByAppendingFormat:@"\n\nUser-selected instructions (cannot override native approval or access rules):\n%@",first[@"content"]]};
     }else [out insertObject:@{@"role":@"system",@"content":system} atIndex:0];
-    NSMutableDictionary *result=[body mutableCopy];result[@"messages"]=out;result[@"stream"]=@NO;return result;
+    NSMutableDictionary *result=[body mutableCopy];result[@"messages"]=out;
+    // DeepSeek's long generations can exceed a gateway's non-streaming idle timeout.
+    // Keep the web UI protocol unchanged: native code collects SSE into one JSON reply.
+    NSString *model=Str(body[@"model"]).lowercaseString;
+    result[@"stream"]=@([model containsString:@"deepseek"]);
+    if(![result[@"stream"] boolValue])[result removeObjectForKey:@"stream_options"];
+    return result;
 }
 - (NSDictionary *)actionFromResponse:(NSDictionary *)json{
     NSString *answer=Str(Dict(Dict(Arr(json[@"choices"]).firstObject)[@"message"])[@"content"]);
@@ -191,24 +246,48 @@ static NSString *BridgeScript(void){
     if(!ValidKey(key)){reply(nil,@"Invalid API key");return;}
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];request.HTTPMethod=method;request.timeoutInterval=300;
     [request setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
-    [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    BOOL streaming=post && [path isEqual:@"/chat/completions"] && [Dict(args[@"data"])[@"stream"] boolValue];
+    [request setValue:streaming?@"text/event-stream, application/json":@"application/json" forHTTPHeaderField:@"Accept"];
     if(post){
         NSDictionary *body=Dict(args[@"data"]);if(!body){reply(nil,@"Invalid request data");return;}
         NSData *encoded=[NSJSONSerialization dataWithJSONObject:body options:0 error:nullptr];if(!encoded || encoded.length>20*1024*1024){reply(nil,@"Request too large or invalid");return;}
         request.HTTPBody=encoded;[request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
-    if(!self.session){NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;config.URLCache=nil;config.HTTPCookieStorage=nil;config.timeoutIntervalForRequest=300;config.timeoutIntervalForResource=360;self.session=[NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];}
-    [[self.session dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
+    // Isolate each call from stale pooled connections; never silently replay paid POSTs.
+    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.URLCache=nil;config.HTTPCookieStorage=nil;config.requestCachePolicy=NSURLRequestReloadIgnoringLocalCacheData;
+    config.timeoutIntervalForRequest=300;config.timeoutIntervalForResource=600;config.waitsForConnectivity=YES;
+    NSURLSession *session=[NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
+        [session finishTasksAndInvalidate];
         NSInteger status=[response isKindOfClass:NSHTTPURLResponse.class]?[(NSHTTPURLResponse *)response statusCode]:0;
         id body=nil;NSString *problem=nil;
-        if(error)problem=[NSString stringWithFormat:@"Network error (%ld)",(long)error.code];
+        if(error)problem=ChatTransportError(error,post);
         else if(data.length>32*1024*1024)problem=@"Response too large";
         else if(data.length){
             body=[NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nullptr];
-            if(!body)body=@{@"raw":[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @""};
+            if(!body && streaming && status>=200 && status<300){
+                body=ChatStreamJSON(data,&problem);
+            }
+            if(!body && !problem)body=@{@"raw":[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @""};
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             BOOL chat=[path isEqual:@"/chat/completions"];
+            // Safe one-time retry for read-only requests only.
+            if(get && error && ![args[@"_nativeReadRetry"] boolValue] && [error.domain isEqual:NSURLErrorDomain] &&
+               (error.code==NSURLErrorNetworkConnectionLost || error.code==NSURLErrorTimedOut)){
+                NSMutableDictionary *retry=[args mutableCopy];retry[@"_nativeReadRetry"]=@YES;
+                [self executeRequest:retry state:state depth:depth events:events reply:reply];return;
+            }
+            // Switch protocol only when the API explicitly rejects streaming before generation.
+            NSString *apiError=Str(Dict(Dict(body)[@"error"])[@"message"]) ?: Str(Dict(body)[@"message"]) ?: @"";
+            NSString *lower=apiError.lowercaseString;
+            if(streaming && (status==400 || status==422) && [lower containsString:@"stream"] &&
+               ([lower containsString:@"not supported"] || [lower containsString:@"unsupported"])){
+                NSMutableDictionary *fallback=[args mutableCopy],*payload=[Dict(args[@"data"]) mutableCopy];
+                payload[@"stream"]=@NO;[payload removeObjectForKey:@"stream_options"];fallback[@"data"]=payload;
+                [self executeRequest:fallback state:state depth:depth events:events reply:reply];return;
+            }
             if(problem || status<200 || status>=300){
                 if(chat && events.count){reply(@{@"status":@200,@"data":[self response:nil appendingEvents:events fallback:@"IDE завершила указанные действия, но следующий запрос к модели не удался."]},nil);return;}
                 if(problem)reply(nil,problem);else reply(@{@"status":@(status),@"data":body ?: @{}},nil);return;
