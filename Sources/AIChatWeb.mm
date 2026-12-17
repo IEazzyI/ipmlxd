@@ -76,6 +76,8 @@ static NSString *BridgeScript(void){
 @property(nonatomic,strong) NSURLSession *session;
 @property(nonatomic,strong) UIButton *importButton;
 @property(nonatomic,strong) UILabel *importStatus;
+@property(nonatomic,strong) UIButton *contextButton;
+@property(nonatomic,strong) UIStackView *chatHeader;
 @property(nonatomic) BOOL includeProject;
 @property(nonatomic) BOOL importing;
 @property(nonatomic) BOOL closed;
@@ -84,9 +86,20 @@ static NSString *BridgeScript(void){
 @implementation ImportedChatController
 - (void)viewDidLoad{
     [super viewDidLoad];self.title=@"AI Chat";self.view.backgroundColor=UIColor.systemBackgroundColor;
-    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Закрыть" style:UIBarButtonItemStyleDone target:self action:@selector(closeChat)];
-    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Контекст: выкл." style:UIBarButtonItemStylePlain target:self action:@selector(toggleContext)];
-    self.navigationItem.rightBarButtonItem.enabled=NO;
+    UILabel *title=[UILabel new];title.text=@"ipmlxd AI";title.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    self.contextButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.contextButton setTitle:@"Контекст: выкл." forState:UIControlStateNormal];
+    self.contextButton.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [self.contextButton addTarget:self action:@selector(toggleContext) forControlEvents:UIControlEventTouchUpInside];self.contextButton.enabled=NO;
+    self.chatHeader=[[UIStackView alloc] initWithArrangedSubviews:@[title,self.contextButton]];
+    self.chatHeader.axis=UILayoutConstraintAxisHorizontal;self.chatHeader.alignment=UIStackViewAlignmentCenter;self.chatHeader.distribution=UIStackViewDistributionEqualSpacing;
+    self.chatHeader.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.view addSubview:self.chatHeader];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.chatHeader.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.chatHeader.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8],
+        [self.chatHeader.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
+        [self.chatHeader.heightAnchor constraintEqualToConstant:40]
+    ]];
     NSURL *web=[ChatRoot() URLByAppendingPathComponent:@"public-v1" isDirectory:YES];
     if([NSFileManager.defaultManager fileExistsAtPath:[web URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:web];return;}
     [self showImporter];
@@ -99,7 +112,7 @@ static NSString *BridgeScript(void){
     [self.importButton addTarget:self action:@selector(pickArchive) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[heading,self.importStatus,self.importButton]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=18;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20]]];
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor constant:24],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20]]];
 }
 - (void)pickArchive{
     if(self.importing)return;
@@ -132,24 +145,24 @@ static NSString *BridgeScript(void){
     });
 }
 - (void)openWeb:(NSURL *)root{
-    for(UIView *v in [self.view.subviews copy])[v removeFromSuperview];
+    for(UIView *v in [self.view.subviews copy])if(v!=self.chatHeader)[v removeFromSuperview];
     self.webRoot=root;
     WKWebViewConfiguration *config=[WKWebViewConfiguration new];config.websiteDataStore=WKWebsiteDataStore.defaultDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically=NO;
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:BridgeScript() injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"ipmlxdChat"];
-    self.webView=[[WKWebView alloc] initWithFrame:CGRectZero configuration:config];self.webView.navigationDelegate=self;self.webView.translatesAutoresizingMaskIntoConstraints=NO;
+    self.webView=[[WKWebView alloc] initWithFrame:CGRectMake(0,0,0,0) configuration:config];self.webView.navigationDelegate=self;self.webView.translatesAutoresizingMaskIntoConstraints=NO;
     self.webView.scrollView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.webView];UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[self.webView.topAnchor constraintEqualToAnchor:safe.topAnchor],[self.webView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[self.webView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[self.webView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]]];
-    self.navigationItem.rightBarButtonItem.enabled=YES;
+    [NSLayoutConstraint activateConstraints:@[[self.webView.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor],[self.webView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[self.webView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[self.webView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]]];
+    self.contextButton.enabled=YES;
     [self.webView loadFileURL:[root URLByAppendingPathComponent:@"index.html"] allowingReadAccessToURL:root];
 }
 - (void)toggleContext{
-    if(self.includeProject){self.includeProject=NO;self.navigationItem.rightBarButtonItem.title=@"Контекст: выкл.";return;}
+    if(self.includeProject){self.includeProject=NO;[self.contextButton setTitle:@"Контекст: выкл." forState:UIControlStateNormal];return;}
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Передать контекст проекта?" message:@"При следующих текстовых запросах TokenFast получит исходники, настройки и лог сборки текущего проекта. Проверь, что в коде и логе нет секретов. Контекст не сохраняется в истории самого чата." preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Разрешить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){self.includeProject=YES;self.navigationItem.rightBarButtonItem.title=@"Контекст: вкл.";}]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Разрешить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){self.includeProject=YES;[self.contextButton setTitle:@"Контекст: вкл." forState:UIControlStateNormal];}]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void(^)(WKNavigationActionPolicy))decisionHandler{
@@ -235,16 +248,19 @@ static NSString *BridgeScript(void){
     }
     reply(nil,@"Unsupported bridge action");
 }
-- (void)closeChat{
-    self.closed=YES;[self.session invalidateAndCancel];self.session=nil;
-    [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"ipmlxdChat" contentWorld:WKContentWorld.pageWorld];
-    [self.webView stopLoading];self.webView.navigationDelegate=nil;
-    [self dismissViewControllerAnimated:YES completion:nil];
+- (void)updatePortInstructions:(NSString *)port snapshot:(NSString *)snapshot{
+    if(![self.projectSnapshot isEqualToString:snapshot]){
+        self.includeProject=NO;
+        [self.contextButton setTitle:@"Контекст: выкл." forState:UIControlStateNormal];
+    }
+    self.portInstructions=port;self.projectSnapshot=snapshot;
 }
 @end
 
-void PresentImportedAIChat(UIViewController *presenter,NSString *portContext,NSString *projectContext){
-    ImportedChatController *chat=[ImportedChatController new];chat.portInstructions=portContext;chat.projectSnapshot=projectContext;
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:chat];nav.modalPresentationStyle=UIModalPresentationFullScreen;
-    [presenter presentViewController:nav animated:YES completion:nil];
+UIViewController *CreateImportedAIChat(void){
+    return [ImportedChatController new];
+}
+void UpdateImportedAIChat(UIViewController *controller,NSString *portContext,NSString *projectContext){
+    if([controller isKindOfClass:ImportedChatController.class])
+        [(ImportedChatController *)controller updatePortInstructions:portContext snapshot:projectContext];
 }
