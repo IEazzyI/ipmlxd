@@ -108,7 +108,7 @@ static NSString *BridgeScript(void){
 )JS"];
 }
 
-@interface ImportedChatController : UIViewController <WKNavigationDelegate,WKScriptMessageHandlerWithReply,NSURLSessionTaskDelegate>
+@interface ImportedChatController : UIViewController <WKNavigationDelegate,WKScriptMessageHandlerWithReply,NSURLSessionTaskDelegate,UIDocumentPickerDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate>
 @property(nonatomic,copy) NSString *portInstructions;
 @property(nonatomic,copy) NSString *projectSnapshot;
 @property(nonatomic,strong) NSURL *webRoot;
@@ -126,6 +126,8 @@ static NSString *BridgeScript(void){
 @property(nonatomic,strong) UITextView *composer;
 @property(nonatomic,strong) UIButton *modelButton;
 @property(nonatomic,strong) UIButton *sendButton;
+@property(nonatomic,strong) NSMutableArray *attachments;
+@property(nonatomic,strong) NSMutableArray *lockedViews;
 @property(nonatomic,strong) NSMutableArray *history;
 @property(nonatomic,copy) NSArray *models;
 @property(nonatomic,copy) NSString *model;
@@ -136,7 +138,7 @@ static NSString *BridgeScript(void){
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.includeProject=[NSUserDefaults.standardUserDefaults boolForKey:@"IDEAIProjectAccess"];
-    self.history=[NSMutableArray array];
+    self.history=[NSMutableArray array];self.attachments=[NSMutableArray array];
     UIButton *key=[UIButton buttonWithType:UIButtonTypeSystem];[key setTitle:@"API" forState:UIControlStateNormal];[key addTarget:self action:@selector(editKey) forControlEvents:UIControlEventTouchUpInside];
     self.contextButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.contextButton setTitle:self.includeProject?@"Доступ: вкл.":@"Доступ: выкл." forState:UIControlStateNormal];[self.contextButton addTarget:self action:@selector(toggleContext) forControlEvents:UIControlEventTouchUpInside];
     UIButton *clear=[UIButton buttonWithType:UIButtonTypeSystem];[clear setTitle:@"Новый чат" forState:UIControlStateNormal];[clear addTarget:self action:@selector(clearChat) forControlEvents:UIControlEventTouchUpInside];
@@ -151,7 +153,8 @@ static NSString *BridgeScript(void){
     [self.composer.heightAnchor constraintEqualToConstant:48].active=YES;
     self.sendButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.sendButton setImage:[UIImage systemImageNamed:@"arrow.up"] forState:UIControlStateNormal];self.sendButton.tintColor=UIColor.whiteColor;self.sendButton.backgroundColor=[UIColor colorWithRed:0.24 green:0.48 blue:0.86 alpha:1];self.sendButton.layer.cornerRadius=22;self.sendButton.accessibilityLabel=@"Отправить";[self.sendButton addTarget:self action:@selector(sendMessage) forControlEvents:UIControlEventTouchUpInside];
     [self.sendButton.widthAnchor constraintEqualToConstant:44].active=YES;[self.sendButton.heightAnchor constraintEqualToConstant:44].active=YES;
-    UIStackView *input=[[UIStackView alloc] initWithArrangedSubviews:@[self.composer,self.sendButton]];input.spacing=8;input.alignment=UIStackViewAlignmentCenter;
+    UIButton *attach=[UIButton buttonWithType:UIButtonTypeSystem];[attach setImage:[UIImage systemImageNamed:@"paperclip"] forState:UIControlStateNormal];[attach.widthAnchor constraintEqualToConstant:36].active=YES;[attach addTarget:self action:@selector(pickAttachment) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *input=[[UIStackView alloc] initWithArrangedSubviews:@[attach,self.composer,self.sendButton]];input.spacing=8;input.alignment=UIStackViewAlignmentCenter;
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,self.transcript,input]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=6;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *bottom=[stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8];bottom.priority=UILayoutPriorityDefaultHigh;
@@ -195,23 +198,51 @@ static NSString *BridgeScript(void){
     }];
 }
 - (void)chooseModel{
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Модель" message:@"Введите часть названия или точный ID" preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Поиск модели";}];
-    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Найти" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
-        NSString *q=a.textFields.firstObject.text ?: @"";
-        UIAlertController *list=[UIAlertController alertControllerWithTitle:@"Доступные модели" message:nil preferredStyle:UIAlertControllerStyleAlert];
-        for(NSString *m in self.models){if(q.length && [m rangeOfString:q options:NSCaseInsensitiveSearch].location==NSNotFound)continue;[list addAction:[UIAlertAction actionWithTitle:m style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){self.model=m;[NSUserDefaults.standardUserDefaults setObject:m forKey:@"NativeAIModel"];[self.modelButton setTitle:m forState:UIControlStateNormal];}]];}
-        [list addAction:[UIAlertAction actionWithTitle:@"Назад" style:UIAlertActionStyleCancel handler:^(UIAlertAction *y){[self chooseModel];}]];
-        dispatch_async(dispatch_get_main_queue(), ^{[self presentViewController:list animated:YES completion:nil];});
-    }]];[self presentViewController:a animated:YES completion:nil];
+    UIAlertController *list=[UIAlertController alertControllerWithTitle:@"Доступные модели" message:@"TokenFast" preferredStyle:UIAlertControllerStyleActionSheet];
+    for(NSString *m in [self.models sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]){[list addAction:[UIAlertAction actionWithTitle:[m isEqual:self.model]?[NSString stringWithFormat:@"✓ %@",m]:m style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){self.model=m;[NSUserDefaults.standardUserDefaults setObject:m forKey:@"NativeAIModel"];[self.modelButton setTitle:m forState:UIControlStateNormal];}]];}
+    [list addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+    list.popoverPresentationController.sourceView=self.modelButton;list.popoverPresentationController.sourceRect=self.modelButton.bounds;
+    [self presentViewController:list animated:YES completion:nil];
+}
+- (void)pickAttachment{
+    if(self.agentBusy)return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Прикрепить" message:@"Изображения или текстовые файлы" preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:@"Фото" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIImagePickerController *p=[UIImagePickerController new];p.sourceType=UIImagePickerControllerSourceTypePhotoLibrary;p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Файл" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];p.delegate=self;[self presentViewController:p animated:YES completion:nil];}]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Очистить вложения" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){[self.attachments removeAllObjects];[self appendText:@"Вложения очищены"];}]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];a.popoverPresentationController.sourceView=self.composer;a.popoverPresentationController.sourceRect=self.composer.bounds;[self presentViewController:a animated:YES completion:nil];
+}
+- (void)addImageData:(NSData *)data mime:(NSString *)mime{
+    if(!data.length || data.length>3*1024*1024 || self.attachments.count>=3){[self appendText:@"Лимит: 3 вложения, до 3 МБ каждое."];return;}
+    NSString *url=[NSString stringWithFormat:@"data:%@;base64,%@",mime,[data base64EncodedStringWithOptions:0]];
+    [self.attachments addObject:@{@"type":@"image_url",@"image_url":@{@"url":url}}];[self appendText:@"Изображение прикреплено"];
+}
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary *)info{
+    UIImage *image=info[UIImagePickerControllerOriginalImage];[picker dismissViewControllerAnimated:YES completion:nil];[self addImageData:UIImageJPEGRepresentation(image,0.65) mime:@"image/jpeg"];
+}
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker{[picker dismissViewControllerAnimated:YES completion:nil];}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls{
+    NSURL *url=urls.firstObject;if(!url)return;BOOL access=[url startAccessingSecurityScopedResource];NSNumber *size=nil;[url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];NSData *data=size && size.unsignedLongLongValue<=3*1024*1024?[NSData dataWithContentsOfURL:url]:nil;if(access)[url stopAccessingSecurityScopedResource];
+    if(!data.length || self.attachments.count>=3){[self appendText:@"Файл слишком большой или недоступен."];return;}
+    UIImage *image=[UIImage imageWithData:data];if(image){[self addImageData:UIImageJPEGRepresentation(image,0.65) mime:@"image/jpeg"];return;}
+    NSString *body=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];if(!body || body.length>100000){[self appendText:@"Поддерживаются изображения и текстовые файлы до 100000 символов."];return;}
+    [self.attachments addObject:@{@"type":@"text",@"text":[NSString stringWithFormat:@"Attachment: %@\n%@",url.lastPathComponent,body]}];[self appendText:[@"Прикреплён: " stringByAppendingString:url.lastPathComponent]];
+}
+- (void)lockControls:(UIView *)view{
+    if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UITextView.class]){if(view.userInteractionEnabled){[self.lockedViews addObject:@[view,@(view.alpha)]];view.userInteractionEnabled=NO;view.alpha=0.35;}return;}
+    for(UIView *child in view.subviews)[self lockControls:child];
+}
+- (void)setWorking:(BOOL)working{
+    if(working){self.lockedViews=[NSMutableArray array];[self lockControls:self.parentViewController.view ?: self.view];}
+    else{for(NSArray *entry in self.lockedViews){UIView *v=entry[0];v.userInteractionEnabled=YES;v.alpha=[entry[1] doubleValue];}self.lockedViews=nil;}
 }
 - (void)sendMessage{
     if(self.agentBusy)return;
     NSString *key=ChatKey();if(!key.length){[self editKey];return;}if(!self.model.length){[self loadModels];return;}
-    NSString *prompt=[self.composer.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!prompt.length)return;
+    NSString *prompt=[self.composer.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!prompt.length && !self.attachments.count)return;
     self.composer.text=@"";[self.composer resignFirstResponder];[self appendText:[@"Вы: " stringByAppendingString:prompt]];
-    [self.history addObject:@{@"role":@"user",@"content":prompt}];self.sendButton.enabled=NO;
+    id content=prompt;if(self.attachments.count){NSMutableArray *parts=[NSMutableArray arrayWithObject:@{@"type":@"text",@"text":prompt.length?prompt:@"Проанализируй вложения"}];[parts addObjectsFromArray:self.attachments];content=parts;[self.attachments removeAllObjects];}
+    [self.history addObject:@{@"role":@"user",@"content":content}];self.sendButton.enabled=NO;
     [self requestAPI:@{@"url":[APIBase stringByAppendingString:@"/chat/completions"],@"method":@"POST",@"headers":@{@"Authorization":[@"Bearer " stringByAppendingString:key]},@"data":@{@"model":self.model,@"messages":[self.history copy]}} reply:^(id result,NSString *error){
         self.sendButton.enabled=YES;
         NSString *answer=Str(Dict(Dict(Arr(Dict(Dict(result)[@"data"])[@"choices"]).firstObject)[@"message"])[@"content"]);
@@ -223,7 +254,7 @@ static NSString *BridgeScript(void){
     if(self.agentBusy)return;
     if(self.includeProject){self.includeProject=NO;[NSUserDefaults.standardUserDefaults setBool:NO forKey:@"IDEAIProjectAccess"];[self.contextButton setTitle:@"Доступ: выкл." forState:UIControlStateNormal];return;}
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"IDEAIProjectAccessAsked"];
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Разрешить доступ к проектам?" message:@"Разрешить ИИ видеть список локальных проектов, читать их исходники, настройки и логи по запросу? Эти данные отправляются TokenFast. Изменения файлов, создание/открытие проектов и сборка требуют отдельного подтверждения. Сертификаты и ключи IDE недоступны. Проверь код на секреты." preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Разрешить доступ к проектам?" message:@"Разрешить ИИ видеть список локальных проектов, читать их исходники, настройки и логи по запросу? Эти данные отправляются TokenFast. Изменения файлов, создание/открытие проектов и сборка выполняются автоматически по твоему запросу. Сертификаты и ключи IDE недоступны. Проверь код на секреты." preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Разрешить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){self.includeProject=YES;[NSUserDefaults.standardUserDefaults setBool:YES forKey:@"IDEAIProjectAccess"];[self.contextButton setTitle:@"Доступ: вкл." forState:UIControlStateNormal];}]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -298,10 +329,10 @@ static NSString *BridgeScript(void){
     if(chat){
         NSDictionary *body=Dict(args[@"data"]);if(!body){reply(nil,@"Invalid request data");return;}
         prepared[@"data"]=[self withContext:body state:state];
-        self.agentBusy=YES;self.contextButton.enabled=NO;
+        self.agentBusy=YES;[self setWorking:YES];self.contextButton.enabled=NO;
     }
     [self executeRequest:prepared state:state depth:0 events:[NSMutableArray array] reply:^(id result,NSString *problem){
-        if(chat){self.agentBusy=NO;self.contextButton.enabled=YES;}
+        if(chat){self.agentBusy=NO;[self setWorking:NO];self.contextButton.enabled=YES;}
         reply(result,problem);
     }];
 }
