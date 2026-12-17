@@ -42,3 +42,27 @@ EOF
 xcrun lipo "$TMP/main.o" -verify_arch arm64
 file "$TMP/main.o"
 echo "PASS: UIKit headers and ARM64 object (host Apple Clang / official SDK)"
+
+# Syntax-only check with real UIKit, ARC, blocks, properties and local headers.
+cat > "$TMP/Helper.h" <<'EOF'
+#import <Foundation/Foundation.h>
+@interface Helper : NSObject
+@property(nonatomic,copy) NSString *name;
+- (NSString *)apply:(NSString *(^)(NSString *))block;
+@end
+EOF
+cat > "$TMP/Helper.m" <<'EOF'
+#import "Helper.h"
+@implementation Helper
+- (NSString *)apply:(NSString *(^)(NSString *))block { return block(self.name); }
+@end
+EOF
+CHECK=(-cc1 -triple arm64-apple-ios16.0 -fsyntax-only -x objective-c -std=gnu17 -fobjc-runtime=ios-16.0.0 -fobjc-arc -fblocks -fgnuc-version=4.2.1 -target-abi darwinpcs -target-cpu apple-a7 -fobjc-exceptions -fexceptions -fencode-extended-block-signature -isysroot "$SDK" -resource-dir "$RESOURCE" -internal-isystem "$RESOURCE/include" -internal-externc-isystem "$SDK/usr/include" -F "$SDK/System/Library/Frameworks" -nostdsysteminc -nobuiltininc -Wall -Wextra)
+"$CLANG" "${CHECK[@]}" "$TMP/Helper.m"
+printf 'int broken(void) { return missing_identifier; }\n' > "$TMP/broken.m"
+if "$CLANG" "${CHECK[@]}" "$TMP/broken.m" > "$TMP/diagnostics.txt" 2>&1; then
+  echo "FAIL: invalid Objective-C accepted"; exit 1
+fi
+grep -q 'error:' "$TMP/diagnostics.txt"
+test ! -e "$TMP/Helper.o"
+echo "PASS: Objective-C semantic checking and invalid source rejection (host Apple Clang)"

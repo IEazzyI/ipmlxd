@@ -2,6 +2,7 @@
 #include <zlib.h>
 #include <stdint.h>
 #include <string.h>
+extern NSString *CheckObjectiveCSource(NSString *, NSURL *, NSString *, NSURL *);
 extern NSString *CompileWithSDK(NSString *, NSURL *, NSInteger, NSString *, NSURL *);
 extern NSString *LinkUIKitObjects(NSArray<NSURL *> *, NSURL *, NSURL *);
 extern NSString *CompileWithOptions(NSString *, NSURL *, NSInteger, NSString *, NSURL *, BOOL);
@@ -163,6 +164,27 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
 BOOL ProjectFileNameValid(NSString *name) {
     if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     return YES;
+}
+NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *sources, NSURL *sdk) {
+    if(!SDKIsValid(sdk))return @"FAIL: Import a device iPhoneOS.sdk folder first.";
+    if(!sources.count || sources.count>100)return @"FAIL: Project must contain 1-100 files.";
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSError *err=nil;if(![fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:&err])return [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
+    NSMutableString *log=[NSMutableString string];NSMutableSet *seen=[NSMutableSet set];NSUInteger checked=0,failed=0;BOOL valid=YES;
+    NSArray *names=[sources.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for(NSString *name in names){
+        NSString *body=sources[name];
+        if(!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString] || ![body isKindOfClass:NSString.class] || body.length>2*1024*1024 || ![body writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&err]){valid=NO;break;}
+        [seen addObject:name.lowercaseString];
+    }
+    if(valid)for(NSString *name in names)if([name.pathExtension isEqualToString:@"m"]){
+        @autoreleasepool{NSString *one=CheckObjectiveCSource(sources[name],work,name.stringByDeletingPathExtension,sdk);checked++;if(![one hasPrefix:@"PASS:"])failed++;[log appendFormat:@"\n%@\n%@\n",name,one];}
+    }
+    [fm removeItemAtURL:work error:nullptr];
+    if(!valid)return @"FAIL: Invalid project source or staging failure.";
+    if(!checked)return @"FAIL: No Objective-C source files.";
+    return [NSString stringWithFormat:@"%@: Objective-C check: %lu files, %lu failed. No linking or IPA packaging.\n%@",failed?@"FAIL":@"PASS",(unsigned long)checked,(unsigned long)failed,log];
 }
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
     if (!ProjectSettingsValid(settings)) return @"FAIL: Invalid project settings.";

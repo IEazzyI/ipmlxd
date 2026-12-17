@@ -17,6 +17,7 @@
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Frontend/FrontendActions.h"
 #include "clang/Format/Format.h"
 #include "clang/Tooling/Core/Replacement.h"
 #include "llvm/Support/Error.h"
@@ -58,7 +59,7 @@ public:
 };
 }
 
-NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
+static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly) {
     BOOL objc = language == 5;
     BOOL cpp = language == 2 || language == 3;
     const char *standard = objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
@@ -66,7 +67,7 @@ NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, N
     NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objc ? @".m" : cpp ? @".cpp" : @".c"]];
     NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
     NSFileManager *fm = NSFileManager.defaultManager;
-    [fm removeItemAtURL:out error:nullptr];
+    if(!syntaxOnly)[fm removeItemAtURL:out error:nullptr];
     NSError *ioError = nil;
     BOOL wrote = [source writeToURL:input atomically:YES encoding:NSUTF8StringEncoding error:&ioError];
     NSString *result = nil;
@@ -87,13 +88,15 @@ NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, N
             compiler.setInvocation(invocation);
             compiler.createDiagnostics(new LabDiagnostics(diagnostics), true);
             const char *baseArgs[] = {
-                "-triple", "arm64-apple-ios16.0", "-emit-obj", "-x", objc ? "objective-c" : cpp ? "c++" : "c",
+                "-triple", "arm64-apple-ios16.0", syntaxOnly ? "-fsyntax-only" : "-emit-obj", "-x", objc ? "objective-c" : cpp ? "c++" : "c",
                 standard,
                 release ? "-O2" : "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
-                "-ferror-limit", "20", "-o", out.fileSystemRepresentation
+                "-ferror-limit", "20"
             };
             llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
-            if (!release && sdk && objc) args.push_back("-debug-info-kind=standalone");
+            if(!syntaxOnly){args.push_back("-o");args.push_back(out.fileSystemRepresentation);}
+            if (!syntaxOnly && !release && sdk && objc) args.push_back("-debug-info-kind=standalone");
+            if(objc && sdk){args.push_back("-Wall");args.push_back("-Wextra");}
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
             if (cpp) args.push_back("-fno-rtti");
             NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClangResources"];
@@ -116,10 +119,12 @@ NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, N
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
-                clang::EmitObjAction action;
-                success = compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();
+                if(syntaxOnly){clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
+                else {clang::EmitObjAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
             }
         }
+        if(syntaxOnly){result=success?@"PASS: Objective-C syntax and semantic check.":@"FAIL: Objective-C syntax or semantic errors.";}
+        else {
         NSData *data = success ? [NSData dataWithContentsOfURL:out] : nil;
         struct mach_header_64 h = {};
         if (data.length >= sizeof(h)) [data getBytes:&h length:sizeof(h)];
@@ -131,6 +136,7 @@ NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, N
             [fm removeItemAtURL:out error:nullptr];
             result = @"FAIL: Clang did not produce a valid ARM64 Mach-O object.";
         }
+        }
         if (!diagnostics.empty()) {
             NSString *details = [[NSString alloc] initWithBytes:diagnostics.data() length:diagnostics.size() encoding:NSUTF8StringEncoding];
             if (details) result = [result stringByAppendingFormat:@"\n\n%@", details];
@@ -138,6 +144,13 @@ NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, N
     }
     [result writeToURL:[dir URLByAppendingPathComponent:[stem stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
     return result;
+}
+
+NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
+    return CompileInternal(source,dir,language,stem,sdk,release,NO);
+}
+NSString *CheckObjectiveCSource(NSString *source, NSURL *dir, NSString *stem, NSURL *sdk) {
+    return CompileInternal(source,dir,5,stem,sdk,NO,YES);
 }
 
 NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {

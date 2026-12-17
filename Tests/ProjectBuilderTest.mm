@@ -6,6 +6,9 @@ extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictio
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
+extern NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *, NSURL *);
+static NSUInteger checkedCount=0;
+NSString *CheckObjectiveCSource(NSString *source, NSURL *work, NSString *stem, NSURL *sdk){checkedCount++;if(![NSFileManager.defaultManager fileExistsAtPath:[work.path stringByAppendingPathComponent:@"Helper.h"]])return @"FAIL: missing header";return [source containsString:@"broken"]?@"FAIL: mock syntax":@"PASS: mock syntax";}
 static NSUInteger compiledCount=0;
 NSString *CompileWithOptions(NSString *source, NSURL *work, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
     if (!release) return @"FAIL: expected Release optimization.";
@@ -69,6 +72,8 @@ int main(int argc,char **argv) {
             ![xcode[@"settings"][@"identifier"] isEqual:@"com.example.xcode"] || ![xcode[@"settings"][@"name"] isEqual:@"Sample"] ||
             ![xcode[@"settings"][@"version"] isEqual:@"2.0"] || ![xcode[@"settings"][@"build"] isEqual:@"7"]) { NSLog(@"Xcode import failure: %@",reason); return 11; }
         if (ReadXcodeZIP([dir URLByAppendingPathComponent:@"swift.zip"],&reason)) return 12;
+        NSString *check=CheckObjectiveCProject(sources,sdk);if(![check hasPrefix:@"PASS:"] || checkedCount!=2)return 20;
+        NSMutableDictionary *broken=[sources mutableCopy];broken[@"Helper.m"]=@"broken";check=CheckObjectiveCProject(broken,sdk);if(![check hasPrefix:@"FAIL:"] || checkedCount!=4)return 21;
         NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
         return [result hasPrefix:@"PASS:"] ? 0 : 6;
