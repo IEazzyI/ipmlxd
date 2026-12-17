@@ -4266,6 +4266,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     options[key]=value;settings[@"objcOptions"]=options;if(![self applyProjectSettings:settings])[self fileNotice:L(@"Invalid or duplicate file")];
     else {self.objectiveCAnalysis=nil;self.buildIssues=nil;[self highlight:self.editor];}
 }
+- (void)showObjectiveCStandard:(BOOL)cpp {
+    NSString *key=cpp?@"cppStandard":@"cStandard";
+    NSString *current=self.projectSettings[@"objcOptions"][key] ?: (cpp?@"c++17":@"gnu17");
+    NSArray *values=cpp?@[@"c++14",@"c++17",@"c++20",@"gnu++17",@"gnu++20"]:@[@"gnu11",@"gnu17",@"gnu23",@"c11",@"c17",@"c23"];
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:cpp?@"C++":@"C" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    for(NSString *value in values)[m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@%@",[value isEqual:current]?@"✓ ":@"",value] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self changeObjectiveCOption:key value:value];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
 - (void)showObjectiveCOptions {
     NSDictionary *options=self.projectSettings[@"objcOptions"] ?: @{};
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") message:AIText(@"Параметры компиляции и проверки кода",@"Compilation and checking options") preferredStyle:UIAlertControllerStyleAlert];
@@ -4281,6 +4289,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [p addAction:[EditorFlatAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){NSMutableArray *values=[NSMutableArray array];for(NSString *part in [p.textFields.firstObject.text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])if(part.length)[values addObject:part];[self changeObjectiveCOption:@"defines" value:values];}]];
         [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
     }]];
+    [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"C: %@",options[@"cStandard"] ?: @"gnu17"] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCStandard:NO];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"C++: %@",options[@"cppStandard"] ?: @"c++17"] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCStandard:YES];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Очистить кэш компиляции",@"Clean compiler cache") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){ResetObjectiveCBuildCache();[self fileNotice:AIText(@"Кэш очищен. Следующая сборка будет полной.",@"Cache cleared. Next build recompiles all files.")];}]];
     BOOL live=[NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"];
     [m addAction:[EditorFlatAction actionWithTitle:live?AIText(@"Живая проверка: вкл.",@"Live check: ON"):AIText(@"Живая проверка: выкл.",@"Live check: OFF") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[NSUserDefaults.standardUserDefaults setBool:!live forKey:@"IDELiveObjectiveC"];if(!live)[self scheduleObjectiveCCheck];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];

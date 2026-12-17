@@ -192,7 +192,9 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
     BOOL objc = language == 5 || language == 8;
     BOOL objcxx = language == 8;
     BOOL cpp = language == 2 || language == 3 || objcxx;
-    const char *standard = objcxx ? "-std=c++17" : objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
+    NSString *standardOption=objcxx?(options[@"cppStandard"] ?: @"c++17"):objc?(options[@"cStandard"] ?: @"gnu17"):nil;
+    NSString *standardArg=standardOption?[ @"-std=" stringByAppendingString:standardOption]:nil;
+    const char *standard = standardArg?standardArg.UTF8String:language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
     NSString *label = objcxx ? @"Objective-C++" : objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
     NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm" : objc ? @".m" : cpp ? @".cpp" : @".c"]];
     NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm.o" : @".o"]];
@@ -238,6 +240,9 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
             NSString *cxx=[sdk.path stringByAppendingPathComponent:@"usr/include/c++/v1"];
             if (sdk && objc) {
+                // libc++ provides wrapper headers (stddef.h, errno.h, etc.).
+                // Search these BEFORE Clang builtin and SDK C headers.
+                if(objcxx){args.push_back("-internal-isystem");args.push_back(cxx.fileSystemRepresentation);}
                 const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fblocks",
                     "-fgnuc-version=4.2.1", "-target-abi", "darwinpcs", "-target-cpu", "apple-a7",
                     "-fobjc-exceptions", "-fexceptions", "-fencode-extended-block-signature",
@@ -248,7 +253,6 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                 if(![options[@"arc"] isEqual:@NO])args.push_back("-fobjc-arc");
                 if(objcxx){
                     args.push_back("-fcxx-exceptions");
-                    args.push_back("-internal-isystem");args.push_back(cxx.fileSystemRepresentation);
                 }
                 for(NSString *define in options[@"defines"]){args.push_back("-D");args.push_back(define.UTF8String);}
             } else {

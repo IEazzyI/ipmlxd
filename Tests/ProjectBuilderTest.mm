@@ -81,6 +81,8 @@ int main(int argc,char **argv) {
         NSMutableDictionary *broken=[sources mutableCopy];broken[@"Helper.m"]=@"broken";check=CheckObjectiveCProject(broken,sdk);if(![check hasPrefix:@"FAIL:"] || checkedCount!=4)return 21;
         NSMutableDictionary *badOptions=[withIcons mutableCopy];badOptions[@"objcOptions"]=@{@"defines":@[@"-load"]};if(ProjectSettingsValid(badOptions))return 22;
         badOptions[@"objcOptions"]=@{@"arc":@YES,@"warnings":@"Errors",@"defines":@[@"FEATURE=1"]};if(!ProjectSettingsValid(badOptions))return 23;
+        badOptions[@"objcOptions"]=@{@"cppStandard":@"-load"};if(ProjectSettingsValid(badOptions))return 25;
+        badOptions[@"objcOptions"]=@{@"cStandard":@"gnu17",@"cppStandard":@"c++20"};if(!ProjectSettingsValid(badOptions))return 26;
         NSString *result=BuildProjectIPA(sources,withIcons,dir,sdk);
         NSLog(@"%@",result);
         if(![result hasPrefix:@"PASS:"])return 6;

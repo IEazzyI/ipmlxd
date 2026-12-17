@@ -110,10 +110,12 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     id options=settings[@"objcOptions"];
     if(options){
         if(![options isKindOfClass:NSDictionary.class])return NO;
-        for(id key in options)if(![@[@"arc",@"warnings",@"defines"] containsObject:key])return NO;
+        for(id key in options)if(![@[@"arc",@"warnings",@"defines",@"cStandard",@"cppStandard"] containsObject:key])return NO;
         id arc=options[@"arc"],warnings=options[@"warnings"],defines=options[@"defines"];
         if(arc && (![arc isKindOfClass:NSNumber.class] || ![@[@YES,@NO] containsObject:arc]))return NO;
         if(warnings && ![@[@"Default",@"All",@"Errors"] containsObject:warnings])return NO;
+        if(options[@"cStandard"] && ![@[@"gnu11",@"gnu17",@"gnu23",@"c11",@"c17",@"c23"] containsObject:options[@"cStandard"]])return NO;
+        if(options[@"cppStandard"] && ![@[@"c++14",@"c++17",@"c++20",@"gnu++17",@"gnu++20"] containsObject:options[@"cppStandard"]])return NO;
         if(defines){
             if(![defines isKindOfClass:NSArray.class] || [defines count]>32)return NO;
             for(id d in defines)if(![d isKindOfClass:NSString.class] || [d length]>100 || [d rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*(=[A-Za-z0-9_+.-]+)?$" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
