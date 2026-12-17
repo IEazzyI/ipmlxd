@@ -2600,7 +2600,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [self invalidateBuildExport];[self refreshWorkspaceMenus];
         [self captureProjectEdit];
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];
-        [self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];
+        [self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];[self scheduleObjectiveCCheck];
     }
 }
 - (void)autosaveProject {
@@ -3366,7 +3366,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self activateUIKitFile:[file isKindOfClass:NSString.class] && sources[file] ? file : @"main.m"];
 }
 - (void)activateUIKitFile:(NSString *)file {
-    [self invalidateBuildExport];
+    [self invalidateBuildExport];self.objectiveCAnalysis=nil;self.objectiveCAnalyzedSources=nil;self.objectiveCAnalyzedSettings=nil;
     [self.openSourceTabs removeAllObjects];self.navigatorFilter=nil;[self.expandedNodes addObject:@"root"];[self.expandedNodes addObject:@"sources"];
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
     self.activeMode=5; self.mode.selectedSegmentIndex=5; self.workspaceTab=0; self.consoleCollapsed=YES; [self refreshWorkspaceVisibility];
@@ -4024,26 +4024,146 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }]];
     [self presentViewController:p animated:YES completion:nil];
 }
-- (void)checkObjectiveC {
+- (BOOL)objectiveCAnalysisIsCurrent {
+    [self captureProjectEdit];return self.objectiveCAnalysis && [self.objectiveCAnalyzedSources isEqual:self.projectSources] && [self.objectiveCAnalyzedSettings isEqual:self.projectSettings] && [self.objectiveCAnalyzedProject isEqual:[self aiProjectID]];
+}
+- (void)acceptObjectiveCAnalysis:(NSDictionary *)analysis sources:(NSDictionary *)sources settings:(NSDictionary *)settings project:(NSString *)project {
+    self.objectiveCAnalysis=analysis;self.objectiveCAnalyzedSources=sources;self.objectiveCAnalyzedSettings=settings;self.objectiveCAnalyzedProject=project;
+    self.buildIssues=[self issuesFromLog:analysis[@"log"] ?: @""];[self highlight:self.editor];[self refreshWorkspaceMenus];
+}
+- (void)analyzeObjectiveCWithCompletion:(void(^)(void))after {
     if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
     if(!SDKIsValid(self.sdkURL)){[self fileNotice:L(@"FAIL: SDK not installed. Tap Import SDK.")];return;}
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
-    NSDictionary *sources=[self.projectSources copy];NSURL *sdk=self.sdkURL;
-    self.buildIssues=nil;self.objectiveCChecking=YES;[self setSDKBusy:YES];
-    self.workspaceTab=2;self.consoleCollapsed=NO;[self refreshWorkspaceVisibility];self.logView.text=AIText(@"Проверка Objective-C без сборки IPA…",@"Checking Objective-C without building an IPA…");
+    NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy];NSString *project=[self aiProjectID];NSURL *sdk=self.sdkURL;
+    self.buildIssues=nil;self.objectiveCChecking=YES;[self setSDKBusy:YES];self.logView.text=AIText(@"Проверка Objective-C без сборки IPA…",@"Checking Objective-C without building an IPA…");
+    if(!after){self.workspaceTab=2;self.consoleCollapsed=NO;[self refreshWorkspaceVisibility];}
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool{
-            NSString *result=CheckObjectiveCProject(sources,sdk);
+            NSDictionary *result=AnalyzeObjectiveCProject(sources,settings,sdk,nil);
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.objectiveCChecking=NO;[self setSDKBusy:NO];self.buildIssues=[self issuesFromLog:result];self.logView.text=result;[self.logView setContentOffset:CGPointMake(0,0) animated:NO];[self highlight:self.editor];[self refreshWorkspaceMenus];
+                self.objectiveCChecking=NO;[self setSDKBusy:NO];self.logView.text=result[@"log"];[self.logView setContentOffset:CGPointMake(0,0) animated:NO];
+                [self acceptObjectiveCAnalysis:result sources:sources settings:settings project:project];if(after)after();
             });
         }
     });
 }
+- (void)checkObjectiveC {[self analyzeObjectiveCWithCompletion:nil];}
+- (void)scheduleObjectiveCCheck {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(liveCheckObjectiveC) object:nil];
+    if([NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"])[self performSelector:@selector(liveCheckObjectiveC) withObject:nil afterDelay:2.5];
+}
+- (void)liveCheckObjectiveC {
+    if(![NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"] || self.activeMode!=5 || self.workspaceTab!=0 || !self.editor.editable || self.editor.markedTextRange || self.sdkInstalling || !SDKIsValid(self.sdkURL))return;
+    if(self.liveObjectiveCChecking){[self scheduleObjectiveCCheck];return;}
+    [self captureProjectEdit];if([self objectiveCAnalysisIsCurrent])return;
+    NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy];NSString *project=[self aiProjectID];NSURL *sdk=self.sdkURL;
+    self.liveObjectiveCChecking=YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        @autoreleasepool{NSDictionary *result=AnalyzeObjectiveCProject(sources,settings,sdk,nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.liveObjectiveCChecking=NO;
+                if(![NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"] || !self.editor.editable || self.activeMode!=5 || self.sdkInstalling || ![sdk isEqual:self.sdkURL])return;
+                [self captureProjectEdit];
+                if([sources isEqual:self.projectSources] && [settings isEqual:self.projectSettings] && [project isEqual:[self aiProjectID]])[self acceptObjectiveCAnalysis:result sources:sources settings:settings project:project];else [self scheduleObjectiveCCheck];
+            });
+        }
+    });
+}
+- (void)showObjectiveCSymbols {
+    if(![self objectiveCAnalysisIsCurrent]){[self analyzeObjectiveCWithCompletion:^{[self showObjectiveCSymbolList];}];return;}[self showObjectiveCSymbolList];
+}
+- (void)showObjectiveCSymbolList {
+    NSArray *rows=self.objectiveCAnalysis[@"symbols"] ?: @[];
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Символы Clang AST",@"Clang AST symbols") message:[NSString stringWithFormat:@"%lu",(unsigned long)rows.count] preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=[self editorSymbol:self.editor];f.placeholder=AIText(@"Имя символа (необязательно)",@"Symbol name (optional)");f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *query=p.textFields.firstObject.text ?: @"";EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Объявления и реализации",@"Declarations and implementations") message:query preferredStyle:UIAlertControllerStyleAlert];NSUInteger count=0;
+        for(NSDictionary *row in rows){NSString *name=row[@"name"];if(query.length && [name rangeOfString:query options:NSCaseInsensitiveSearch].location==NSNotFound)continue;if(!self.projectSources[row[@"file"]])continue;if(count++>=100)break;
+            [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@\n%@:%@",name,row[@"kind"],row[@"file"],row[@"line"]] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){if(![self objectiveCAnalysisIsCurrent])return;[self openSourceFromNavigator:row[@"file"]];[self jumpToRange:[self lineRange:[row[@"line"] unsignedIntegerValue] inText:self.editor.text] inView:self.editor];}]];
+        }
+        if(!count)m.message=L(@"No matches");[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
+- (void)showObjectiveCFixits {
+    if(![self objectiveCAnalysisIsCurrent]){[self analyzeObjectiveCWithCompletion:^{[self showObjectiveCFixitList];}];return;}[self showObjectiveCFixitList];
+}
+- (void)showObjectiveCFixitList {
+    NSArray *rows=self.objectiveCAnalysis[@"fixits"] ?: @[];
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:@"Clang Fix-it" message:rows.count?AIText(@"Выберите одно исправление. Затем повторите проверку.",@"Choose one fix, then check again."):AIText(@"Нет доступных исправлений",@"No available fixes") preferredStyle:UIAlertControllerStyleAlert];
+    for(NSDictionary *row in rows){
+        NSString *file=row[@"file"],*body=self.projectSources[file];NSData *bytes=[body dataUsingEncoding:NSUTF8StringEncoding];NSUInteger offset=[row[@"offset"] unsignedIntegerValue],length=[row[@"length"] unsignedIntegerValue];
+        if(!bytes || offset>bytes.length || length>bytes.length-offset)continue;
+        NSString *prefix=[[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0,offset)] encoding:NSUTF8StringEncoding],*old=[[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(offset,length)] encoding:NSUTF8StringEncoding];if(!prefix || !old)continue;
+        NSString *replacement=row[@"text"] ?: @"";NSRange range=NSMakeRange(prefix.length,old.length);
+        [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@\n%@ → %@",file,row[@"message"],old.length?old:@"∅",replacement.length?replacement:@"∅"] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            if(![self objectiveCAnalysisIsCurrent]){[self fileNotice:AIText(@"Код изменился. Повторите проверку.",@"Code changed. Check again.")];return;}[self openSourceFromNavigator:file];
+            if([self.currentFile isEqual:file] && [self.editor.text isEqual:body]){[self replaceEditorRange:range withText:replacement view:self.editor];[self captureProjectEdit];[self saveProject];}
+        }]];
+    }
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (void)semanticObjectiveCCompletion {
+    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling || self.workspaceTab!=0)return;
+    if(!SDKIsValid(self.sdkURL)){[self fileNotice:L(@"FAIL: SDK not installed. Tap Import SDK.")];return;}
+    NSString *file=self.currentFile,*body=[self.editor.text copy];
+    if(![@[@"m",@"mm"] containsObject:file.pathExtension]){[self fileNotice:AIText(@"Откройте .m или .mm",@"Open .m or .mm")];return;}
+    NSRange selection=self.editor.selectedRange;if(selection.length || selection.location>body.length)return;
+    NSUInteger start=selection.location;NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy];[chars addCharactersInString:@"_"];while(start && [chars characterIsMember:[body characterAtIndex:start-1]])start--;
+    NSRange range=NSMakeRange(start,selection.location-start);NSString *prefix=[body substringWithRange:range];
+    NSString *before=[body substringToIndex:start];NSArray *lines=[before componentsSeparatedByString:@"\n"];NSUInteger column=[lines.lastObject lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+1;
+    [self captureProjectEdit];NSDictionary *sources=[self.projectSources copy],*settings=[self.projectSettings copy],*loc=@{@"file":file,@"line":@(lines.count),@"column":@(column)};NSURL *sdk=self.sdkURL;
+    [self hideCodeKeyboard:nil];self.objectiveCChecking=YES;[self setSDKBusy:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool{NSDictionary *result=AnalyzeObjectiveCProject(sources,settings,sdk,loc);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.objectiveCChecking=NO;[self setSDKBusy:NO];if(![self.currentFile isEqual:file] || ![self.editor.text isEqual:body])return;
+                NSArray *rows=[result[@"completions"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return [a[@"priority"] compare:b[@"priority"]];}];
+                EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Семантическое дополнение Clang",@"Clang semantic completion") message:nil preferredStyle:UIAlertControllerStyleAlert];NSMutableSet *seen=[NSMutableSet set];
+                for(NSDictionary *row in rows){NSString *word=row[@"word"];if(!word.length || [seen containsObject:word] || (prefix.length && ![word hasPrefix:prefix]))continue;[seen addObject:word];
+                    [m addAction:[EditorFlatAction actionWithTitle:row[@"signature"] ?: word style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){if([self.currentFile isEqual:file] && [self.editor.text isEqual:body])[self replaceEditorRange:range withText:word view:self.editor];}]];
+                    if(seen.count>=60)break;
+                }
+                if(!seen.count)m.message=L(@"No completions");[m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+            });
+        }
+    });
+}
+- (void)showSDKHeaders {
+    if(!SDKIsValid(self.sdkURL)){[self fileNotice:L(@"FAIL: SDK not installed. Tap Import SDK.")];return;}
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Заголовки SDK / документация",@"SDK headers / documentation") message:AIText(@"Например UIView, NSString или NSURLSession",@"For example UIView, NSString or NSURLSession") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=[self editorSymbol:self.editor];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *query=p.textFields.firstObject.text;if(!query.length || query.length>80 || [query rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location==NSNotFound)return;
+        NSURL *sdk=self.sdkURL;EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:query message:nil preferredStyle:UIAlertControllerStyleAlert];NSUInteger count=0;
+        NSURL *frameworks=[sdk URLByAppendingPathComponent:@"System/Library/Frameworks" isDirectory:YES];
+        for(NSURL *framework in [NSFileManager.defaultManager contentsOfDirectoryAtURL:frameworks includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
+            NSURL *url=[framework URLByAppendingPathComponent:[NSString stringWithFormat:@"Headers/%@.h",query]];
+            if(![NSFileManager.defaultManager fileExistsAtPath:url.path])continue;count++;
+            [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ / %@.h",framework.lastPathComponent,query] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){
+                NSNumber *size=nil;[url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];if(!size || size.unsignedLongLongValue>1024*1024)return;
+                NSString *text=[NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nullptr];if(!text)return;
+                UIViewController *vc=[UIViewController new];vc.title=url.lastPathComponent;vc.view.backgroundColor=UIColor.systemBackgroundColor;
+                UITextView *view=[UITextView new];view.editable=NO;view.text=text;view.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];view.translatesAutoresizingMaskIntoConstraints=NO;[vc.view addSubview:view];UILayoutGuide *safe=vc.view.safeAreaLayoutGuide;
+                [NSLayoutConstraint activateConstraints:@[[view.topAnchor constraintEqualToAnchor:safe.topAnchor],[view.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[view.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[view.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]]];
+                vc.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Close") style:UIBarButtonItemStyleDone target:self action:@selector(closeHistory:)];[self presentViewController:[[UINavigationController alloc] initWithRootViewController:vc] animated:YES completion:nil];
+            }]];
+        }
+        if(!count)m.message=L(@"No matches");[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
 - (void)showEditorTools:(UIButton *)sender {
     if (!self.editor.editable) return;
     EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    if(self.activeMode==5)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Проверить Objective-C",@"Check Objective-C") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self checkObjectiveC];}]];
+    if(self.activeMode==5){
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Проверить Objective-C",@"Check Objective-C") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self checkObjectiveC];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Дополнение Clang (семантика)",@"Clang semantic completion") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self selectWorkspaceTab:0];[self semanticObjectiveCCompletion];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Символы и объявления AST",@"AST symbols and declarations") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCSymbols];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:@"Clang Fix-it" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCFixits];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Документация / заголовки SDK",@"SDK documentation / headers") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSDKHeaders];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCOptions];}]];
+        for(NSString *other in [self counterpartFiles:self.currentFile])[menu addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ %@",AIText(@"Открыть",@"Open"),other] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self openSourceFromNavigator:other];}]];
+    }
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Complete") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self completeCode];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Format source") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self formatCode];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self searchCode:NO];}]];
