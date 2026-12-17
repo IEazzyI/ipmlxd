@@ -431,39 +431,3 @@ BOOL ExtractGeneratedIPA(NSURL *archive,NSURL *stage,NSString **reason) {
         return Fail(reason,@"Expected a single ipmlxd-generated app.");
     return YES;
 }
-
-
-// Extract only the public web assets from the exact user-supplied AI Chat IPA.
-// The caller checks the full archive fingerprint before calling this routine.
-NSURL *InstallAIChatArchive(NSURL *archive,NSURL *root,NSString **reason){
-    NSFileManager *fm=NSFileManager.defaultManager;NSError *error=nil;
-    if(![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]){Fail(reason,error.localizedDescription);return nil;}
-    NSURL *stage=[root URLByAppendingPathComponent:[@"stage-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:&error]){Fail(reason,error.localizedDescription);return nil;}
-    NSURL *dest=[root URLByAppendingPathComponent:@"public-v1" isDirectory:YES];
-    BOOL success=NO;
-    if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
-        NSURL *web=[stage URLByAppendingPathComponent:@"Payload/App.app/public" isDirectory:YES];
-        NSURL *entry=[web URLByAppendingPathComponent:@"index.html"];
-        NSURL *adapter=[web URLByAppendingPathComponent:@"mobile-api.js"];
-        NSString *js=[NSString stringWithContentsOfURL:adapter encoding:NSUTF8StringEncoding error:&error];
-        if(![fm fileExistsAtPath:entry.path] || ![js containsString:@"const BASE = 'https://tokenfast.click/v1';"] || ![js containsString:@"canStream = null"]){
-            Fail(reason,@"Unexpected AI Chat web assets.");
-        }else{
-            // Keep the original renderer; route chat requests through the native
-            // adapter so credentials and optional IDE context use one HTTPS path.
-            js=[js stringByReplacingOccurrencesOfString:@"canStream = null" withString:@"canStream = false"];
-            js=[js stringByReplacingOccurrencesOfString:@"navigator.clipboard.readText()" withString:@"window.ipmlxdNative('clipboard', {})"];
-            js=[js stringByReplacingOccurrencesOfString:@"window.open(src, '_blank'); return { ok: true };" withString:@"return window.ipmlxdNative('external', { url: src });"];
-            if(![js writeToURL:adapter atomically:YES encoding:NSUTF8StringEncoding error:&error])Fail(reason,error.localizedDescription);
-            else {
-                if([fm fileExistsAtPath:dest.path] && ![fm removeItemAtURL:dest error:&error])Fail(reason,error.localizedDescription);
-                else if([fm moveItemAtURL:web toURL:dest error:&error]){
-                    [dest setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nullptr];success=YES;
-                }else Fail(reason,error.localizedDescription);
-            }
-        }
-    }
-    [fm removeItemAtURL:stage error:nullptr];
-    return success?dest:nil;
-}

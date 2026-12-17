@@ -1,19 +1,10 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <Security/Security.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <CommonCrypto/CommonDigest.h>
-
-extern NSURL *InstallAIChatArchive(NSURL *,NSURL *,NSString **);
 static NSString * const APIBase=@"https://tokenfast.click/v1";
-static NSString * const ArchiveSHA=@"7c05685dfc15839405fe3bf051b9a51f90c99d77e4de0472b7f75392d84590ab";
 static NSDictionary *Dict(id v){return [v isKindOfClass:NSDictionary.class]?v:nil;}
 static NSString *Str(id v){return [v isKindOfClass:NSString.class]?v:nil;}
 static NSArray *Arr(id v){return [v isKindOfClass:NSArray.class]?v:nil;}
-static NSURL *ChatRoot(void){
-    NSURL *base=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
-    return [base URLByAppendingPathComponent:@"ImportedAIChat" isDirectory:YES];
-}
 static NSDictionary *ChatKeyQuery(void){
     return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"com.ipmlxd.ai.credentials.v1",(__bridge id)kSecAttrAccount:APIBase};
 }
@@ -68,18 +59,15 @@ static NSString *BridgeScript(void){
 )JS"];
 }
 
-@interface ImportedChatController : UIViewController <UIDocumentPickerDelegate,WKNavigationDelegate,WKScriptMessageHandlerWithReply,NSURLSessionTaskDelegate>
+@interface ImportedChatController : UIViewController <WKNavigationDelegate,WKScriptMessageHandlerWithReply,NSURLSessionTaskDelegate>
 @property(nonatomic,copy) NSString *portInstructions;
 @property(nonatomic,copy) NSString *projectSnapshot;
 @property(nonatomic,strong) NSURL *webRoot;
 @property(nonatomic,strong) WKWebView *webView;
 @property(nonatomic,strong) NSURLSession *session;
-@property(nonatomic,strong) UIButton *importButton;
-@property(nonatomic,strong) UILabel *importStatus;
 @property(nonatomic,strong) UIButton *contextButton;
 @property(nonatomic,strong) UIStackView *chatHeader;
 @property(nonatomic) BOOL includeProject;
-@property(nonatomic) BOOL importing;
 @property(nonatomic) BOOL closed;
 @end
 
@@ -100,52 +88,17 @@ static NSString *BridgeScript(void){
         [self.chatHeader.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
         [self.chatHeader.heightAnchor constraintEqualToConstant:40]
     ]];
-    // Bundled resources are the default; never require an IPA import in a complete build.
+    // Every distributable build contains the verified, read-only web assets.
     NSURL *bundled=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"AIChat" isDirectory:YES];
     if([NSFileManager.defaultManager fileExistsAtPath:[bundled URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:bundled];return;}
-    NSURL *web=[ChatRoot() URLByAppendingPathComponent:@"public-v1" isDirectory:YES];
-    if([NSFileManager.defaultManager fileExistsAtPath:[web URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:web];return;}
-    [self showImporter];
-}
-- (void)showImporter{
-    UILabel *heading=[UILabel new];heading.text=@"Оригинальный AI Chat";heading.font=[UIFont boldSystemFontOfSize:26];heading.numberOfLines=0;
-    self.importStatus=[UILabel new];self.importStatus.text=@"Один раз выбери AI-Chat.ipa из приложения «Файлы». Будут перенесены только веб-ресурсы проверенного архива, без установки или запуска его бинарника.";
-    self.importStatus.numberOfLines=0;self.importStatus.textColor=UIColor.secondaryLabelColor;
-    self.importButton=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration *c=[UIButtonConfiguration filledButtonConfiguration];c.title=@"Импорт AI-Chat.ipa";self.importButton.configuration=c;
-    [self.importButton addTarget:self action:@selector(pickArchive) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[heading,self.importStatus,self.importButton]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=18;stack.translatesAutoresizingMaskIntoConstraints=NO;
-    [self.view addSubview:stack];UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor constant:24],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20]]];
-}
-- (void)pickArchive{
-    if(self.importing)return;
-    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
-    picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
-}
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls{
-    NSURL *url=urls.firstObject;if(!url || self.importing)return;
-    self.importing=YES;self.importButton.enabled=NO;self.importStatus.text=@"Проверка архива…";
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-        NSString *problem=nil;NSURL *result=nil;BOOL scoped=[url startAccessingSecurityScopedResource];
-        NSNumber *size=nil;[url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-        NSData *data=size && size.unsignedLongLongValue<=8*1024*1024?[NSData dataWithContentsOfURL:url]:nil;
-        if(scoped)[url stopAccessingSecurityScopedResource];
-        if(data.length==1171434){
-            unsigned char bytes[CC_SHA256_DIGEST_LENGTH];CC_SHA256(data.bytes,(CC_LONG)data.length,bytes);
-            NSMutableString *hex=[NSMutableString string];for(unsigned char byte:bytes)[hex appendFormat:@"%02x",byte];
-            if([hex isEqualToString:ArchiveSHA]){
-                NSURL *copy=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"ipa"]]];
-                if([data writeToURL:copy atomically:YES])result=InstallAIChatArchive(copy,ChatRoot(),&problem);
-                else problem=@"Не удалось создать временную копию.";
-                [NSFileManager.defaultManager removeItemAtURL:copy error:nullptr];
-            }
-        }
-        if(!result && !problem)problem=@"Архив отличается от AI-Chat.ipa, предоставленного для интеграции. Выбери исходный файл.";
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.importing=NO;if(self.closed)return;
-            if(result){[self openWeb:result];}else{self.importStatus.text=problem;self.importButton.enabled=YES;}
-        });
-    });
+    UILabel *problem=[UILabel new];problem.text=@"Ошибка комплектации: отсутствуют ресурсы AI Chat. Установите полную сборку ipmlxd.";
+    problem.numberOfLines=0;problem.textColor=UIColor.secondaryLabelColor;problem.textAlignment=NSTextAlignmentCenter;
+    problem.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:problem];
+    [NSLayoutConstraint activateConstraints:@[
+        [problem.topAnchor constraintEqualToAnchor:self.chatHeader.bottomAnchor constant:24],
+        [problem.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
+        [problem.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20]
+    ]];
 }
 - (void)openWeb:(NSURL *)root{
     for(UIView *v in [self.view.subviews copy])if(v!=self.chatHeader)[v removeFromSuperview];
