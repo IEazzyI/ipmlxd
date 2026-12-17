@@ -474,7 +474,7 @@ static NSString *L(NSString *english) {
         NSInteger tag=index++;
         if(a.section){UILabel *section=[UILabel new];section.text=a.title;section.font=[UIFont boldSystemFontOfSize:12];section.textColor=[UIColor colorWithWhite:0.68 alpha:1];[stack addArrangedSubview:section];continue;}
         UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=tag;b.enabled=!a.disabled;b.backgroundColor=[UIColor colorWithRed:0.15 green:0.16 blue:0.22 alpha:1];b.layer.cornerRadius=9;
-        UILabel *label=[UILabel new];label.text=a.title;label.numberOfLines=0;label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.textColor=a.disabled?UIColor.grayColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor);
+        UILabel *label=[UILabel new];label.text=a.title;label.numberOfLines=0;label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.textColor=a.disabled?UIColor.grayColor:(a.style==UIAlertActionStyleDestructive?UIColor.systemRedColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor));
         UILabel *hint=[UILabel new];hint.text=a.hint;hint.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];hint.textColor=UIColor.lightGrayColor;[hint setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];hint.hidden=!a.hint.length;
         UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,hint]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;row.alignment=UIStackViewAlignmentCenter;row.userInteractionEnabled=NO;row.translatesAutoresizingMaskIntoConstraints=NO;[b addSubview:row];
         [NSLayoutConstraint activateConstraints:@[[row.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:12],[row.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-12],[row.topAnchor constraintEqualToAnchor:b.topAnchor constant:10],[row.bottomAnchor constraintEqualToAnchor:b.bottomAnchor constant:-10],[b.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
@@ -2011,6 +2011,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)showGroupActions:(NSString *)group {
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:group message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"New source file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self createSourceInGroup:group];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новая вложенная группа",@"New subgroup") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:nil parent:group];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:group parent:[group stringByDeletingLastPathComponent]];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить группу",@"Remove group") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
@@ -3488,6 +3489,42 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [button.heightAnchor constraintGreaterThanOrEqualToConstant:54].active=YES;
     return button;
 }
+- (void)editSavedProject:(NSURL *)folder duplicate:(BOOL)duplicate {
+    if(![self isManagedProjectFolder:folder])return;
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:duplicate?AIText(@"Дублировать проект",@"Duplicate project"):AIText(@"Переименовать проект",@"Rename project") message:AIText(@"Bundle ID и настройки приложения сохраняются.",@"Bundle ID and application settings are preserved.") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=duplicate?[folder.lastPathComponent stringByAppendingString:@"_copy"]:folder.lastPathComponent;f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [p addAction:[EditorFlatAction actionWithTitle:duplicate?AIText(@"Дублировать",@"Duplicate"):L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if(!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        if(![self isManagedProjectFolder:folder]){[self fileNotice:L(@"File operation failed")];return;}
+        BOOL current=self.projectURL && [self.projectURL.path isEqualToString:folder.path];
+        [self captureProjectEdit];if(![self saveProject]){[self fileNotice:L(@"File operation failed")];return;}
+        NSFileManager *fm=NSFileManager.defaultManager;NSURL *root=folder.URLByDeletingLastPathComponent,*dest=[root URLByAppendingPathComponent:name isDirectory:YES];
+        for(NSURL *entry in [fm contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:0 error:nullptr])if([entry.lastPathComponent caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        NSError *err=nil;BOOL ok=NO;
+        if(duplicate){
+            NSURL *stage=[root URLByAppendingPathComponent:[@".copy-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+            ok=[fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:&err];
+            if(ok)for(NSURL *entry in [fm contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:&err]){
+                NSString *file=entry.lastPathComponent;if(!ProjectFileNameValid(file) && ![file isEqualToString:@"project.json"])continue;
+                if(![self aiRegularFile:entry] || ![fm copyItemAtURL:entry toURL:[stage URLByAppendingPathComponent:file] error:&err]){ok=NO;break;}
+            }
+            if(ok)ok=[self isManagedProjectFolder:folder] && [fm fileExistsAtPath:[stage URLByAppendingPathComponent:@"main.m"].path] && [fm moveItemAtURL:stage toURL:dest error:&err];
+            if(!ok)[fm removeItemAtURL:stage error:nullptr];
+        }else ok=[fm moveItemAtURL:folder toURL:dest error:&err];
+        if(!ok){[self fileNotice:err.localizedDescription ?: L(@"File operation failed")];return;}
+        if(current && !duplicate){self.projectURL=dest;[self rememberProjectSession];[self updateProjectLabel];}
+        [self projects:self.projectsButton];
+    }]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
+- (void)showSavedProjectActions:(NSURL *)folder {
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:folder.lastPathComponent message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать проект",@"Rename project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSavedProject:folder duplicate:NO];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Дублировать проект",@"Duplicate project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSavedProject:folder duplicate:YES];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Delete project") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){[self confirmProjectDeletion:folder];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
 - (void)projects:(UIButton *)sender {
     if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling || self.presentedViewController)return;
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
@@ -3558,9 +3595,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];[more setImage:[UIImage systemImageNamed:@"ellipsis.circle"] forState:UIControlStateNormal];
         more.accessibilityLabel=[NSString stringWithFormat:@"%@: %@",L(@"More actions"),title];
         [more.widthAnchor constraintEqualToConstant:46].active=YES;
-        UIAction *remove=[UIAction actionWithTitle:L(@"Delete project") image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab confirmProjectDeletion:folder];});}];
-        remove.attributes=UIMenuElementAttributesDestructive;
-        more.menu=[UIMenu menuWithTitle:title children:@[remove]];more.showsMenuAsPrimaryAction=YES;
+        [more addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab showSavedProjectActions:folder];});}] forControlEvents:UIControlEventTouchUpInside];
         UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[open,more]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentFill;
         row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=12;
         [rows addArrangedSubview:row];
@@ -3579,36 +3614,32 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     [self presentViewController:nav animated:YES completion:nil];
 }
-- (void)addSourceTapped:(UIButton *)sender {
-    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling) return;
-    [self hideCodeKeyboard:nil]; [self captureProjectEdit]; if(![self saveProject]) return;
-        UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"New source file") message:L(@"Example: Helper.m or Helper.h") preferredStyle:UIAlertControllerStyleAlert];
-        [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) { field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; }];
-        [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-        [prompt addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
-            NSString *name=prompt.textFields.firstObject.text;
-            BOOL duplicate=NO; for (NSString *old in self.projectSources) if ([old.lowercaseString isEqualToString:name.lowercaseString]) duplicate=YES;
-            if (!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100) { self.logView.text=L(@"FAIL: Invalid, duplicate or too many files."); return; }
-            self.projectSources[name]=@"";
-            if (![self saveProject]) { [self.projectSources removeObjectForKey:name]; return; }
-            [self invalidateBuildExport];[self showProjectFile:name];
-        }]];
-        [self presentViewController:prompt animated:YES completion:nil];
+- (void)addSourceTapped:(UIButton *)sender {[self createSourceInGroup:@""];}
+- (void)createSourceInGroup:(NSString *)group {
+    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
+    [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:L(@"New source file") message:group.length?group:L(@"Example: Helper.m or Helper.h") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Helper.m";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL duplicate=NO;for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
+        NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;
+        if(!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100 || (url && [NSFileManager.defaultManager fileExistsAtPath:url.path])){[self fileNotice:L(@"FAIL: Invalid, duplicate or too many files.")];return;}
+        NSDictionary *before=self.projectSettings;self.projectSources[name]=@"";
+        if(group.length){NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];map[name]=group;settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.expandedNodes addObject:[@"group:" stringByAppendingString:group]];}
+        if(![self saveProject]){[self.projectSources removeObjectForKey:name];self.projectSettings=before;if(url)[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];[self fileNotice:L(@"File operation failed")];return;}
+        [self.expandedNodes addObject:@"sources"];[self.expandedNodes addObject:[@"sources." stringByAppendingString:name.pathExtension.lowercaseString]];[self invalidateBuildExport];[self showProjectFile:name];[self selectWorkspaceTab:0];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)projectFiles:(UIButton *)sender {
-    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling) return;
-    [self.view endEditing:YES]; [self captureProjectEdit]; if (![self saveProject]) return;
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"File actions") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Import local sources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self pickMoreFiles:6]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Add file (.m / .h)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self addSourceTapped:self.addSourceButton]; }]];
-
-    if (![self.currentFile isEqualToString:@"main.m"]) {
-        [menu addAction:[UIAlertAction actionWithTitle:L(@"Rename file") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self renameCurrentFile]; }]];
-        [menu addAction:[UIAlertAction actionWithTitle:L(@"Delete file") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) { [self deleteCurrentFile]; }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    menu.popoverPresentationController.sourceView=sender; menu.popoverPresentationController.sourceRect=sender.bounds;
-    [self presentViewController:menu animated:YES completion:nil];
+    if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
+    [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"File actions") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить файл или группу",@"Add file or group") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showNavigatorAdd:nil];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:self.currentFile ?: @"main.m" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSourceActions:self.currentFile];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self exportProjectZIP:self.navigatorActions];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self projects:self.projectsButton];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)editProjectSettings:(UIButton *)sender {
     [self.view endEditing:YES]; [self captureProjectEdit];

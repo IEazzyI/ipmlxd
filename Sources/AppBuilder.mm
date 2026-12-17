@@ -94,6 +94,7 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
 NSDictionary *DefaultProjectSettings(void) {
     return @{@"name":@"ipmlxd Demo", @"identifier":@"com.ipmlxd.generated.demo", @"version":@"1.0", @"build":@"1"};
 }
+BOOL ProjectFileNameValid(NSString *name);
 BOOL ProjectSettingsValid(NSDictionary *settings) {
     if (![settings isKindOfClass:NSDictionary.class]) return NO;
     for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
@@ -140,6 +141,20 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
             NSDictionary *sizes=@{@"AppIcon60x60@2x.png":@120,@"AppIcon60x60@3x.png":@180,@"AppIcon76x76@2x.png":@152,@"AppIcon83.5x83.5@2x.png":@167};
             if (w!=[sizes[name] unsignedIntValue] || h!=w) return NO;
         }
+    }
+    id groups=settings[@"sourceGroups"],mapping=settings[@"sourceGroupMap"];
+    if(groups && (![groups isKindOfClass:NSArray.class] || [groups count]>100))return NO;
+    NSMutableSet *paths=[NSMutableSet set],*lower=[NSMutableSet set];
+    for(id group in groups){
+        if(![group isKindOfClass:NSString.class] || ![group length] || [group length]>160 || [lower containsObject:[group lowercaseString]])return NO;
+        NSArray *parts=[group componentsSeparatedByString:@"/"];if(parts.count>6)return NO;
+        for(NSString *part in parts)if(!part.length || part.length>40 || [part rangeOfString:@"^[\\p{L}0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound || ![[part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] isEqualToString:part])return NO;
+        [paths addObject:group];[lower addObject:[group lowercaseString]];
+    }
+    for(NSString *group in paths){NSString *parent=[group stringByDeletingLastPathComponent];if(parent.length && ![paths containsObject:parent])return NO;}
+    if(mapping){
+        if(![mapping isKindOfClass:NSDictionary.class] || [mapping count]>100)return NO;
+        for(id key in mapping)if(!ProjectFileNameValid(key) || ![mapping[key] isKindOfClass:NSString.class] || ![paths containsObject:mapping[key]])return NO;
     }
     // Settings also travel in project ZIP; keep their serialized size within the importer limit.
     NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nullptr];
