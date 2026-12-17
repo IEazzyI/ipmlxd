@@ -18,6 +18,15 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
 #include "clang/Frontend/FrontendActions.h"
+#include "clang/AST/ASTConsumer.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/DeclObjC.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Sema/CodeCompleteConsumer.h"
+#include "clang/Sema/Sema.h"
+#include "clang/Frontend/FrontendOptions.h"
+#include "llvm/Support/Casting.h"
 #include "clang/Format/Format.h"
 #include "clang/Tooling/Core/Replacement.h"
 #include "llvm/Support/Error.h"
@@ -31,10 +40,64 @@
 #include <string>
 
 namespace {
+static NSString *LabString(llvm::StringRef value) {
+    return [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding] ?: @"";
+}
+class LabCompletion final : public clang::CodeCompleteConsumer {
+    clang::CodeCompletionTUInfo info{std::make_shared<clang::GlobalCodeCompletionAllocator>()};
+    __strong NSMutableArray *rows;
+public:
+    LabCompletion(const clang::CodeCompleteOptions &options, NSMutableArray *out):CodeCompleteConsumer(options),rows(out){}
+    clang::CodeCompletionAllocator &getAllocator() override{return info.getAllocator();}
+    clang::CodeCompletionTUInfo &getCodeCompletionTUInfo() override{return info;}
+    void ProcessCodeCompleteResults(clang::Sema &S, clang::CodeCompletionContext context, clang::CodeCompletionResult *results,unsigned count) override{
+        for(unsigned i=0;i<count && rows.count<400;i++){
+            auto *str=results[i].CreateCodeCompletionString(S,context,getAllocator(),info,true);
+            if(!str || !str->getTypedText())continue;
+            NSString *word=LabString(str->getTypedText());if(!word.length)continue;
+            NSString *signature=LabString(str->getAsString()),*doc=str->getBriefComment()?LabString(str->getBriefComment()):@"";
+            [rows addObject:@{@"word":word,@"signature":signature,@"documentation":doc,@"priority":@(results[i].Priority)}];
+        }
+    }
+};
+class LabIndexConsumer final : public clang::ASTConsumer {
+    __strong NSMutableArray *rows;
+    __strong NSString *root;
+    void walk(clang::DeclContext *dc,clang::ASTContext &ctx){
+        auto &sm=ctx.getSourceManager();
+        for(auto *d:dc->decls()){
+            if(rows.count>=1800)return;
+            if(d->isImplicit() || !d->getLocation().isValid())continue;
+            auto loc=sm.getSpellingLoc(d->getLocation());
+            if(!loc.isFileID())continue;
+            NSString *path=LabString(sm.getFilename(loc));
+            if(![path hasPrefix:root])continue;
+            if(auto *named=llvm::dyn_cast<clang::NamedDecl>(d)){
+                NSString *name=LabString(named->getNameAsString());
+                if(name.length)[rows addObject:@{@"name":name,@"kind":LabString(d->getDeclKindName()),@"file":path.lastPathComponent,@"line":@(sm.getSpellingLineNumber(loc)),@"column":@(sm.getSpellingColumnNumber(loc))}];
+            }
+            if(auto *child=llvm::dyn_cast<clang::DeclContext>(d))if(!llvm::isa<clang::FunctionDecl>(d) && !llvm::isa<clang::ObjCMethodDecl>(d))walk(child,ctx);
+        }
+    }
+public:
+    LabIndexConsumer(NSMutableArray *out,NSString *dir):rows(out),root([dir stringByAppendingString:@"/"]){}
+    void HandleTranslationUnit(clang::ASTContext &ctx) override{walk(ctx.getTranslationUnitDecl(),ctx);}
+};
+class LabIndexAction final : public clang::ASTFrontendAction {
+    __strong NSMutableArray *rows;__strong NSString *root;
+public:
+    LabIndexAction(NSMutableArray *out,NSString *dir):rows(out),root(dir){}
+    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &,llvm::StringRef) override{return std::make_unique<LabIndexConsumer>(rows,root);}
+};
 class LabDiagnostics final : public clang::DiagnosticConsumer {
     std::string &log;
+    __strong NSMutableArray *fixes;
+    __strong NSString *root;
+    const clang::LangOptions *lang=nullptr;
 public:
-    explicit LabDiagnostics(std::string &out) : log(out) {}
+    explicit LabDiagnostics(std::string &out,NSMutableArray *hints,NSString *dir) : log(out),fixes(hints),root([dir stringByAppendingString:@"/"]) {}
+    void BeginSourceFile(const clang::LangOptions &opts,const clang::Preprocessor *) override{lang=&opts;}
+    void EndSourceFile() override{lang=nullptr;}
     void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
                           const clang::Diagnostic &info) override {
         clang::DiagnosticConsumer::HandleDiagnostic(level, info);
@@ -55,17 +118,31 @@ public:
         }
         log.append(msg.data(), msg.size());
         log += '\n';
+        if(fixes && lang && info.hasSourceManager()){
+            auto &sm=info.getSourceManager();
+            for(const auto &hint:info.getFixItHints()){
+                if(fixes.count>=200 || hint.InsertFromRange.isValid())continue;
+                auto range=clang::Lexer::makeFileCharRange(hint.RemoveRange,sm,*lang);
+                if(range.isInvalid() || range.getBegin().isMacroID() || range.getEnd().isMacroID())continue;
+                auto b=range.getBegin(),e=range.getEnd();
+                if(sm.getFileID(b)!=sm.getFileID(e))continue;
+                NSString *path=LabString(sm.getFilename(b));if(![path hasPrefix:root])continue;
+                unsigned begin=sm.getFileOffset(b),end=sm.getFileOffset(e);if(end<begin)continue;
+                [fixes addObject:@{@"file":path.lastPathComponent,@"offset":@(begin),@"length":@(end-begin),@"text":LabString(hint.CodeToInsert),@"message":LabString(msg.str())}];
+            }
+        }
     }
 };
 }
 
-static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly) {
-    BOOL objc = language == 5;
-    BOOL cpp = language == 2 || language == 3;
-    const char *standard = objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
-    NSString *label = objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
-    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objc ? @".m" : cpp ? @".cpp" : @".c"]];
-    NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]];
+static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly, NSDictionary *options, NSMutableArray *fixes, NSMutableArray *index, NSDictionary *completion, NSMutableArray *suggestions) {
+    BOOL objc = language == 5 || language == 8;
+    BOOL objcxx = language == 8;
+    BOOL cpp = language == 2 || language == 3 || objcxx;
+    const char *standard = objcxx ? "-std=c++17" : objc ? "-std=gnu17" : language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
+    NSString *label = objcxx ? @"Objective-C++" : objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
+    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm" : objc ? @".m" : cpp ? @".cpp" : @".c"]];
+    NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm.o" : @".o"]];
     NSFileManager *fm = NSFileManager.defaultManager;
     if(!syntaxOnly)[fm removeItemAtURL:out error:nullptr];
     NSError *ioError = nil;
@@ -86,9 +163,9 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             clang::CompilerInstance compiler;
             auto invocation = std::make_shared<clang::CompilerInvocation>();
             compiler.setInvocation(invocation);
-            compiler.createDiagnostics(new LabDiagnostics(diagnostics), true);
+            compiler.createDiagnostics(new LabDiagnostics(diagnostics,fixes,dir.path), true);
             const char *baseArgs[] = {
-                "-triple", "arm64-apple-ios16.0", syntaxOnly ? "-fsyntax-only" : "-emit-obj", "-x", objc ? "objective-c" : cpp ? "c++" : "c",
+                "-triple", "arm64-apple-ios16.0", syntaxOnly ? "-fsyntax-only" : "-emit-obj", "-x", objcxx ? "objective-c++" : objc ? "objective-c" : cpp ? "c++" : "c",
                 standard,
                 release ? "-O2" : "-O0", "-mrelocation-model", "pic", "-pic-level", "2",
                 "-ferror-limit", "20"
@@ -96,30 +173,44 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             llvm::SmallVector<const char *, 24> args(std::begin(baseArgs), std::end(baseArgs));
             if(!syntaxOnly){args.push_back("-o");args.push_back(out.fileSystemRepresentation);}
             if (!syntaxOnly && !release && sdk && objc) args.push_back("-debug-info-kind=standalone");
-            if(objc && sdk){args.push_back("-Wall");args.push_back("-Wextra");}
+            if(objc && sdk){
+                if(![options[@"warnings"] isEqual:@"Default"]){args.push_back("-Wall");args.push_back("-Wextra");}
+                if([options[@"warnings"] isEqual:@"Errors"])args.push_back("-Werror");
+            }
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
-            if (cpp) args.push_back("-fno-rtti");
+            if (cpp && !objcxx) args.push_back("-fno-rtti");
             NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClangResources"];
             NSString *builtins = [resource stringByAppendingPathComponent:@"include"];
             NSString *headers = [sdk.path stringByAppendingPathComponent:@"usr/include"];
             NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
             if (sdk && objc) {
-                const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fobjc-arc", "-fblocks",
+                const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fblocks",
                     "-fgnuc-version=4.2.1", "-target-abi", "darwinpcs", "-target-cpu", "apple-a7",
                     "-fobjc-exceptions", "-fexceptions", "-fencode-extended-block-signature",
                     "-isysroot", sdk.fileSystemRepresentation, "-resource-dir", resource.fileSystemRepresentation,
                     "-internal-isystem", builtins.fileSystemRepresentation, "-internal-externc-isystem", headers.fileSystemRepresentation,
                     "-F", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
                 args.append(std::begin(extra), std::end(extra));
+                if(![options[@"arc"] isEqual:@NO])args.push_back("-fobjc-arc");
+                if(objcxx){
+                    args.push_back("-fcxx-exceptions");
+                    NSString *cxx=[sdk.path stringByAppendingPathComponent:@"usr/include/c++/v1"];
+                    args.push_back("-internal-isystem");args.push_back(cxx.fileSystemRepresentation);
+                }
+                for(NSString *define in options[@"defines"]){args.push_back("-D");args.push_back(define.UTF8String);}
             } else {
                 args.push_back("-ffreestanding");
                 args.push_back("-nobuiltininc");
                 args.push_back("-nostdsysteminc");
             }
+            NSString *at=completion?[NSString stringWithFormat:@"%@:%@:%@",input.path,completion[@"line"],completion[@"column"]]:nil;
+            if(at){args.push_back("-code-completion-at");args.push_back(at.UTF8String);}
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
-                if(syntaxOnly){clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
+                if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
+                else if(index){LabIndexAction action(index,dir.path);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
+                else if(syntaxOnly){clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else {clang::EmitObjAction action;success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
             }
         }
@@ -147,12 +238,15 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
 }
 
 NSString *CompileWithOptions(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release) {
-    return CompileInternal(source,dir,language,stem,sdk,release,NO);
+    return CompileInternal(source,dir,language,stem,sdk,release,NO,nil,nil,nil,nil,nil);
 }
 NSString *CheckObjectiveCSource(NSString *source, NSURL *dir, NSString *stem, NSURL *sdk) {
-    return CompileInternal(source,dir,5,stem,sdk,NO,YES);
+    return CompileInternal(source,dir,5,stem,sdk,NO,YES,nil,nil,nil,nil,nil);
 }
 
+NSString *CompileProjectUnit(NSString *source,NSURL *dir,NSString *name,NSURL *sdk,BOOL release,BOOL syntaxOnly,NSDictionary *options,NSMutableArray *fixes,NSMutableArray *index,NSDictionary *completion,NSMutableArray *suggestions){
+    return CompileInternal(source,dir,[name.pathExtension isEqual:@"mm"]?8:5,name.stringByDeletingPathExtension,sdk,release,syntaxOnly,options,fixes,index,completion,suggestions);
+}
 NSString *CompileWithSDK(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk) {
     return CompileWithOptions(source,dir,language,stem,sdk,NO);
 }
