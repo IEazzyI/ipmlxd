@@ -1377,12 +1377,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (NSDictionary *)aiWorkspaceState {
     if(self.workspaceTab!=5)return @{@"available":@NO};
-    [self captureProjectEdit];
+    // Editor contents were captured when leaving the editor tab. Do not
+    // overwrite the project snapshot from a detached text view.
     NSString *pid=[self aiProjectID];
-    NSDictionary *fingerprint=@{@"project":pid,@"mode":@(self.activeMode),@"file":self.currentFile ?: @"",
+    NSDictionary *fingerprint=@{@"project":pid,@"mode":@(self.activeMode),
         @"sources":self.activeMode==5?([self.projectSources copy] ?: @{}):@{},
         @"settings":self.activeMode==5?(self.projectSettings ?: @{}):@{}};
-    if(![fingerprint isEqual:self.aiFingerprint]){self.aiFingerprint=fingerprint;self.aiRevision=NSUUID.UUID.UUIDString;}
+    if(![fingerprint isEqualToDictionary:self.aiFingerprint] || !self.aiRevision.length){self.aiFingerprint=fingerprint;self.aiRevision=NSUUID.UUID.UUIDString;}
     NSMutableDictionary *meta=[NSMutableDictionary dictionary];
     if(self.activeMode==5){
         for(NSString *key in @[@"name",@"identifier",@"version",@"build",@"configuration",@"frameworks"]){if(self.projectSettings[key])meta[key]=self.projectSettings[key];}
@@ -2923,7 +2924,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return YES;
 }
 - (void)captureProjectEdit {
-    if (self.activeMode==5 && self.currentFile) self.projectSources[self.currentFile]=self.editor.text ?: @"";
+    if (self.activeMode==5 && self.currentFile && self.workspaceTab==0) self.projectSources[self.currentFile]=[self.editor.text copy] ?: @"";
 }
 - (void)updateProjectLabel {
     NSString *name=self.projectURL.lastPathComponent ?: L(@"Untitled");
