@@ -1504,10 +1504,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)performAIAction:(NSDictionary *)action revision:(NSString *)revision done:(void(^)(NSDictionary *))done {
     NSDictionary *state=[self aiWorkspaceState];
-    if(![state[@"available"] boolValue] || !revision.length || ![state[@"revision"] isEqual:revision]){
-        done([self aiResult:NO summary:@"Workspace changed; reopen AI and ask again" data:nil]);return;
+    NSString *op=AIString(action[@"op"]);
+    BOOL readOnly=[@[@"list_projects",@"list_files",@"read_file",@"read_log"] containsObject:op ?: @""];
+    if(![state[@"available"] boolValue]){
+        done([self aiResult:NO summary:[NSString stringWithFormat:@"AI workspace unavailable (tab=%ld)",(long)self.workspaceTab] data:nil]);return;
     }
-    NSString *op=AIString(action[@"op"]),*active=[self aiProjectID],*pid=AIString(action[@"project"]);
+    if(!readOnly && (!revision.length || ![state[@"revision"] isEqual:revision])){
+        done([self aiResult:NO summary:@"Project revision changed; read current sources before editing" data:nil]);return;
+    }
+    NSString *active=[self aiProjectID],*pid=AIString(action[@"project"]);
     if(!pid.length || [pid isEqual:@"@current"] || [pid.lowercaseString isEqual:@"current"] || [pid isEqual:active])pid=active;
     else if(active.length && ([pid isEqual:self.projectURL.lastPathComponent] || [pid isEqual:self.projectSettings[@"name"]]))pid=active;
     else if(![self aiProjectFolders][pid]){
