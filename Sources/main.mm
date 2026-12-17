@@ -504,7 +504,7 @@ static NSString *L(NSString *english) {
 @property (nonatomic) NSInteger workspaceTab;
 @property (nonatomic,strong) UIButton *dockPreview;
 @property (nonatomic,strong) UIStackView *workspaceHeader;
-@property (nonatomic,strong) UIButton *copyBuildLogButton;
+@property (nonatomic,strong) UIButton *buildLogCopyButton;
 @property (nonatomic) NSInteger previewReturnTab;
 @property (nonatomic,strong) NSLayoutConstraint *workspaceLeading;
 @property (nonatomic,strong) NSLayoutConstraint *workspaceTrailing;
@@ -1428,7 +1428,7 @@ static NSString *L(NSString *english) {
     self.logHeight.active=NO;
     self.logView.hidden=!visible;
     self.consoleHeader.hidden=YES;
-    self.copyBuildLogButton.enabled=visible;
+    self.buildLogCopyButton.enabled=visible;
     [self.consoleToggleButton setTitle:L(visible ? @"Hide console" : @"Show console") forState:UIControlStateNormal];
     [self.consoleToggleButton setImage:[UIImage systemImageNamed:visible ? @"chevron.down" : @"chevron.up"] forState:UIControlStateNormal];
     [self updateDock];
@@ -1552,11 +1552,11 @@ static NSString *L(NSString *english) {
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.exportButton setTitle:L(@"Export") forState:UIControlStateNormal]; self.exportButton.enabled = NO;
     [self.exportButton addTarget:self action:@selector(exportBuildProduct:) forControlEvents:UIControlEventTouchUpInside];
-    self.copyBuildLogButton=[UIButton buttonWithType:UIButtonTypeSystem];
-    [self.copyBuildLogButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
-    [self.copyBuildLogButton addTarget:self action:@selector(copyBuildLog:) forControlEvents:UIControlEventTouchUpInside];
-    [self styleToolbarButton:self.copyBuildLogButton];
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton,self.copyBuildLogButton]];
+    self.buildLogCopyButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.buildLogCopyButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
+    [self.buildLogCopyButton addTarget:self action:@selector(copyBuildLog:) forControlEvents:UIControlEventTouchUpInside];
+    [self styleToolbarButton:self.buildLogCopyButton];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.runButton,self.exportButton,self.buildLogCopyButton]];
     buttons.axis=UILayoutConstraintAxisHorizontal;buttons.distribution=UIStackViewDistributionFillEqually;buttons.spacing=6;
     [self styleToolbarButton:self.runButton]; [self styleToolbarButton:self.exportButton];
     self.runButton.backgroundColor=[self workspaceColor:3];
@@ -1801,7 +1801,7 @@ static NSString *L(NSString *english) {
     [self.fileButton setTitle:L(@"Files") forState:UIControlStateNormal];
     [self.settingsButton setTitle:L(@"Settings") forState:UIControlStateNormal];
     [self.exportButton setTitle:L(self.activeMode==5 ? @"Export IPA" : @"Export") forState:UIControlStateNormal];
-    [self.copyBuildLogButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
+    [self.buildLogCopyButton setTitle:L(@"Copy log") forState:UIControlStateNormal];
     [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : self.activeMode==4 ? L(@"Compile + link") : self.activeMode==5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self updateProjectLabel];
     ((UILabel *)[self.view viewWithTag:7252]).text=L(@"Mobile IDE");
