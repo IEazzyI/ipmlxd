@@ -100,6 +100,9 @@ static NSString *BridgeScript(void){
         [self.chatHeader.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
         [self.chatHeader.heightAnchor constraintEqualToConstant:40]
     ]];
+    // Bundled resources are the default; never require an IPA import in a complete build.
+    NSURL *bundled=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"AIChat" isDirectory:YES];
+    if([NSFileManager.defaultManager fileExistsAtPath:[bundled URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:bundled];return;}
     NSURL *web=[ChatRoot() URLByAppendingPathComponent:@"public-v1" isDirectory:YES];
     if([NSFileManager.defaultManager fileExistsAtPath:[web URLByAppendingPathComponent:@"index.html"].path]){[self openWeb:web];return;}
     [self showImporter];
