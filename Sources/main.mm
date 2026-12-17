@@ -990,6 +990,18 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.syntaxHighlighting) [keywords enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
         if (match) [storage addAttribute:NSForegroundColorAttributeName value:UIColor.systemPurpleColor range:match.range];
     }];
+    if(self.syntaxHighlighting) {
+        static NSRegularExpression *tokens;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            tokens=[NSRegularExpression regularExpressionWithPattern:@"(//[^\\r\\n]*|/\\*[\\s\\S]*?(?:\\*/|$))|(@?\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*')|(\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b)|(^[ \\t]*#[^\\r\\n]*)" options:NSRegularExpressionAnchorsMatchLines error:nullptr];
+        });
+        [tokens enumerateMatchesInString:storage.string options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+            if(!match) return;
+            UIColor *color=[match rangeAtIndex:1].location!=NSNotFound?UIColor.systemGreenColor:([match rangeAtIndex:2].location!=NSNotFound?UIColor.systemRedColor:([match rangeAtIndex:3].location!=NSNotFound?UIColor.systemOrangeColor:UIColor.systemTealColor));
+            [storage addAttribute:NSForegroundColorAttributeName value:color range:match.range];
+        }];
+    }
     for (NSDictionary *issue in self.buildIssues) {
         if (![self issue:issue matchesView:view]) continue;
         NSRange range=[self lineRange:[issue[@"line"] unsignedIntegerValue] inText:storage.string];
@@ -2143,6 +2155,47 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)closeCodeSearch {
     [self.editor.findInteraction dismissFindNavigator];
     [self.helper.findInteraction dismissFindNavigator];
+}
+- (BOOL)textView:(UITextView *)view shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text {
+    if ((view!=self.editor && view!=self.helper) || view.markedTextRange || !view.editable || text.length!=1) return YES;
+    NSString *body=view.text ?: @"";
+    if (range.location>body.length || range.length>body.length-range.location) return YES;
+    NSString *replacement=nil;
+    NSUInteger caret=range.location;
+    if ([text isEqualToString:@"\n"]) {
+        NSUInteger start=range.location;
+        while(start>0 && [body characterAtIndex:start-1]!='\n') start--;
+        NSUInteger end=start;
+        while(end<range.location && ([body characterAtIndex:end]==' ' || [body characterAtIndex:end]=='\t')) end++;
+        NSString *indent=[body substringWithRange:NSMakeRange(start,end-start)];
+        NSString *prefix=[[body substringWithRange:NSMakeRange(start,range.location-start)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        BOOL block=[prefix hasSuffix:@"{"];
+        NSString *inner=block?[indent stringByAppendingString:@"    "]:indent;
+        replacement=[@"\n" stringByAppendingString:inner];
+        caret+=replacement.length;
+        if(block && NSMaxRange(range)<body.length && [body characterAtIndex:NSMaxRange(range)]=='}')
+            replacement=[replacement stringByAppendingFormat:@"\n%@",indent];
+    } else {
+        NSDictionary *pairs=@{@"(":@")",@"[":@"]",@"{":@"}",@"\"":@"\"",@"'":@"'"};
+        if(!range.length && range.location<body.length && [@[@")",@"]",@"}",@"\"",@"'"] containsObject:text] && [[body substringWithRange:NSMakeRange(range.location,1)] isEqualToString:text]) {
+            view.selectedRange=NSMakeRange(range.location+1,0); return NO;
+        }
+        NSString *close=pairs[text];
+        if(!close) return YES;
+        if(!range.length && ([text isEqualToString:@"\""] || [text isEqualToString:@"'"]) && range.location>0 && [body characterAtIndex:range.location-1]=='\\') return YES;
+        if(!range.length && range.location<body.length && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[body characterAtIndex:range.location]] && [@")]} ;," rangeOfString:[body substringWithRange:NSMakeRange(range.location,1)]].location==NSNotFound) return YES;
+        replacement=[NSString stringWithFormat:@"%@%@%@",text,[body substringWithRange:range],close];
+        caret+=1+range.length;
+    }
+    UITextPosition *a=[view positionFromPosition:view.beginningOfDocument offset:range.location];
+    UITextPosition *b=[view positionFromPosition:a offset:range.length];
+    if(!a || !b) return YES;
+    UITextRange *target=[view textRangeFromPosition:a toPosition:b];
+    if(!target) return YES;
+    [view replaceRange:target withText:replacement];
+    view.selectedRange=NSMakeRange(caret,0);
+    [self textViewDidChange:view];
+    return NO;
 }
 - (void)textViewDidChange:(UITextView *)view {
     self.buildIssues=nil;
