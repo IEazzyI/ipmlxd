@@ -1002,6 +1002,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic,strong) UIButton *quickBuildButton;
 @property (nonatomic,strong) UIButton *addSourceButton;
 @property (nonatomic,strong) UIStackView *fileTabs;
+@property(nonatomic,strong) UIScrollView *sourceTabScroll;
+@property(nonatomic,strong) UIStackView *sourceTabRows;
+@property(nonatomic,strong) NSMutableArray<NSString *> *openSourceTabs;
+@property(nonatomic,copy) NSString *navigatorFilter;
 @property (nonatomic,strong) UIStackView *bottomDock;
 @property (nonatomic,strong) UIButton *dockEditor;
 @property (nonatomic,strong) UIButton *dockFiles;
@@ -1483,6 +1487,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(tree)[visible addObject:self.navigatorPanel];
     if(preview)[visible addObject:self.previewPanel];
     if(editor){
+        if(self.activeMode==5 && self.sourceTabScroll)[visible addObject:self.sourceTabScroll];
         if(link)[visible addObject:self.sourceLabel];
         [visible addObject:self.editor];
         if(link){[visible addObject:self.helperLabel];[visible addObject:self.helper];}
@@ -1932,12 +1937,135 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }] forControlEvents:UIControlEventTouchUpInside];else row.enabled=NO;
     [self.navigatorRows addArrangedSubview:row];
 }
+- (void)fileNotice:(NSString *)message {
+    self.logView.text=message;
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Файлы и проекты",@"Files and projects") message:message preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (NSArray<NSString *> *)sourceGroups {id raw=self.projectSettings[@"sourceGroups"];return [raw isKindOfClass:NSArray.class]?raw:@[];}
+- (NSDictionary<NSString *,NSString *> *)sourceGroupMap {id raw=self.projectSettings[@"sourceGroupMap"];return [raw isKindOfClass:NSDictionary.class]?raw:@{};}
+- (BOOL)saveSourceGroups:(NSArray *)groups mapping:(NSDictionary *)map {
+    NSMutableDictionary *settings=[self.projectSettings mutableCopy];settings[@"sourceGroups"]=groups;settings[@"sourceGroupMap"]=map;
+    if(![self applyProjectSettings:settings]){[self fileNotice:L(@"File operation failed")];return NO;}return YES;
+}
+- (void)appendNavigatorActions:(void(^)(void))handler {
+    UIView *last=self.navigatorRows.arrangedSubviews.lastObject;if(!last)return;
+    [self.navigatorRows removeArrangedSubview:last];[last removeFromSuperview];
+    UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];[more setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];more.accessibilityLabel=AIText(@"Действия",@"Actions");[more.widthAnchor constraintEqualToConstant:40].active=YES;
+    [more addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){if(handler)handler();}] forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[last,more]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentFill;[self.navigatorRows addArrangedSubview:row];
+}
+- (void)openSourceFromNavigator:(NSString *)file {
+    if(!self.editor.editable || !self.projectSources[file])return;
+    [self captureProjectEdit];if(![self saveProject])return;
+    if(![file isEqualToString:self.currentFile] || ![self.openSourceTabs containsObject:file])[self showProjectFile:file];
+    [self selectWorkspaceTab:0];
+}
+- (void)appendManagedSource:(NSString *)file depth:(NSUInteger)depth {
+    __weak Lab *weak=self;
+    [self appendTreeRow:file icon:@"doc.text" depth:depth node:nil selected:[file isEqualToString:self.currentFile] action:^{[weak openSourceFromNavigator:file];}];
+    if(self.editor.editable && !self.sdkInstalling)[self appendNavigatorActions:^{[weak showSourceActions:file];}];
+}
+- (void)appendSourceGroupChildren:(NSString *)parent depth:(NSUInteger)depth {
+    if(depth>8)return;
+    NSArray *groups=[[self sourceGroups] sortedArrayUsingSelector:@selector(localizedStandardCompare:)];NSDictionary *map=[self sourceGroupMap];__weak Lab *weak=self;
+    for(NSString *group in groups){
+        if(![[group stringByDeletingLastPathComponent] isEqualToString:parent])continue;
+        NSString *node=[@"group:" stringByAppendingString:group];
+        [self appendTreeRow:group.lastPathComponent icon:@"folder.fill" depth:depth node:node selected:NO action:nil];
+        if(self.editor.editable && !self.sdkInstalling)[self appendNavigatorActions:^{[weak showGroupActions:group];}];
+        if([self.expandedNodes containsObject:node])[self appendSourceGroupChildren:group depth:depth+1];
+    }
+    if(parent.length)for(NSString *file in [self.projectSources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])if([map[file] isEqualToString:parent])[self appendManagedSource:file depth:depth];
+}
+- (void)filterNavigator:(id)sender {
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Поиск файлов",@"Find files") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=self.navigatorFilter;f.placeholder=AIText(@"Имя файла",@"Filename");f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){self.navigatorFilter=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];[self reloadNavigator];}]];
+    [p addAction:[EditorFlatAction actionWithTitle:AIText(@"Сбросить поиск",@"Clear filter") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){self.navigatorFilter=nil;[self reloadNavigator];}]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
+- (void)showNavigatorAdd:(id)sender {
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Добавить в проект",@"Add to project") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"New source file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self addSourceTapped:self.navigatorAdd];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новая группа",@"New group") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:nil parent:@""];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Import local sources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:6];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:5];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (void)editSourceGroup:(NSString *)old parent:(NSString *)parent {
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:old?AIText(@"Переименовать группу",@"Rename group"):AIText(@"Новая группа",@"New group") message:AIText(@"Группы организуют исходники без изменения путей компиляции.",@"Groups organize sources without changing build paths.") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=old.lastPathComponent;f.placeholder=@"Controllers";f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [p addAction:[EditorFlatAction actionWithTitle:old?L(@"Rename"):L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if(!name.length || name.length>40 || [name rangeOfString:@"^[\\p{L}0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:AIText(@"Недопустимое имя группы",@"Invalid group name")];return;}
+        NSString *path=parent.length?[NSString stringWithFormat:@"%@/%@",parent,name]:name;
+        NSArray *groups=[self sourceGroups];NSMutableArray *next=[NSMutableArray array];NSMutableDictionary *map=[[self sourceGroupMap] mutableCopy];
+        if([path isEqualToString:old])return;
+        if(!old && groups.count>=100){[self fileNotice:AIText(@"Слишком много групп",@"Too many groups")];return;}
+        for(NSString *g in groups){NSString *value=g;if(old && ([g isEqualToString:old] || [g hasPrefix:[old stringByAppendingString:@"/"]]))value=[path stringByAppendingString:[g substringFromIndex:old.length]];[next addObject:value];}
+        if(!old)[next addObject:path];else for(NSString *file in map.allKeys){NSString *g=map[file];if([g isEqualToString:old] || [g hasPrefix:[old stringByAppendingString:@"/"]])map[file]=[path stringByAppendingString:[g substringFromIndex:old.length]];}
+        NSMutableSet *seen=[NSMutableSet set];for(NSString *g in next){if(g.length>160 || [g componentsSeparatedByString:@"/"].count>6 || [seen containsObject:g.lowercaseString]){[self fileNotice:AIText(@"Группа уже существует или путь слишком длинный",@"Duplicate group or path too long")];return;}[seen addObject:g.lowercaseString];}
+        [self.expandedNodes addObject:@"sources"];[self.expandedNodes addObject:[@"group:" stringByAppendingString:path]];[self saveSourceGroups:next mapping:map];
+    }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
+- (void)showGroupActions:(NSString *)group {
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:group message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новая вложенная группа",@"New subgroup") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:nil parent:group];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Rename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSourceGroup:group parent:[group stringByDeletingLastPathComponent]];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить группу",@"Remove group") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
+        EditorFlatMenu *c=[EditorFlatMenu alertControllerWithTitle:AIText(@"Удалить группу?",@"Remove group?") message:AIText(@"Файлы сохранятся в корне исходников.",@"Files remain in the source root.") preferredStyle:UIAlertControllerStyleAlert];
+        [c addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableArray *groups=[NSMutableArray array];NSMutableDictionary *map=[[self sourceGroupMap] mutableCopy];NSString *prefix=[group stringByAppendingString:@"/"];for(NSString *g in [self sourceGroups])if(![g isEqualToString:group] && ![g hasPrefix:prefix])[groups addObject:g];for(NSString *file in map.allKeys)if([map[file] isEqualToString:group] || [map[file] hasPrefix:prefix])[map removeObjectForKey:file];[self saveSourceGroups:groups mapping:map];}]];
+        [c addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:c animated:YES completion:nil];
+    }]];[m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (void)moveSourceToGroup:(NSString *)file {
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Переместить в группу",@"Move to group") message:file preferredStyle:UIAlertControllerStyleAlert];
+    for(NSString *group in [@[@""] arrayByAddingObjectsFromArray:[self sourceGroups]])[m addAction:[EditorFlatAction actionWithTitle:group.length?group:AIText(@"Корень исходников",@"Source root") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){NSMutableDictionary *map=[[self sourceGroupMap] mutableCopy];if(group.length)map[file]=group;else [map removeObjectForKey:file];[self.expandedNodes addObject:@"sources"];[self.expandedNodes addObject:[@"group:" stringByAppendingString:group]];[self saveSourceGroups:[self sourceGroups] mapping:map];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (void)refreshSourceTabs {
+    if(!self.sourceTabRows)return;[self clearWorkspaceRows:self.sourceTabRows];__weak Lab *weak=self;
+    for(NSString *file in [self.openSourceTabs copy]){
+        if(!self.projectSources[file]){[self.openSourceTabs removeObject:file];continue;}
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:file forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];b.contentEdgeInsets=UIEdgeInsetsMake(0,8,0,8);
+        [b addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){[weak openSourceFromNavigator:file];}] forControlEvents:UIControlEventTouchUpInside];
+        UIButton *close=[UIButton buttonWithType:UIButtonTypeSystem];[close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];[close.widthAnchor constraintEqualToConstant:30].active=YES;close.accessibilityLabel=[NSString stringWithFormat:@"%@ %@",L(@"Close"),file];
+        [close addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){[weak closeSourceTab:file];}] forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[b,close]];row.axis=UILayoutConstraintAxisHorizontal;row.backgroundColor=[file isEqualToString:self.currentFile]?[self workspaceColor:3]:[self workspaceColor:0];row.layer.cornerRadius=7;[self.sourceTabRows addArrangedSubview:row];
+    }
+}
+- (void)closeSourceTab:(NSString *)file {
+    [self captureProjectEdit];if(![self saveProject])return;[self.openSourceTabs removeObject:file];[self refreshSourceTabs];
+    if([self.currentFile isEqualToString:file]){NSString *next=self.openSourceTabs.lastObject;if(!next){[self selectWorkspaceTab:1];return;}[self showProjectFile:next];}
+}
+- (void)showSourceActions:(NSString *)file {
+    if(!self.projectSources[file])return;
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:file message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Открыть",@"Open") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self openSourceFromNavigator:file];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Дублировать файл",@"Duplicate file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self duplicateSource:file];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Переместить в группу",@"Move to group") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self moveSourceToGroup:file];}]];
+    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Копировать имя",@"Copy filename") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){UIPasteboard.generalPasteboard.string=file;}]];
+    if(![file isEqualToString:@"main.m"]){
+        [m addAction:[EditorFlatAction actionWithTitle:L(@"Rename file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self captureProjectEdit];if([self saveProject]){[self showProjectFile:file];[self renameCurrentFile];}}]];
+        [m addAction:[EditorFlatAction actionWithTitle:L(@"Delete file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){[self captureProjectEdit];if([self saveProject]){[self showProjectFile:file];[self deleteCurrentFile];}}]];
+    }
+    [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
+}
+- (void)duplicateSource:(NSString *)file {
+    [self captureProjectEdit];if(![self saveProject])return;
+    EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Дублировать файл",@"Duplicate file") message:AIText(@"Измените повторные определения перед сборкой.",@"Edit duplicate definitions before building.") preferredStyle:UIAlertControllerStyleAlert];
+    [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=[[file.stringByDeletingPathExtension stringByAppendingString:@"_copy"] stringByAppendingPathExtension:file.pathExtension];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){NSString *name=p.textFields.firstObject.text;if(!ProjectFileNameValid(name) || self.projectSources.count>=100){[self fileNotice:L(@"Invalid or duplicate file")];return;}for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;if(url && [NSFileManager.defaultManager fileExistsAtPath:url.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSDictionary *before=self.projectSettings;NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(map[file])map[name]=map[file];settings[@"sourceGroupMap"]=map;self.projectSettings=settings;self.projectSources[name]=self.projectSources[file];if(![self saveProject]){[self.projectSources removeObjectForKey:name];self.projectSettings=before;if(url)[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];[self fileNotice:L(@"File operation failed")];return;}[self invalidateBuildExport];[self showProjectFile:name];[self selectWorkspaceTab:0];}]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
+}
 - (void)reloadNavigator {
     if(!self.navigatorRows || self.activeMode!=5) return;
-    [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=L(@"Project navigator");
+    [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=self.navigatorFilter.length?self.navigatorFilter:L(@"Project navigator");
     BOOL ready=self.editor.editable && !self.sdkInstalling;
     self.navigatorAdd.enabled=ready;self.navigatorActions.enabled=ready;
     self.navigatorAdd.accessibilityLabel=L(@"Add file (.m / .h)");self.navigatorActions.accessibilityLabel=L(@"File actions");
+    if(self.navigatorFilter.length){NSUInteger hits=0;for(NSString *file in [self.projectSources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])if([file rangeOfString:self.navigatorFilter options:NSCaseInsensitiveSearch].location!=NSNotFound){[self appendManagedSource:file depth:0];hits++;}if(!hits)[self appendTreeRow:L(@"No matches") icon:@"magnifyingglass" depth:0 node:nil selected:NO action:nil];return;}
     [self appendTreeRow:self.projectURL.lastPathComponent ?: L(@"Untitled") icon:@"folder.fill" depth:0 node:@"root" selected:NO action:nil];
     if(![self.expandedNodes containsObject:@"root"]) return;
     __weak Lab *weak=self;
@@ -1956,18 +2084,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     [self appendTreeRow:L(@"Source group") icon:@"folder.fill" depth:1 node:@"sources" selected:NO action:nil];
     if([self.expandedNodes containsObject:@"sources"]) {
+        [self appendSourceGroupChildren:@"" depth:2];NSDictionary *groupMap=[self sourceGroupMap];
         for(NSString *ext in @[@"m",@"h"]) {
             NSString *node=[@"sources." stringByAppendingString:ext];NSMutableArray *files=[NSMutableArray array];
-            for(NSString *file in keys) if([file.pathExtension.lowercaseString isEqualToString:ext]) [files addObject:file];
+            for(NSString *file in keys) if(![groupMap[file] length] && [file.pathExtension.lowercaseString isEqualToString:ext]) [files addObject:file];
             NSString *group=[ext isEqualToString:@"m"] ? @"Objective-C (.m)" : L(@"Header group");
             [self appendTreeRow:[NSString stringWithFormat:@"%@ (%lu)",group,(unsigned long)files.count] icon:@"folder.fill" depth:2 node:node selected:NO action:nil];
             if(![self.expandedNodes containsObject:node]) continue;
             if(!files.count) [self appendTreeRow:L(@"No files") icon:@"doc" depth:3 node:nil selected:NO action:nil];
-            for(NSString *file in files) {
-                void(^open)(void)=nil;
-                if(ready) open=^{Lab *s=weak;if(!s || !s.editor.editable || !s.projectSources[file])return;[s captureProjectEdit];if(![s saveProject])return;if(![file isEqualToString:s.currentFile])[s showProjectFile:file];[s selectWorkspaceTab:0];};
-                [self appendTreeRow:file icon:@"doc.text" depth:3 node:nil selected:[file isEqualToString:self.currentFile] action:open];
-            }
+            for(NSString *file in files)[self appendManagedSource:file depth:3];
         }
     }
     NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};
@@ -2669,10 +2794,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.helperLabel = [UILabel new]; self.helperLabel.text = @"helper.c"; self.helperLabel.font = [UIFont systemFontOfSize:12]; self.helperLabel.hidden = YES;
     self.monitorLabel=[UILabel new]; self.monitorLabel.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium]; self.monitorLabel.textColor=UIColor.secondaryLabelColor; self.monitorLabel.hidden=YES;
     self.navigatorTitle=[UILabel new];self.navigatorTitle.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];self.navigatorTitle.text=L(@"Project navigator");
-    self.navigatorAdd=[UIButton buttonWithType:UIButtonTypeSystem];[self.navigatorAdd setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];self.navigatorAdd.accessibilityLabel=L(@"Add file (.m / .h)");[self.navigatorAdd addTarget:self action:@selector(addSourceTapped:) forControlEvents:UIControlEventTouchUpInside];
+    self.openSourceTabs=[NSMutableArray array];
+    self.sourceTabScroll=[UIScrollView new];self.sourceTabScroll.showsHorizontalScrollIndicator=NO;self.sourceTabScroll.backgroundColor=[self workspaceColor:1];self.sourceTabScroll.layer.cornerRadius=8;
+    self.sourceTabRows=[UIStackView new];self.sourceTabRows.axis=UILayoutConstraintAxisHorizontal;self.sourceTabRows.spacing=5;self.sourceTabRows.translatesAutoresizingMaskIntoConstraints=NO;[self.sourceTabScroll addSubview:self.sourceTabRows];
+    [NSLayoutConstraint activateConstraints:@[[self.sourceTabScroll.heightAnchor constraintEqualToConstant:36],[self.sourceTabRows.leadingAnchor constraintEqualToAnchor:self.sourceTabScroll.contentLayoutGuide.leadingAnchor constant:4],[self.sourceTabRows.trailingAnchor constraintEqualToAnchor:self.sourceTabScroll.contentLayoutGuide.trailingAnchor constant:-4],[self.sourceTabRows.topAnchor constraintEqualToAnchor:self.sourceTabScroll.contentLayoutGuide.topAnchor],[self.sourceTabRows.bottomAnchor constraintEqualToAnchor:self.sourceTabScroll.contentLayoutGuide.bottomAnchor],[self.sourceTabRows.heightAnchor constraintEqualToAnchor:self.sourceTabScroll.frameLayoutGuide.heightAnchor]]];
+    self.navigatorAdd=[UIButton buttonWithType:UIButtonTypeSystem];[self.navigatorAdd setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];self.navigatorAdd.accessibilityLabel=L(@"Add file (.m / .h)");[self.navigatorAdd addTarget:self action:@selector(showNavigatorAdd:) forControlEvents:UIControlEventTouchUpInside];
     self.navigatorActions=[UIButton buttonWithType:UIButtonTypeSystem];[self.navigatorActions setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];self.navigatorActions.accessibilityLabel=L(@"File actions");[self.navigatorActions addTarget:self action:@selector(projectFiles:) forControlEvents:UIControlEventTouchUpInside];
     for(UIButton *b in @[self.navigatorAdd,self.navigatorActions]) [b.widthAnchor constraintEqualToConstant:38].active=YES;
-    UIStackView *treeHeader=[[UIStackView alloc] initWithArrangedSubviews:@[self.navigatorTitle,self.navigatorAdd,self.navigatorActions]];treeHeader.axis=UILayoutConstraintAxisHorizontal;treeHeader.alignment=UIStackViewAlignmentCenter;treeHeader.spacing=6;
+    UIButton *filter=[UIButton buttonWithType:UIButtonTypeSystem];[filter setImage:[UIImage systemImageNamed:@"magnifyingglass"] forState:UIControlStateNormal];filter.accessibilityLabel=AIText(@"Поиск файлов",@"Find files");[filter addTarget:self action:@selector(filterNavigator:) forControlEvents:UIControlEventTouchUpInside];[filter.widthAnchor constraintEqualToConstant:38].active=YES;
+    UIStackView *treeHeader=[[UIStackView alloc] initWithArrangedSubviews:@[self.navigatorTitle,filter,self.navigatorAdd,self.navigatorActions]];treeHeader.axis=UILayoutConstraintAxisHorizontal;treeHeader.alignment=UIStackViewAlignmentCenter;treeHeader.spacing=6;
     [treeHeader.heightAnchor constraintEqualToConstant:35].active=YES;
     UIStackView *treeRows=nil;UIScrollView *treeScroll=[self workspaceScrollWithRows:&treeRows];self.navigatorRows=treeRows;
     self.navigatorPanel=[[UIStackView alloc] initWithArrangedSubviews:@[treeHeader,treeScroll]];self.navigatorPanel.axis=UILayoutConstraintAxisVertical;self.navigatorPanel.spacing=2;self.navigatorPanel.backgroundColor=[self workspaceColor:1];self.navigatorPanel.layer.cornerRadius=12;self.navigatorPanel.layoutMarginsRelativeArrangement=YES;self.navigatorPanel.layoutMargins=UIEdgeInsetsMake(4,8,4,8);self.navigatorPanel.hidden=YES;
@@ -3142,6 +3272,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)activateUIKitFile:(NSString *)file {
     [self invalidateBuildExport];
+    [self.openSourceTabs removeAllObjects];self.navigatorFilter=nil;[self.expandedNodes addObject:@"root"];[self.expandedNodes addObject:@"sources"];
     if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
     self.activeMode=5; self.mode.selectedSegmentIndex=5; self.workspaceTab=0; self.consoleCollapsed=YES; [self refreshWorkspaceVisibility];
     [self refreshModeMenu];
@@ -3213,12 +3344,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return YES;
 }
 - (void)showProjectFile:(NSString *)name {
+    if(!self.projectSources[name])return;
     [self closeCodeSearch];
     self.currentFile=name; self.editor.text=self.projectSources[name];
+    if(![self.openSourceTabs containsObject:name])[self.openSourceTabs addObject:name];
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
     [self updateProjectLabel]; [self highlight:self.editor]; [self.editor setContentOffset:CGPointMake(0, 0) animated:NO];
-    [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
+    [self refreshSourceTabs];[self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
 }
 - (BOOL)isManagedProjectFolder:(NSURL *)folder {
     if (!folder.isFileURL || !folder.lastPathComponent.length || [folder.lastPathComponent hasPrefix:@"."]) return NO;
@@ -3952,6 +4085,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
         }
         self.projectSources[name]=self.projectSources[old]; [self.projectSources removeObjectForKey:old];
+        NSMutableDictionary *settings=[self.projectSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(map[old])map[name]=map[old];[map removeObjectForKey:old];settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.openSourceTabs removeObject:old];
         [self invalidateBuildExport];[self showProjectFile:name]; [self saveProject];
     }]];
     [self presentViewController:prompt animated:YES completion:nil];
@@ -3967,7 +4101,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if (self.projectURL && ![NSFileManager.defaultManager removeItemAtURL:[self.projectURL URLByAppendingPathComponent:name] error:&error]) {
             self.logView.text=error.localizedDescription ?: L(@"File operation failed"); return;
         }
-        [self.projectSources removeObjectForKey:name];[self invalidateBuildExport]; [self showProjectFile:@"main.m"]; [self saveProject];
+        [self.projectSources removeObjectForKey:name];NSMutableDictionary *settings=[self.projectSettings mutableCopy],*map=[[self sourceGroupMap] mutableCopy];[map removeObjectForKey:name];settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.openSourceTabs removeObject:name];[self invalidateBuildExport]; [self showProjectFile:@"main.m"]; [self saveProject];
     }]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
