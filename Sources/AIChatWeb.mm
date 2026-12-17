@@ -253,6 +253,8 @@ static NSNumber *CountValue(id v){
         NSLayoutConstraint *height=[pane.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:pane==self.canvas?0.30:0.22];
         height.priority=740;height.active=YES;
     }
+    self.thread=[@{@"id":NSUUID.UUID.UUIDString,@"project":@""} mutableCopy];
+    self.threads=[NSMutableArray array];
     [self refreshMeter];
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[top,self.modelButton,stats,self.transcript,self.canvas,self.live,input]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=6;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
@@ -291,7 +293,7 @@ static NSNumber *CountValue(id v){
     return [[self chatFolder] URLByAppendingPathComponent:uid];
 }
 - (void)refreshMeter {
-    NSString *spent=[self.thread[@"total"] stringValue] ?: @"—";
+    NSString *spent=CountValue(self.thread[@"total"]).stringValue ?: @"—";
     NSString *line=[NSString stringWithFormat:@"Чат %@%@  ·  TokenFast %@  ↻",self.thread[@"partial"] && self.thread[@"total"]?@"≥":@"",spent,self.quota ?: @"—"];
     [self.meter setTitle:line forState:UIControlStateNormal];
     self.meter.accessibilityLabel=line;
@@ -327,7 +329,8 @@ static NSNumber *CountValue(id v){
     self.model=Str(item[@"model"]) ?: [NSUserDefaults.standardUserDefaults stringForKey:@"NativeAIModel"];
     [self.modelButton setTitle:self.model.length?self.model:@"Выбрать модель" forState:UIControlStateNormal];
     self.restoring=YES;
-    for(NSDictionary *msg in messages){
+    for(id raw in messages){
+        NSDictionary *msg=Dict(raw);if(!msg)continue;
         NSString *prefix=[msg[@"role"] isEqual:@"user"]?@"Вы: ":@"ИИ: ";
         [self appendText:[prefix stringByAppendingString:ChatText(msg[@"content"])]];
     }
@@ -352,12 +355,15 @@ static NSNumber *CountValue(id v){
     if(folder)for(NSURL *url in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:0 error:nullptr]){
         if(![[NSUUID alloc] initWithUUIDString:url.lastPathComponent])continue;
         @autoreleasepool {
+            NSNumber *size=nil;
+            if(![url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] || size.unsignedLongLongValue>32*1024*1024)continue;
             NSDictionary *info=Dict([NSDictionary dictionaryWithContentsOfURL:url][@"info"]);
-            if([info[@"project"] isEqual:scope] && [info[@"id"] isEqual:url.lastPathComponent])[self.threads addObject:[info mutableCopy]];
+            if([info[@"date"] isKindOfClass:NSDate.class] && [info[@"project"] isEqual:scope] && [info[@"id"] isEqual:url.lastPathComponent])[self.threads addObject:[info mutableCopy]];
         }
     }
     [self.threads sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:NO]]];
-    [self showChat:self.threads.firstObject];
+    // Do not render potentially large saved transcripts while entering the tab.
+    [self showChat:nil];
 }
 - (void)manageChat {
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Текущий чат" message:self.scope preferredStyle:UIAlertControllerStyleAlert];
@@ -853,7 +859,11 @@ static NSNumber *CountValue(id v){
 }
 - (void)updatePortInstructions:(NSString *)port snapshot:(NSString *)snapshot{
     self.portInstructions=port;self.projectSnapshot=snapshot;
-    [self syncProject];if(!self.quota)[self balance:NO];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if(!self.view.window || self.agentBusy)return;
+        [self syncProject];
+        // Balance is refreshed on demand or after a completed request.
+    });
 }
 @end
 
