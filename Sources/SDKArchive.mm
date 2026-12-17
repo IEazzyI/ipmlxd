@@ -317,8 +317,8 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
             NSString *bk=PString(buildID); NSDictionary *build=bk ? PDict(objects[bk]) : nil;
             NSString *ref=PString(build[@"fileRef"]);
             NSURL *url=ref ? paths[ref] : nil;
-            if (!url || ![url.pathExtension isEqualToString:@"m"]) {
-                Fail(reason,@"Target contains unsupported or unresolved sources. Only Objective-C .m is supported; Swift, .mm and C/C++ targets are not imported."); return nil;
+            if (!url || ![@[@"m",@"mm"] containsObject:url.pathExtension]) {
+                Fail(reason,@"Target contains unsupported or unresolved sources. Only Objective-C .m and Objective-C++ .mm are supported; Swift and standalone C/C++ targets are not imported."); return nil;
             }
             if (!AddXcodeSource(url,base,sources,origins,reason)) return nil;
             if (PDict(build[@"settings"]).count) [notes addObject:@"Per-file compiler flags were not imported."];
@@ -338,9 +338,9 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
             NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
             if (!regular.boolValue) continue;
             NSString *ext=file.pathExtension.lowercaseString;
-            if ([ext isEqualToString:@"m"] || [ext isEqualToString:@"h"]) {
+            if ([@[@"m",@"mm",@"h",@"hpp"] containsObject:ext]) {
                 if (!AddXcodeSource(file,base,sources,origins,reason)) return nil;
-            } else if ([@[@"swift",@"mm",@"c",@"cc",@"cpp",@"cxx",@"s",@"metal"] containsObject:ext]) {
+            } else if ([@[@"swift",@"c",@"cc",@"cpp",@"cxx",@"s",@"metal"] containsObject:ext]) {
                 Fail(reason,@"Synchronized target contains an unsupported source language."); return nil;
             }
         }
@@ -349,7 +349,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
     // along, but never import arbitrary external source or execute any scripts.
     for (NSString *key in paths) {
         NSURL *file=paths[key];
-        if ([file.pathExtension isEqualToString:@"h"] && !AddXcodeSource(file,base,sources,origins,reason)) return nil;
+        if ([@[@"h",@"hpp"] containsObject:file.pathExtension] && !AddXcodeSource(file,base,sources,origins,reason)) return nil;
     }
     if (!sources[@"main.m"]) { Fail(reason,@"A target main.m is required by ipmlxd."); return nil; }
     [notes addObject:@"Folders are flattened; update path-based #import directives if necessary."];

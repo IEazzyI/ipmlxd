@@ -183,6 +183,7 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             NSString *builtins = [resource stringByAppendingPathComponent:@"include"];
             NSString *headers = [sdk.path stringByAppendingPathComponent:@"usr/include"];
             NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
+            NSString *cxx=[sdk.path stringByAppendingPathComponent:@"usr/include/c++/v1"];
             if (sdk && objc) {
                 const char *extra[] = {"-fobjc-runtime=ios-16.0.0", "-fblocks",
                     "-fgnuc-version=4.2.1", "-target-abi", "darwinpcs", "-target-cpu", "apple-a7",
@@ -194,7 +195,6 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                 if(![options[@"arc"] isEqual:@NO])args.push_back("-fobjc-arc");
                 if(objcxx){
                     args.push_back("-fcxx-exceptions");
-                    NSString *cxx=[sdk.path stringByAppendingPathComponent:@"usr/include/c++/v1"];
                     args.push_back("-internal-isystem");args.push_back(cxx.fileSystemRepresentation);
                 }
                 for(NSString *define in options[@"defines"]){args.push_back("-D");args.push_back(define.UTF8String);}

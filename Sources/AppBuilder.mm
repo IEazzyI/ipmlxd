@@ -2,7 +2,8 @@
 #include <zlib.h>
 #include <stdint.h>
 #include <string.h>
-extern NSString *CheckObjectiveCSource(NSString *, NSURL *, NSString *, NSURL *);
+extern NSString *CompileProjectUnit(NSString *,NSURL *,NSString *,NSURL *,BOOL,BOOL,NSDictionary *,NSMutableArray *,NSMutableArray *,NSDictionary *,NSMutableArray *);
+extern NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *,NSURL *,NSURL *,NSArray<NSString *> *,BOOL);
 extern NSString *CompileWithSDK(NSString *, NSURL *, NSInteger, NSString *, NSURL *);
 extern NSString *LinkUIKitObjects(NSArray<NSURL *> *, NSURL *, NSURL *);
 extern NSString *CompileWithOptions(NSString *, NSURL *, NSInteger, NSString *, NSURL *, BOOL);
@@ -106,6 +107,18 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
         if ([settings[key] rangeOfString:patterns[key] options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     id configuration=settings[@"configuration"];
     if (configuration && ![@[@"Debug",@"Release"] containsObject:configuration]) return NO;
+    id options=settings[@"objcOptions"];
+    if(options){
+        if(![options isKindOfClass:NSDictionary.class])return NO;
+        for(id key in options)if(![@[@"arc",@"warnings",@"defines"] containsObject:key])return NO;
+        id arc=options[@"arc"],warnings=options[@"warnings"],defines=options[@"defines"];
+        if(arc && (![arc isKindOfClass:NSNumber.class] || ![@[@YES,@NO] containsObject:arc]))return NO;
+        if(warnings && ![@[@"Default",@"All",@"Errors"] containsObject:warnings])return NO;
+        if(defines){
+            if(![defines isKindOfClass:NSArray.class] || [defines count]>32)return NO;
+            for(id d in defines)if(![d isKindOfClass:NSString.class] || [d length]>100 || [d rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*(=[A-Za-z0-9_+.-]+)?$" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+        }
+    }
     id frameworks=settings[@"frameworks"];
     if (frameworks) {
         if (![frameworks isKindOfClass:NSArray.class] || [frameworks count]>20) return NO;
@@ -162,30 +175,45 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     return encoded && encoded.length<=4*1024*1024;
 }
 BOOL ProjectFileNameValid(NSString *name) {
-    if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|h)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
+    if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
     return YES;
 }
-NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *sources, NSURL *sdk) {
-    if(!SDKIsValid(sdk))return @"FAIL: Import a device iPhoneOS.sdk folder first.";
-    if(!sources.count || sources.count>100)return @"FAIL: Project must contain 1-100 files.";
+static BOOL IsObjCUnit(NSString *name){return [@[@"m",@"mm"] containsObject:name.pathExtension];}
+NSDictionary *AnalyzeObjectiveCProject(NSDictionary<NSString *,NSString *> *sources,NSDictionary *settings,NSURL *sdk,NSDictionary *completion){
+    NSMutableArray *fixes=[NSMutableArray array],*index=[NSMutableArray array],*suggestions=[NSMutableArray array];
+    NSMutableString *log=[NSMutableString string];NSUInteger checked=0,failed=0;
+    if(!SDKIsValid(sdk) || !ProjectSettingsValid(settings) || !sources.count || sources.count>100)return @{@"log":@"FAIL: Invalid project or missing SDK."};
     NSFileManager *fm=NSFileManager.defaultManager;
-    NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
-    NSError *err=nil;if(![fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:&err])return [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
-    NSMutableString *log=[NSMutableString string];NSMutableSet *seen=[NSMutableSet set];NSUInteger checked=0,failed=0;BOOL valid=YES;
+    // Resolve the temporary directory to the same spelling that Clang uses.
+    NSURL *work=[[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES] URLByResolvingSymlinksInPath];
+    if(![fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:nullptr])return @{@"log":@"FAIL: Cannot stage project."};
+    NSMutableSet *seen=[NSMutableSet set];BOOL valid=YES;
     NSArray *names=[sources.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for(NSString *name in names){
         NSString *body=sources[name];
-        if(!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString] || ![body isKindOfClass:NSString.class] || body.length>2*1024*1024 || ![body writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&err]){valid=NO;break;}
+        if(!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString] || ![body isKindOfClass:NSString.class] || body.length>2*1024*1024 || ![body writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:nullptr]){valid=NO;break;}
         [seen addObject:name.lowercaseString];
     }
-    if(valid)for(NSString *name in names)if([name.pathExtension isEqualToString:@"m"]){
-        @autoreleasepool{NSString *one=CheckObjectiveCSource(sources[name],work,name.stringByDeletingPathExtension,sdk);checked++;if(![one hasPrefix:@"PASS:"])failed++;[log appendFormat:@"\n%@\n%@\n",name,one];}
+    if(valid)for(NSString *name in names)if(IsObjCUnit(name) && (!completion || [name isEqual:completion[@"file"]])){
+        @autoreleasepool{
+            NSString *one=CompileProjectUnit(sources[name],work,name,sdk,NO,YES,settings[@"objcOptions"],fixes,completion?nil:index,completion,suggestions);
+            checked++;if(![one hasPrefix:@"PASS:"])failed++;[log appendFormat:@"\n%@\n%@\n",name,one];
+        }
     }
     [fm removeItemAtURL:work error:nullptr];
-    if(!valid)return @"FAIL: Invalid project source or staging failure.";
-    if(!checked)return @"FAIL: No Objective-C source files.";
-    return [NSString stringWithFormat:@"%@: Objective-C check: %lu files, %lu failed. No linking or IPA packaging.\n%@",failed?@"FAIL":@"PASS",(unsigned long)checked,(unsigned long)failed,log];
+    NSString *summary=!valid?@"FAIL: Invalid project source or staging failure.":!checked?@"FAIL: No matching Objective-C source files.":[NSString stringWithFormat:@"%@: Objective-C check: %lu files, %lu failed. No linking or IPA packaging.\n%@",failed?@"FAIL":@"PASS",(unsigned long)checked,(unsigned long)failed,log];
+    return @{@"log":summary,@"fixits":[[NSOrderedSet orderedSetWithArray:fixes] array],@"symbols":[[NSOrderedSet orderedSetWithArray:index] array],@"completions":suggestions};
 }
+NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *sources, NSURL *sdk) {
+    return AnalyzeObjectiveCProject(sources,DefaultProjectSettings(),sdk,nil)[@"log"];
+}
+// In-memory conservative incremental compilation: unchanged unit + all local headers
+// + validated settings + SDK identity. Cache is never persisted or executed.
+static NSDictionary *lastHeaderState=nil,*lastBuildSettings=nil;
+static NSString *lastSDKIdentity=nil;
+static NSMutableDictionary *unitCache=nil;
+static NSUInteger cachedBytes=0;
+void ResetObjectiveCBuildCache(void){lastHeaderState=nil;lastBuildSettings=nil;lastSDKIdentity=nil;unitCache=nil;cachedBytes=0;}
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
     if (!ProjectSettingsValid(settings)) return @"FAIL: Invalid project settings.";
     if (!sources.count || sources.count>100) return @"FAIL: Project must contain 1-100 files.";
@@ -202,7 +230,11 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     NSArray<NSString *> *names = [[sources allKeys] sortedArrayUsingSelector:@selector(compare:)];
     NSMutableSet *seen=[NSMutableSet set];
     NSMutableArray<NSURL *> *objects=[NSMutableArray array];
-    BOOL release=[settings[@"configuration"] isEqual:@"Release"];
+    BOOL release=[settings[@"configuration"] isEqual:@"Release"],objcxx=NO;
+    NSMutableDictionary *headers=[NSMutableDictionary dictionary];
+    for(NSString *name in names){if(!IsObjCUnit(name))headers[name]=sources[name];else if([name.pathExtension isEqual:@"mm"])objcxx=YES;}
+    NSString *sdkIdentity=[NSString stringWithFormat:@"%@:%@",sdk.path,[[fm attributesOfItemAtPath:sdk.path error:nullptr] objectForKey:NSFileModificationDate]];
+    if(![lastHeaderState isEqual:headers] || ![lastBuildSettings isEqual:settings] || ![lastSDKIdentity isEqual:sdkIdentity]){ResetObjectiveCBuildCache();lastHeaderState=[headers copy];lastBuildSettings=[settings copy];lastSDKIdentity=sdkIdentity;unitCache=[NSMutableDictionary dictionary];}
     NSMutableString *compiled=[NSMutableString stringWithFormat:@"Configuration: %@\n",release ? @"Release" : @"Debug"];
     for (NSString *name in names) {
         if (!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString]) return @"FAIL: Invalid or duplicate source filename.";
@@ -212,19 +244,32 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
             return [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
     }
     for (NSString *name in names) {
-        if (![name.pathExtension isEqualToString:@"m"]) continue;
+        if (!IsObjCUnit(name)) continue;
         @autoreleasepool {
             NSString *stem=name.stringByDeletingPathExtension;
-            NSString *one=CompileWithOptions(sources[name],work,5,stem,sdk,release);
+            NSURL *object=[work URLByAppendingPathComponent:[stem stringByAppendingString:[name.pathExtension isEqual:@"mm"]?@".mm.o":@".o"]];
+            NSDictionary *cached=unitCache[name];
+            // Only reuse when there are no includes of implementation units or __DATE__/__TIME__.
+            BOOL cacheable=YES;for(NSString *body in sources.allValues)if([body containsString:@"__TIME__"] || [body containsString:@"__DATE__"] || [body containsString:@"__TIMESTAMP__"] || [body containsString:@"__has_include"] || [body containsString:@".m\""] || [body containsString:@".mm\""]){cacheable=NO;break;}
+            // Do not cache preprocessor include graphs we cannot safely determine.
+            if([sources[name] rangeOfString:@"(?m)^\\s*#\\s*(?:include|import)\\s+[^<\"]" options:NSRegularExpressionSearch].location!=NSNotFound)cacheable=NO;
+            NSString *one=nil;
+            if(cacheable && [cached[@"source"] isEqual:sources[name]] && [cached[@"object"] writeToURL:object atomically:YES])one=[@"PASS: Reused unchanged object.\n" stringByAppendingString:cached[@"log"]];
+            else{
+                one=CompileProjectUnit(sources[name],work,name,sdk,release,NO,settings[@"objcOptions"],nil,nil,nil,nil);
+                NSData *bytes=[one hasPrefix:@"PASS:"]?[NSData dataWithContentsOfURL:object]:nil;
+                cachedBytes-=[cached[@"object"] length];[unitCache removeObjectForKey:name];
+                if(cacheable && bytes.length && cachedBytes+bytes.length<=24*1024*1024){unitCache[name]=@{@"source":sources[name],@"object":bytes,@"log":one};cachedBytes+=bytes.length;}
+            }
             [compiled appendFormat:@"\n%@\n",one];
             if (![one hasPrefix:@"PASS:"]) return [@"FAIL: Project compilation stopped.\n" stringByAppendingString:compiled];
-            [objects addObject:[work URLByAppendingPathComponent:[stem stringByAppendingString:@".o"]]];
+            [objects addObject:object];
         }
     }
     if (!objects.count) return @"FAIL: No Objective-C source files.";
     NSURL *exe = [app URLByAppendingPathComponent:@"Demo"];
-    NSString *linked = LinkUIKitWithFrameworks(objects, exe, sdk, settings[@"frameworks"] ?: @[]);
-    if (![linked hasPrefix:@"PASS:"]) return linked;
+    NSString *linked = LinkUIKitProjectObjects(objects, exe, sdk, settings[@"frameworks"] ?: @[],objcxx);
+    if (![linked hasPrefix:@"PASS:"]) return [NSString stringWithFormat:@"%@\n%@",linked,compiled];
     if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
     NSMutableDictionary *plist = [@{

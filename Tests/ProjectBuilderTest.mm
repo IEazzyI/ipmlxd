@@ -23,6 +23,11 @@ NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects, NSURL *out, NSURL *
     for (NSURL *obj in objects) if (![NSFileManager.defaultManager fileExistsAtPath:obj.path]) return @"FAIL: missing object";
     return [@"mock executable" writeToURL:out atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ? @"PASS: mock link" : @"FAIL: mock link write";
 }
+NSString *CompileProjectUnit(NSString *source,NSURL *work,NSString *name,NSURL *sdk,BOOL release,BOOL syntaxOnly,NSDictionary *options,NSMutableArray *fixes,NSMutableArray *index,NSDictionary *completion,NSMutableArray *suggestions){
+    if(syntaxOnly)return CheckObjectiveCSource(source,work,name.stringByDeletingPathExtension,sdk);
+    return CompileWithOptions(source,work,5,name.stringByDeletingPathExtension,sdk,release);
+}
+NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *frameworks,BOOL objcxx){return LinkUIKitWithFrameworks(objects,out,sdk,frameworks);}
 int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc!=2) return 2;
@@ -37,7 +42,7 @@ int main(int argc,char **argv) {
         }
         NSDictionary *settings=@{@"name":@"Multi Test",@"identifier":@"com.ipmlxd.multitest",@"version":@"2.3",@"build":@"9"};
         if (!ProjectSettingsValid(DefaultProjectSettings()) || !ProjectSettingsValid(settings) ||
-            ProjectFileNameValid(@"../bad.m") || ProjectFileNameValid(@"bad.cpp") || !ProjectFileNameValid(@"Helper.h")) return 5;
+            ProjectFileNameValid(@"../bad.m") || ProjectFileNameValid(@"bad.cpp") || !ProjectFileNameValid(@"Helper.h") || !ProjectFileNameValid(@"Bridge.mm") || !ProjectFileNameValid(@"Bridge.hpp")) return 5;
         NSDictionary *sources=@{@"main.m":@"#import \"Helper.h\"\nint main(){return helper();}",@"Helper.m":@"int helper(){return 0;}",@"Helper.h":@"int helper(void);"};
         NSData *iconJSON=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"icons.json"]];
         id icons=[NSJSONSerialization JSONObjectWithData:iconJSON options:0 error:nullptr];
