@@ -1506,7 +1506,16 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(![state[@"available"] boolValue] || !revision.length || ![state[@"revision"] isEqual:revision]){
         done([self aiResult:NO summary:@"Workspace changed; reopen AI and ask again" data:nil]);return;
     }
-    NSString *op=AIString(action[@"op"]),*active=[self aiProjectID],*pid=AIString(action[@"project"]) ?: active;
+    NSString *op=AIString(action[@"op"]),*active=[self aiProjectID],*pid=AIString(action[@"project"]);
+    if(!pid.length || [pid isEqual:@"@current"] || [pid.lowercaseString isEqual:@"current"] || [pid isEqual:active])pid=active;
+    else if(active.length && ([pid isEqual:self.projectURL.lastPathComponent] || [pid isEqual:self.projectSettings[@"name"]]))pid=active;
+    else if(![self aiProjectFolders][pid]){
+        NSString *match=nil;BOOL ambiguous=NO;
+        for(NSString *key in [self aiProjectFolders]){
+            if([key.lastPathComponent caseInsensitiveCompare:pid]==NSOrderedSame){if(match){ambiguous=YES;break;}match=key;}
+        }
+        if(match && !ambiguous)pid=match;
+    }
     if([op isEqual:@"list_projects"]){
         NSArray *ids=[[[self aiProjectFolders] allKeys] sortedArrayUsingSelector:@selector(compare:)];
         if(ids.count>150)ids=[ids subarrayWithRange:NSMakeRange(0,150)];
@@ -1514,7 +1523,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if([op isEqual:@"list_files"] || [op isEqual:@"read_file"]){
         NSDictionary *files=[self aiReadSources:pid];
-        if(!files){done([self aiResult:NO summary:@"Project not found or unreadable" data:nil]);return;}
+        if(!files){done([self aiResult:NO summary:@"Project not found or unreadable; use @current or an exact saved project ID" data:@{@"active":active,@"requested":pid ?: @"",@"projects":[[[self aiProjectFolders] allKeys] sortedArrayUsingSelector:@selector(compare:)]}]);return;}
         if([op isEqual:@"list_files"]){done([self aiResult:YES summary:@"Source list read" data:@{@"project":pid,@"files":[[files allKeys] sortedArrayUsingSelector:@selector(compare:)]}]);return;}
         NSString *file=AIString(action[@"file"]),*source=ProjectFileNameValid(file)?files[file]:nil;
         id raw=action[@"offset"];NSInteger offset=[raw isKindOfClass:NSNumber.class]?[raw integerValue]:0;
