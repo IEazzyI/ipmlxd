@@ -84,7 +84,7 @@ test "$(wc -l < "$TMP/actual-exports.txt" | tr -d ' ')" = 1
 if codesign -dv "$FW/IPMLXDSwiftCompiler" 2>/dev/null; then codesign --remove-signature "$FW/IPMLXDSwiftCompiler"; fi
 (cd "$OUT" && zip -qr ipmlxd-unified-unsigned.ipa Payload && unzip -t ipmlxd-unified-unsigned.ipa)
 # Verify exactly one top-level app and the required compiler framework.
-python3 - "$OUT/ipmlxd-unified-unsigned.ipa" <<'PY'
+python3 - "$OUT/ipmlxd-unified-unsigned.ipa" "$ROOT/Sources/Info.plist" <<'PY'
 import zipfile,sys,plistlib
 with zipfile.ZipFile(sys.argv[1]) as z:
     apps={n.split('/')[1] for n in z.namelist() if n.startswith('Payload/') and n.count('/')>=2}
@@ -92,5 +92,9 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert 'Payload/ipmlxd.app/Frameworks/IPMLXDSwiftCompiler.framework/IPMLXDSwiftCompiler' in z.namelist()
     p=plistlib.loads(z.read('Payload/ipmlxd.app/Info.plist'))
     assert p['CFBundleIdentifier']=='com.ipmlxd.lab'
-    assert p['CFBundleShortVersionString']=='0.6.3'
+    with open(sys.argv[2], 'rb') as f:
+        expected=plistlib.load(f)
+    for key in ('CFBundleIdentifier','CFBundleShortVersionString','CFBundleVersion'):
+        assert p[key]==expected[key], (key,p[key],expected[key])
+    assert p['MinimumOSVersion']=='17.0'
 PY
