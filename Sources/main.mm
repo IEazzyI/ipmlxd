@@ -337,6 +337,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Build configuration": @"Конфигурация сборки",
             @"Frameworks": @"Фреймворки",
             @"Export IPA": @"Экспорт IPA",
+            @"AI": @"ИИ",
             @"Copy log": @"Копировать лог",
             @"Saved projects": @"Сохранённые проекты",
             @"Current project": @"Текущий проект",
@@ -505,7 +506,9 @@ static NSString *AILimit(NSString *value,NSUInteger limit){
     return [[value substringWithRange:range] stringByAppendingString:@"\n[truncated]"];
 }
 static NSString *AIBase(NSString *input){
+    if(!input.length)return nil;
     NSString *trim=[input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if(!trim.length)return nil;
     NSURLComponents *c=[NSURLComponents componentsWithString:trim];
     if(![c.scheme.lowercaseString isEqualToString:@"https"] || !c.host.length || c.user || c.password || c.query || c.fragment || !c.URL)return nil;
     while([c.path hasSuffix:@"/"] && c.path.length)c.path=[c.path substringToIndex:c.path.length-1];
@@ -610,6 +613,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.modelButton setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
     self.stateLabel=[UILabel new];self.stateLabel.numberOfLines=3;self.stateLabel.font=[UIFont systemFontOfSize:12];self.stateLabel.textColor=UIColor.secondaryLabelColor;
     self.contextSwitch=[UISwitch new];self.contextSwitch.on=NO;
+    [self.contextSwitch addTarget:self action:@selector(contextChanged) forControlEvents:UIControlEventValueChanged];
     UILabel *context=[UILabel new];context.text=AIText(@"Передавать код и лог проекта",@"Share project code and build log");context.font=[UIFont systemFontOfSize:13];context.numberOfLines=2;
     UIStackView *contextRow=[[UIStackView alloc] initWithArrangedSubviews:@[context,self.contextSwitch]];contextRow.axis=UILayoutConstraintAxisHorizontal;contextRow.spacing=8;contextRow.alignment=UIStackViewAlignmentCenter;
     self.transcript=[UITextView new];self.transcript.editable=NO;self.transcript.selectable=YES;self.transcript.font=[UIFont systemFontOfSize:16];self.transcript.backgroundColor=UIColor.secondarySystemBackgroundColor;self.transcript.layer.cornerRadius=14;self.transcript.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
@@ -644,7 +648,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIButtonConfiguration *c=self.modelButton.configuration;c.title=title;self.modelButton.configuration=c;
     BOOL ready=self.base.length && AIReadKey(self.base).length;
     self.stateLabel.text=ready?[NSString stringWithFormat:@"%@ · %@",AIText(@"Ключ сохранён",@"Key saved"),self.base]:AIText(@"Подключи API в настройках чата (шестерёнка).",@"Configure your API using the gear button.");
-    self.sendButton.enabled=ready && !self.requestTask;self.modelButton.enabled=ready && !self.requestTask;
+    self.sendButton.enabled=ready && !self.requestTask;self.modelButton.enabled=ready && !self.requestTask;self.contextSwitch.enabled=!self.requestTask;
 }
 - (void)notice:(NSString *)text{
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"ipmlxd AI" message:text preferredStyle:UIAlertControllerStyleAlert];
@@ -751,6 +755,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendText:[NSString stringWithFormat:@"%@\n%@",AIText(@"Ты",@"You"),prompt]];
     __weak IDEAIChat *weak=self;
     if(self.imageMode){
+        self.lastImage=nil;self.imageShareButton.hidden=YES;
         [self requestPath:@"images/generations" payload:@{@"model":self.modelID,@"prompt":prompt,@"n":@1} completion:^(NSDictionary *json,NSString *error){
             IDEAIChat *chat=weak;if(!chat)return;
             NSDictionary *image=AIDictionary(AIArray(json[@"data"]).firstObject);
@@ -785,6 +790,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[self.lastImage] applicationActivities:nil];
     share.popoverPresentationController.sourceView=self.imageShareButton;share.popoverPresentationController.sourceRect=self.imageShareButton.bounds;
     [self presentViewController:share animated:YES completion:nil];
+}
+- (void)contextChanged{
+    if(!self.contextSwitch.on){[self.messages removeAllObjects];self.stateLabel.text=AIText(@"Контекст выключен. История для следующих запросов очищена.",@"Context off. History cleared for future requests.");}
 }
 - (void)clearChat{
     if(self.requestTask)return;[self.messages removeAllObjects];self.transcript.text=@"";self.lastImage=nil;self.imageShareButton.hidden=YES;
