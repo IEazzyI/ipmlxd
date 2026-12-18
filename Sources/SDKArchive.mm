@@ -480,3 +480,37 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
+
+NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]){Fail(reason,@"Cannot create package staging directory.");return nil;}
+    NSDictionary *result=nil;
+    if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
+        NSMutableArray<NSURL *> *manifests=[NSMutableArray array];
+        for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+            if([file.lastPathComponent isEqual:@"Package.swift"]){NSNumber *regular=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(regular.boolValue)[manifests addObject:file];}
+        }
+        if(manifests.count==1){
+            NSURL *root=[manifests.firstObject URLByDeletingLastPathComponent],*sourcesRoot=[root URLByAppendingPathComponent:@"Sources" isDirectory:YES];
+            NSArray *children=[fm contentsOfDirectoryAtURL:sourcesRoot includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
+            NSMutableArray<NSURL *> *targets=[NSMutableArray array];
+            for(NSURL *child in children){NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];if(directory.boolValue)[targets addObject:child];}
+            if(targets.count==1){
+                NSURL *folder=targets.firstObject;NSString *module=folder.lastPathComponent;
+                BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
+                NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;
+                for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+                    NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
+                    NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+                    if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || size.unsignedLongLongValue>512*1024 || total+size.unsignedLongLongValue>2*1024*1024 || files.count>=32 || [seen containsObject:name.lowercaseString]){ok=NO;break;}
+                    NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
+                    files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
+                }
+                if(ok && files.count)result=@{@"module":module,@"sources":files};
+            }
+        }
+        if(!result)Fail(reason,@"Expected one Package.swift and one pure-Swift Sources/Module directory. Executables, resources and multi-target packages are not supported.");
+    }
+    [fm removeItemAtURL:stage error:nullptr];return result;
+}

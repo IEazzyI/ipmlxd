@@ -17,6 +17,7 @@
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
+extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 extern UIViewController *CreateImportedAIChat(void);
 extern void UpdateImportedAIChat(UIViewController *,NSString *,NSString *);
 extern void SetImportedAIChatTools(UIViewController *,NSDictionary *(^)(void),void(^)(NSDictionary *,NSString *,void(^)(NSDictionary *)));
@@ -62,7 +63,7 @@ static BOOL SwiftFilenameValid(NSString *name) {
     return [name isKindOfClass:NSString.class] && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|h)$" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
 #include "SwiftIDETools.h"
-static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings) {
+static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings,NSString *module=@"Demo",NSURL *modules=nil,BOOL library=NO) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
     if (!SwiftSDKReady(sdk)) return @"FAIL: Import a matching iPhoneOS SDK with Swift modules (Xcode 27.2 / Swift 6.4.2).";
     static void *handle=nullptr;
@@ -84,7 +85,8 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     [fm removeItemAtURL:inputDir error:nullptr];
     if(!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
         ![fm createDirectoryAtURL:inputDir withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift sources or resources.";
-    NSMutableArray<NSString *> *args=[NSMutableArray arrayWithArray:@[checkOnly?@"-typecheck":@"-emit-object",@"-parse-as-library",@"-module-name",@"Demo",@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",cache.path,[settings[@"configuration"] isEqual:@"Release"]?@"-O":@"-Onone",@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
+    NSMutableArray<NSString *> *args=[NSMutableArray arrayWithArray:@[checkOnly?@"-typecheck":@"-emit-object",@"-parse-as-library",@"-module-name",module,@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",cache.path,[settings[@"configuration"] isEqual:@"Release"]?@"-O":@"-Onone",@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
+    if(modules)[args addObjectsFromArray:@[@"-I",modules.path]];
     NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0,swiftCount=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSData *bytes=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
@@ -100,6 +102,11 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     if(mixed){
         [args addObjectsFromArray:@[@"-emit-objc-header-path",[inputDir URLByAppendingPathComponent:@"Demo-Swift.h"].path]];
         if(checkOnly){args[0]=@"-emit-module";[args addObjectsFromArray:@[@"-o",[dir URLByAppendingPathComponent:@"Demo.swiftmodule"].path]];}
+    }
+    if(library){
+        NSURL *moduleFile=[modules URLByAppendingPathComponent:[module stringByAppendingPathExtension:@"swiftmodule"]];
+        if(checkOnly){args[0]=@"-emit-module";[args addObjectsFromArray:@[@"-o",moduleFile.path]];}
+        else [args addObjectsFromArray:@[@"-emit-module-path",moduleFile.path]];
     }
     if(!checkOnly)[args addObjectsFromArray:@[@"-o",out.path]];
     const char *argv[96]={};if(args.count>96)return @"FAIL: Too many Swift arguments.";
@@ -120,18 +127,76 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
         [NSString stringWithFormat:@"FAIL: Swift frontend exit %d or invalid object.\n%@",rc,diagnostics];
 }
 
+static BOOL SwiftModuleNameValid(NSString *name) {
+    return [name isKindOfClass:NSString.class] && name.length<=60 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound && ![@[@"Demo",@"Swift",@"SwiftUI",@"UIKit",@"Foundation",@"ObjectiveC",@"Darwin"] containsObject:name];
+}
+static BOOL SwiftPackagesValid(id packages) {
+    if(!packages)return YES;
+    if(![packages isKindOfClass:NSDictionary.class] || [packages count]>8)return NO;
+    NSUInteger total=0;
+    for(id name in packages){
+        if(!SwiftModuleNameValid(name))return NO;
+        id files=packages[name];if(![files isKindOfClass:NSDictionary.class] || ![files count] || [files count]>32)return NO;
+        NSMutableSet *seen=[NSMutableSet set];
+        for(id file in files){
+            if(!SwiftFilenameValid(file) || ![file.pathExtension isEqual:@"swift"] || [seen containsObject:[file lowercaseString]] || ![files[file] isKindOfClass:NSString.class])return NO;
+            [seen addObject:[file lowercaseString]];
+            NSUInteger size=[files[file] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if(size>512*1024 || (total+=size)>2*1024*1024)return NO;
+        }
+    }
+    return YES;
+}
+static NSSet *SwiftPackageImports(NSDictionary *files,NSDictionary *packages,NSString *selfModule) {
+    NSMutableSet *imports=[NSMutableSet set];
+    NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:@\\w+(?:\\([^\\r\\n]*\\))?\\s+)*(?:(?:public|private|internal|package|fileprivate)\\s+)?import\\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\\s+)?([A-Za-z_][A-Za-z0-9_]*)" options:0 error:nullptr];
+    for(NSString *body in files.allValues)for(NSTextCheckingResult *hit in [re matchesInString:body options:0 range:NSMakeRange(0,body.length)]){
+        NSString *name=[body substringWithRange:[hit rangeAtIndex:1]];if(packages[name] && ![name isEqual:selfModule])[imports addObject:name];
+    }
+    return imports;
+}
+static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL *sdk,BOOL checkOnly,NSDictionary *settings,NSMutableArray<NSURL *> *objects) {
+    NSDictionary *packages=settings[@"swiftPackages"];
+    if(!SwiftPackagesValid(packages))return @"FAIL: Invalid or oversized local Swift packages.";
+    if(!packages.count)return CompileSwiftSources(sources,dir,sdk,checkOnly,settings);
+    NSFileManager *fm=NSFileManager.defaultManager;NSURL *root=[dir URLByAppendingPathComponent:@"SwiftPackagesBuild" isDirectory:YES];
+    [fm removeItemAtURL:root error:nullptr];
+    NSURL *modules=[root URLByAppendingPathComponent:@"Modules" isDirectory:YES];
+    if(![fm createDirectoryAtURL:modules withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift packages.";
+    NSMutableSet *built=[NSMutableSet set];NSMutableString *log=[NSMutableString string];
+    NSArray *names=[packages.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    while(built.count<names.count){
+        BOOL progress=NO;
+        for(NSString *name in names){
+            if([built containsObject:name] || ![SwiftPackageImports(packages[name],packages,name) isSubsetOfSet:built])continue;
+            if([fm fileExistsAtPath:[sdk.path stringByAppendingPathComponent:[NSString stringWithFormat:@"usr/lib/swift/%@.swiftmodule",name]]] || [fm fileExistsAtPath:[sdk.path stringByAppendingPathComponent:[NSString stringWithFormat:@"System/Library/Frameworks/%@.framework",name]]])return @"FAIL: Package name conflicts with SDK module.";
+            NSURL *work=[root URLByAppendingPathComponent:name isDirectory:YES];
+            if(![fm createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage package.";
+            NSString *one=CompileSwiftSources(packages[name],work,sdk,checkOnly,settings,name,modules,YES);
+            [log appendFormat:@"\nPackage %@:\n%@\n",name,one];
+            if(![one hasPrefix:@"PASS:"])return [@"FAIL: Swift package compilation stopped." stringByAppendingString:log];
+            if(![fm fileExistsAtPath:[modules URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"swiftmodule"]].path])return [@"FAIL: Package module was not emitted." stringByAppendingString:log];
+            if(!checkOnly)[objects addObject:[work URLByAppendingPathComponent:@"output-swift.o"]];
+            [built addObject:name];progress=YES;
+        }
+        if(!progress)return @"FAIL: Cyclic local Swift package imports.";
+    }
+    NSString *app=CompileSwiftSources(sources,dir,sdk,checkOnly,settings,@"Demo",modules,NO);
+    return [app stringByAppendingString:log];
+}
 static NSString *BuildSwiftWorkspace(NSDictionary *sources,NSDictionary *settings,NSURL *dir,NSURL *sdk,BOOL ipa) {
     NSURL *output=[dir URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
     if(ipa)[NSFileManager.defaultManager removeItemAtURL:output error:nullptr];
     if(!ProjectSettingsValid(settings))return @"FAIL: Invalid Swift app settings.";
-    NSString *compiled=CompileSwiftSources(sources,dir,sdk,NO,settings);
+    NSMutableArray<NSURL *> *packageObjects=[NSMutableArray array];
+    NSString *compiled=CompileSwiftWithPackages(sources,dir,sdk,NO,settings,packageObjects);
     if(!ipa || ![compiled hasPrefix:@"PASS:"])return compiled;
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *work=[dir URLByAppendingPathComponent:@"SwiftBuild" isDirectory:YES];
     [fm removeItemAtURL:work error:nullptr];
     NSURL *app=[work URLByAppendingPathComponent:@"Payload/Demo.app" isDirectory:YES];
     if(![fm createDirectoryAtURL:app withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift application.";
-    NSMutableArray *objects=[NSMutableArray arrayWithObject:[dir URLByAppendingPathComponent:@"output-swift.o"]];
+    NSMutableArray *objects=[NSMutableArray arrayWithObject:[dir URLByAppendingPathComponent:@"output-swift.o"]];[objects addObjectsFromArray:packageObjects];
     NSURL *sourceDir=[dir URLByAppendingPathComponent:@"SwiftSources" isDirectory:YES];NSMutableString *all=[compiled mutableCopy];
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)])if([name.pathExtension isEqual:@"m"]){
         NSString *one=CompileProjectUnit(sources[name],sourceDir,name,sdk,[settings[@"configuration"] isEqual:@"Release"],NO,settings[@"objcOptions"],nil,nil,nil,nil);
@@ -1190,6 +1255,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
 - (void)swiftSemanticRequest:(BOOL)completion;
+- (void)showSwiftPackages;
+- (void)importSwiftPackage:(NSURL *)url;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -3245,6 +3312,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                     if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) [files addObject:url];
                 }
             }
+            if(mode>=6 && !swiftIPA && [result hasPrefix:@"PASS:"]){for(NSString *name in [settings[@"swiftPackages"] allKeys]){NSURL *obj=[dir URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftPackagesBuild/%@/output-swift.o",name]];if([NSFileManager.defaultManager fileExistsAtPath:obj.path])[files addObject:obj];}}
             NSURL *logURL=[dir URLByAppendingPathComponent:@"last-build.txt"];
             if ([result writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) [files addObject:logURL];
             [self recordBuild:result name:buildName started:started root:historyRoot];
@@ -3444,6 +3512,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
     if(purpose==9){[self importSwiftFiles:urls];return;}
     if(purpose==10){[self importSwiftArchive:url];return;}
+    if(purpose==11){[self importSwiftPackage:url];return;}
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
@@ -4509,7 +4578,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if([NSFileManager.defaultManager fileExistsAtPath:dest.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}
         NSData *data=[NSJSONSerialization dataWithJSONObject:project[@"sources"] options:0 error:nullptr];
         if(![data writeToURL:dest atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
-        [self activateSwiftProject:name];if(ProjectSettingsValid(project[@"settings"])){[NSUserDefaults.standardUserDefaults setObject:project[@"settings"] forKey:[self swiftSettingsKey]];[self updateProjectLabel];}
+        [self activateSwiftProject:name];if(ProjectSettingsValid(project[@"settings"]) && SwiftPackagesValid(project[@"settings"][@"swiftPackages"])){[NSUserDefaults.standardUserDefaults setObject:project[@"settings"] forKey:[self swiftSettingsKey]];[self updateProjectLabel];}
     }]];[self presentViewController:form animated:YES completion:nil];
 }
 - (void)reloadSwiftNavigator {
@@ -4603,10 +4672,35 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSString *)swiftSettingsKey {NSString *name=[self swiftProjectName];return name?[NSString stringWithFormat:@"SwiftSettings-%ld-%@",(long)self.activeMode,name]:[NSString stringWithFormat:@"SwiftSettings-%ld",(long)self.activeMode];}
 - (NSDictionary *)swiftSettings {
     NSDictionary *saved=[NSUserDefaults.standardUserDefaults dictionaryForKey:[self swiftSettingsKey]];
-    return ProjectSettingsValid(saved)?saved:DefaultProjectSettings();
+    return ProjectSettingsValid(saved) && SwiftPackagesValid(saved[@"swiftPackages"])?saved:DefaultProjectSettings();
 }
 - (BOOL)swiftBuildsIPA {
     id target=[self swiftSettings][@"ipa"];return target?[target boolValue]:self.activeMode==7;
+}
+- (void)importSwiftPackage:(NSURL *)url {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    BOOL access=[url startAccessingSecurityScopedResource];NSString *error=nil;NSDictionary *package=ReadSwiftPackageZIP(url,&error);if(access)[url stopAccessingSecurityScopedResource];
+    if(!package){[self fileNotice:error ?: L(@"Invalid or duplicate file")];return;}
+    NSString *name=package[@"module"];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];
+    NSMutableDictionary *packages=[settings[@"swiftPackages"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if(packages[name]){[self fileNotice:AIText(@"Модуль уже добавлен. Сначала удалите старую версию.",@"Module already added. Remove the old version first.")];return;}
+    packages[name]=package[@"sources"];settings[@"swiftPackages"]=packages;
+    if(!SwiftPackagesValid(packages) || ![self applyProjectSettings:settings]){[self fileNotice:AIText(@"Недопустимый пакет или превышен лимит.",@"Invalid package or size limit.")];return;}
+    [self fileNotice:[NSString stringWithFormat:AIText(@"Модуль %@ добавлен. Используйте import %@.",@"Module %@ added. Use import %@."),name,name]];
+}
+- (void)showSwiftPackages {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"ZIP с Package.swift и одним Sources/ИмяМодуля. Зависимости добавляются вручную; манифесты и плагины не выполняются.",@"ZIP with Package.swift and one Sources/ModuleName. Add dependencies manually; manifests and plugins are not executed.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
+    for(NSString *name in packages){
+        [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            EditorFlatMenu *detail=[EditorFlatMenu alertControllerWithTitle:name message:[NSString stringWithFormat:AIText(@"Файлы: %lu\nimport %@",@"Files: %lu\nimport %@"),(unsigned long)[packages[name] count],name] preferredStyle:UIAlertControllerStyleAlert];
+            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;[self applyProjectSettings:settings];}]];
+            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:detail animated:YES completion:nil];
+        }]];
+    }
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
 }
 - (void)showSwiftSettings {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
@@ -4617,6 +4711,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [menu addAction:[EditorFlatAction actionWithTitle:ipa?AIText(@"Результат: IPA → объектный файл",@"Output: IPA → object file"):AIText(@"Результат: объектный файл → IPA",@"Output: object file → IPA") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"ipa",@(!ipa));}]];
     BOOL release=[settings[@"configuration"] isEqual:@"Release"];
     [menu addAction:[EditorFlatAction actionWithTitle:release?@"Release → Debug":@"Debug → Release" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"configuration",release?@"Debug":@"Release");}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSwiftPackages];}]];
     BOOL six=[settings[@"language"] isEqual:@"6"];
     [menu addAction:[EditorFlatAction actionWithTitle:six?@"Swift 6 → Swift 5":@"Swift 5 → Swift 6" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"language",six?@"5":@"6");}]];
     if(ipa){
@@ -4646,7 +4741,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         @autoreleasepool {
             NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"SwiftCheck-" stringByAppendingString:NSUUID.UUID.UUIDString]] isDirectory:YES];
             NSError *error=nil;NSString *result;
-            if([NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:&error])result=CompileSwiftSources(sources,work,sdk,YES,settings);
+            if([NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:&error])result=CompileSwiftWithPackages(sources,work,sdk,YES,settings,nil);
             else result=[@"FAIL: " stringByAppendingString:error.localizedDescription ?: @"Cannot create check directory."];
             [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -5096,7 +5191,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
-    NSArray *types=(purpose==1 || purpose==3 || purpose==10) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
+    NSArray *types=(purpose==1 || purpose==3 || purpose==10 || purpose==11) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
     [self presentViewController:picker animated:YES completion:nil];
