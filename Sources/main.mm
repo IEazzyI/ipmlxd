@@ -501,7 +501,7 @@ static NSComparisonResult EditorAlphabetical(NSString *a,NSString *b) {
                 [header.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;[stack addArrangedSubview:header];
                 UIStackView *group=[UIStackView new];group.axis=UILayoutConstraintAxisVertical;group.spacing=6;group.hidden=YES;[stack addArrangedSubview:group];destination=group;
                 __weak UIStackView *weakGroup=group;__weak UIButton *weakHeader=header;
-                [header addAction:[UIAction actionWithTitle:@"" handler:^(__kindof UIAction *action){UIStackView *g=weakGroup;UIButton *h=weakHeader;if(!g||!h)return;g.hidden=!g.hidden;UIButtonConfiguration *c=h.configuration;c.image=[UIImage systemImageNamed:g.hidden?@"chevron.right":@"chevron.down"];h.configuration=c;h.accessibilityValue=g.hidden?AIText(@"Свёрнуто",@"Collapsed"):AIText(@"Раскрыто",@"Expanded");}] forControlEvents:UIControlEventTouchUpInside];
+                [header addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *action){UIStackView *g=weakGroup;UIButton *h=weakHeader;if(!g||!h)return;g.hidden=!g.hidden;UIButtonConfiguration *c=h.configuration;c.image=[UIImage systemImageNamed:g.hidden?@"chevron.right":@"chevron.down"];h.configuration=c;h.accessibilityValue=g.hidden?(RussianUI()?@"Свёрнуто":@"Collapsed"):(RussianUI()?@"Раскрыто":@"Expanded");}] forControlEvents:UIControlEventTouchUpInside];
             }else{UILabel *section=[UILabel new];section.text=a.title;section.font=[UIFont boldSystemFontOfSize:12];section.textColor=[UIColor colorWithWhite:0.68 alpha:1];[stack addArrangedSubview:section];}
             continue;
         }
