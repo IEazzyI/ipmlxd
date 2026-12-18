@@ -409,3 +409,28 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
     scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
     return screen;
 }
+
+UIView *CreateSwiftSourcePreview(NSString *source,BOOL dark,BOOL russian) {
+    UIView *surface=[UIView new];surface.backgroundColor=dark?UIColor.blackColor:UIColor.systemBackgroundColor;
+    surface.overrideUserInterfaceStyle=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[surface addSubview:scroll];
+    UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.alignment=UIStackViewAlignmentFill;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:surface.safeAreaLayoutGuide.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:surface.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:surface.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:24],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]]];
+    UILabel *notice=Label(russian?@"SwiftUI · статический предпросмотр":@"SwiftUI · static preview",13,UIFontWeightMedium);notice.textColor=UIColor.secondaryLabelColor;[stack addArrangedSubview:notice];
+    if(source.length>200000 || [source containsString:@"\"\"\""] || [source containsString:@"#\""] || [source containsString:@"/*"]){[stack addArrangedSubview:Label(russian?@"Сложный исходный код не поддерживается.":@"Complex source is not supported.",16,UIFontWeightRegular)];return surface;}
+    NSString *body=WithoutComments(source);
+    NSUInteger count=0;
+    for(NSTextCheckingResult *hit in Matches(body,@"\\b(Text|Button|TextField|Toggle|Label|Image)\\s*\\(\\s*(?:systemName\\s*:\\s*)?\"((?:\\\\.|[^\"\\\\])*)\"")){
+        if(count>=30)break;
+        NSString *kind=Capture(body,hit,1),*value=Capture(body,hit,2);if([value containsString:@"\\("])continue;
+        value=Literal(value);UIView *control=nil;
+        if([kind isEqual:@"Button"]){UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:value forState:UIControlStateNormal];button.enabled=NO;control=button;}
+        else if([kind isEqual:@"TextField"]){UITextField *field=[UITextField new];field.placeholder=value;field.borderStyle=UITextBorderStyleRoundedRect;control=field;}
+        else if([kind isEqual:@"Toggle"]){UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[Label(value,17,UIFontWeightRegular),[UISwitch new]]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;control=row;}
+        else if([kind isEqual:@"Image"]){UIImageView *image=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:value]];image.contentMode=UIViewContentModeScaleAspectFit;[image.heightAnchor constraintEqualToConstant:50].active=YES;control=image;}
+        else control=Label(value,17,UIFontWeightRegular);
+        [stack addArrangedSubview:control];count++;
+    }
+    if(!count)[stack addArrangedSubview:Label(russian?@"Нет поддерживаемых литеральных SwiftUI-элементов.":@"No supported literal SwiftUI elements.",16,UIFontWeightRegular)];
+    return surface;
+}

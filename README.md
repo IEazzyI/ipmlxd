@@ -63,3 +63,7 @@ In Finder, compress the entire project folder (including the .xcodeproj package 
 ## 0.4.3 — Swift application integration (experimental)
 - Swift workspaces now share the existing project-wide text search and heuristic definition navigation. Clean the Swift module cache from the unified tools menu.
 - Swift IPA mode exposes the existing resource, app icon and system framework controls, using separate Swift settings. The existing native signing engine and HTTPS OTA manifest flow can be used with a locally generated Swift IPA. The same certificate/profile checks and installation restrictions apply; no device validation has been performed yet. The 0.4.2 external-signing-only limitation is superseded by this experimental integration.
+
+## 0.4.4 — Swift project UI and source import
+- Separate named Swift/SwiftUI projects with per-project compiler settings, draft switching, source ZIP export and bounded source-only ZIP import (including simple Xcode and package source archives). Import flattens unique Swift filenames, ignores Package.swift and Tests, never executes build phases or resolves dependencies. This is not full Xcode or SwiftPM support.
+- Swift navigator, conservative brace indentation (not swift-format), and a literal SwiftUI static preview (Text, Button, TextField, Toggle, Label, Image; no source execution or layout fidelity). Native SourceKit, mixed language build and full SwiftPM remain unimplemented. Device validation pending.

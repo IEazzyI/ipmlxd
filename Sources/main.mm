@@ -15,6 +15,8 @@
 #include <sys/resource.h>
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
+extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
+extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 extern UIViewController *CreateImportedAIChat(void);
 extern void UpdateImportedAIChat(UIViewController *,NSString *,NSString *);
 extern void SetImportedAIChatTools(UIViewController *,NSDictionary *(^)(void),void(^)(NSDictionary *,NSString *,void(^)(NSDictionary *)));
@@ -1161,6 +1163,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSDictionary *)currentAppSettings;
 - (BOOL)hasAppBuildMode;
 - (NSString *)swiftSettingsKey;
+- (void)showSwiftProjects;
+- (void)exportSwiftProject;
+- (void)importSwiftArchive:(NSURL *)url;
+- (NSString *)swiftProjectName;
+- (void)reloadSwiftNavigator;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -1435,7 +1442,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (action==@selector(kProjects:)) return self.projectsButton.enabled;
     if (action==@selector(kBuild:)) return self.runButton.enabled;
     if((self.workspaceTab==3 || self.workspaceTab==5 || (self.workspaceTab==4 && self.previewExpanded)) && action!=@selector(kHistory:) && action!=@selector(kIssues:)) return NO;
-    if (action==@selector(kFormat:)) return self.activeMode!=0 && self.activeMode<6;
+    if (action==@selector(kFormat:)) return self.activeMode!=0;
     if (action==@selector(kUndo:)) return [self focusedCode].undoManager.canUndo;
     if (action==@selector(kRedo:)) return [self focusedCode].undoManager.canRedo;
     return YES;
@@ -1576,17 +1583,17 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         button.backgroundColor=self.workspaceTab==[tabs[i] integerValue] ? [self workspaceColor:3] : UIColor.clearColor;
         button.accessibilityTraits=self.workspaceTab==[tabs[i] integerValue] ? (UIAccessibilityTraitButton|UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
     }
-    self.dockFiles.enabled=self.activeMode==5 && self.editor.editable;
+    self.dockFiles.enabled=self.activeMode>=5 && self.editor.editable;
     self.dockSettings.enabled=YES;
     self.dockAI.enabled=YES;
-    self.dockPreview.enabled=self.activeMode==5 && self.editor.editable;
+    self.dockPreview.enabled=(self.activeMode==5 || self.activeMode==7) && self.editor.editable;
 }
 - (void)refreshWorkspaceVisibility {
     if(!self.workspaceStack)return;
     BOOL editor=self.workspaceTab==0;
     BOOL settings=self.workspaceTab==3;
-    BOOL preview=self.workspaceTab==4 && self.activeMode==5;
-    BOOL tree=self.workspaceTab==1 && self.activeMode==5;
+    BOOL preview=self.workspaceTab==4 && (self.activeMode==5 || self.activeMode==7);
+    BOOL tree=self.workspaceTab==1 && self.activeMode>=5;
     BOOL build=self.workspaceTab==2;
     BOOL ai=self.workspaceTab==5;
     BOOL link=editor && self.activeMode==4;
@@ -1638,7 +1645,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self refreshConsole];[self updateDock];
 }
 - (void)selectWorkspaceTab:(NSInteger)tab {
-    if(tab<0 || tab>5 || ((tab==1 || tab==4) && (self.activeMode!=5 || !self.editor.editable))) return;
+    if(tab<0 || tab>5 || (tab==1 && (self.activeMode<5 || !self.editor.editable)) || (tab==4 && ((self.activeMode!=5 && self.activeMode!=7) || !self.editor.editable))) return;
     if(tab!=0 || self.workspaceTab==5) [self hideCodeKeyboard:nil];
     if(tab!=4) [self.previewHost endEditing:YES];
     if(self.activeMode==5 && self.editor.editable) {
@@ -1992,11 +1999,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     done([self aiResult:NO summary:@"Unsupported action" data:nil]);
 }
 - (void)reloadSourcePreview {
-    if(self.workspaceTab!=4 || self.activeMode!=5 || !self.previewHost) return;
+    if(self.workspaceTab!=4 || (self.activeMode!=5 && self.activeMode!=7) || !self.previewHost) return;
     self.previewTitle.text=L(@"Live source preview");self.previewNote.text=L(@"Interactive preview · simulated actions, no user-code execution.");
     [self.previewHost endEditing:YES];
     for(UIView *child in [self.previewHost.subviews copy]) [child removeFromSuperview];
-    UIView *content=CreateSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI());
+    UIView *content=self.activeMode==7?CreateSwiftSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI()):CreateSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI());
     content.layer.cornerRadius=0;content.translatesAutoresizingMaskIntoConstraints=NO;[self.previewHost addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:self.previewHost.topAnchor],
@@ -2117,6 +2124,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)showNavigatorAdd:(id)sender {
+    if(self.activeMode>=6){[self showSwiftFiles];return;}
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Добавить в проект",@"Add to project") message:nil preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"New source file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self addSourceTapped:self.navigatorAdd];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Новый класс Objective-C",@"New Objective-C class") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self chooseSourceFolder:@"" title:AIText(@"Папка класса",@"Class folder") completion:^(NSString *group){[self createObjectiveCClassInGroup:group];}];}]];
@@ -2245,7 +2253,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)reloadNavigator {
-    if(!self.navigatorRows || self.activeMode!=5) return;
+    if(!self.navigatorRows)return;
+    if(self.activeMode>=6){[self reloadSwiftNavigator];return;}
+    if(self.activeMode!=5)return;
     [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=self.navigatorFilter.length?self.navigatorFilter:L(@"Project navigator");
     BOOL ready=self.editor.editable && !self.sdkInstalling;
     self.navigatorAdd.enabled=ready;self.navigatorActions.enabled=ready;
@@ -3148,9 +3158,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     } else if(self.activeMode>=6)[self persistSwiftWorkspace];else self.drafts[self.activeMode] = self.editor.text;
     self.buildIssues=nil;
     self.activeMode = sender.selectedSegmentIndex;
-    if((self.workspaceTab==1 || self.workspaceTab==4) && self.activeMode!=5) self.workspaceTab=0;
+    if((self.workspaceTab==1 && self.activeMode<5) || (self.workspaceTab==4 && self.activeMode!=5 && self.activeMode!=7)) self.workspaceTab=0;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
     self.swiftFile=self.activeMode>=6?@"App.swift":nil;
+    if(self.activeMode>=6)[self.expandedNodes addObject:@"swift.sources"];
     self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.activeMode>=6 ? [self swiftFiles][self.swiftFile] : self.drafts[self.activeMode];
     if(self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];}
     [self refreshWorkspaceVisibility];
@@ -3410,6 +3421,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (purpose==6) { NSString *group=self.sourceImportGroup ?: @"";self.sourceImportGroup=nil;[self importLocalSources:urls inGroup:group]; return; }
     if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
     if(purpose==9){[self importSwiftFiles:urls];return;}
+    if(purpose==10){[self importSwiftArchive:url];return;}
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
@@ -3557,8 +3569,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (self.activeMode==5 && self.currentFile && self.workspaceTab==0) self.projectSources[self.currentFile]=[self.editor.text copy] ?: @"";
 }
 - (void)updateProjectLabel {
-    NSString *name=self.projectURL.lastPathComponent ?: L(@"Untitled");
-    self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",name,self.currentFile ?: @"main.m"];
+    NSString *name=self.activeMode>=6?([self swiftProjectName] ?: L(@"Untitled")):(self.projectURL.lastPathComponent ?: L(@"Untitled"));
+    self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",name,self.activeMode>=6?(self.swiftFile ?: @"App.swift"):(self.currentFile ?: @"main.m")];
     [self.projectsButton setTitle:[NSString stringWithFormat:@"  %@  ▾",name] forState:UIControlStateNormal];
     self.projectsButton.accessibilityLabel=L(@"Projects");
     NSString *filename=self.activeMode==5 ? self.currentFile ?: @"main.m" : self.activeMode>=6 ? (self.swiftFile ?: @"App.swift") : self.activeMode==0 ? @"main.ll" : self.activeMode==2 || self.activeMode==3 ? @"main.cpp" : @"main.c";
@@ -3777,6 +3789,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)projects:(UIButton *)sender {
+    if(self.activeMode>=6){[self showSwiftProjects];return;}
     if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling || self.presentedViewController)return;
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
     NSURL *root=[self projectRoot];NSError *error=nil;
@@ -3936,6 +3949,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)projectFiles:(UIButton *)sender {
+    if(self.activeMode>=6){[self showSwiftFiles];return;}
     if(self.activeMode!=5 || !self.editor.editable || self.sdkInstalling)return;
     [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"File actions") message:self.projectURL.lastPathComponent ?: L(@"Untitled") preferredStyle:UIAlertControllerStyleAlert];
@@ -4111,7 +4125,21 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)formatCode {
-    if (self.activeMode==0 || self.activeMode>=6) { self.logView.text=L(@"Source format is available for C, C++ and Objective-C."); return; }
+    if(self.activeMode>=6){
+        UITextView *view=[self focusedCode];NSString *source=view.text ?: @"";
+        if([source containsString:@"\"\"\""] || [source containsString:@"/*"] || [source containsString:@"#/"] || [source containsString:@"#\""] || [source containsString:@"\\("]){[self fileNotice:AIText(@"Форматирование пропущено: сложные литералы или комментарии.",@"Indentation skipped: complex literals or comments.")];return;}
+        NSMutableArray *lines=[NSMutableArray array];NSInteger depth=0;
+        NSRegularExpression *tokens=[NSRegularExpression regularExpressionWithPattern:@"//[^\\r\\n]*|\"(?:\\\\.|[^\"\\\\])*\"|[{}]" options:0 error:nullptr];
+        for(NSString *line in [source componentsSeparatedByString:@"\n"]){
+            NSString *body=[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            NSInteger indent=depth; if([body hasPrefix:@"}"])indent=MAX(0,indent-1);
+            [lines addObject:body.length?[[NSString string] stringByPaddingToLength:(NSUInteger)MIN(120,indent*4) withString:@" " startingAtIndex:0]:@""];
+            if(body.length)lines[lines.count-1]=[lines.lastObject stringByAppendingString:body];
+            for(NSTextCheckingResult *hit in [tokens matchesInString:body options:0 range:NSMakeRange(0,body.length)]){NSString *token=[body substringWithRange:hit.range];if([token isEqual:@"{"])depth++;else if([token isEqual:@"}"])depth=MAX(0,depth-1);}
+        }
+        NSString *formatted=[lines componentsJoinedByString:@"\n"];if(![formatted isEqual:source])[self replaceEditorRange:NSMakeRange(0,source.length) withText:formatted view:view];return;
+    }
+    if (self.activeMode==0) { self.logView.text=L(@"Source format is available for C, C++ and Objective-C."); return; }
     UITextView *v=[self focusedCode];NSRange selected=v.selectedRange;
     NSString *formatted=selected.length?FormatNativeSourceRange(v.text ?: @"",self.activeMode==5,selected):FormatNativeSource(v.text ?: @"",self.activeMode==5);
     if (!formatted) { self.logView.text=L(@"Format failed"); return; }
@@ -4386,9 +4414,94 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     });
 }
+- (NSString *)swiftProjectName {
+    NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:[NSString stringWithFormat:@"SwiftActiveProject-%ld",(long)self.activeMode]];
+    return name.length<=60 && [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location!=NSNotFound?name:nil;
+}
+- (NSURL *)swiftProjectsRoot {
+    NSURL *root=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftProjects-%ld",(long)self.activeMode] isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr];return root;
+}
+- (void)activateSwiftProject:(NSString *)name {
+    [self persistSwiftWorkspace];
+    NSString *key=[NSString stringWithFormat:@"SwiftActiveProject-%ld",(long)self.activeMode];
+    if(name)[NSUserDefaults.standardUserDefaults setObject:name forKey:key];else [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    [self.swiftWorkspaces removeObjectForKey:@(self.activeMode)];self.swiftFile=nil;
+    self.editor.text=[self swiftFiles][@"App.swift"];self.swiftFile=@"App.swift";
+    self.buildIssues=nil;[self invalidateBuildExport];[self.editor.undoManager removeAllActions];[self highlight:self.editor];[self updateProjectLabel];[self selectWorkspaceTab:0];
+}
+- (void)showSwiftProjects {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    [self persistSwiftWorkspace];EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Projects") message:AIText(@"Отдельные проекты текущего режима Swift",@"Separate projects for the current Swift mode") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Create project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Create project") message:AIText(@"Имя: латиница, цифры, пробел, дефис и подчёркивание.",@"Name: letters, digits, space, hyphen and underscore.") preferredStyle:UIAlertControllerStyleAlert];
+        [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"MyApp";}];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+            NSString *name=[form.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            if(!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            NSURL *url=[[self swiftProjectsRoot] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"json"]];
+            if([NSFileManager.defaultManager fileExistsAtPath:url.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"App.swift":self.drafts[self.activeMode]} options:0 error:nullptr];
+            if(![data writeToURL:url atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
+            [self activateSwiftProject:name];
+        }]];[self presentViewController:form animated:YES completion:nil];
+    }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Черновик",@"Draft") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self activateSwiftProject:nil];}]];
+    for(NSURL *url in [NSFileManager.defaultManager contentsOfDirectoryAtURL:[self swiftProjectsRoot] includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
+        NSString *name=url.lastPathComponent.stringByDeletingPathExtension;
+        if(![url.pathExtension isEqual:@"json"] || !name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+        [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self activateSwiftProject:name];}]];
+    }
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импорт ZIP с исходниками",@"Import source ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:10];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self exportSwiftProject];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
+- (void)exportSwiftProject {
+    [self captureSwiftEdit];NSMutableDictionary *entries=[NSMutableDictionary dictionary];NSUInteger total=0;
+    for(NSString *name in [self swiftFiles]){NSData *data=[[self swiftFiles][name] dataUsingEncoding:NSUTF8StringEncoding];if(!data || data.length>2*1024*1024 || (total+=data.length)>8*1024*1024){[self fileNotice:L(@"ZIP export failed")];return;}entries[name]=data;}
+    NSData *settings=[NSJSONSerialization dataWithJSONObject:[self swiftSettings] options:0 error:nullptr];if(!settings){[self fileNotice:L(@"ZIP export failed")];return;}entries[@"project.json"]=settings;
+    NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];NSFileManager *fm=NSFileManager.defaultManager;
+    if(![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr])return;
+    NSURL *archive=[folder URLByAppendingPathComponent:[([self swiftProjectName] ?: @"SwiftDraft") stringByAppendingPathExtension:@"zip"]];
+    if(!WriteProjectZIP(archive,entries,nullptr)){[fm removeItemAtURL:folder error:nullptr];[self fileNotice:L(@"ZIP export failed")];return;}
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[archive] applicationActivities:nil];share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=self.view.bounds;
+    share.completionWithItemsHandler=^(UIActivityType type,BOOL done,NSArray *items,NSError *error){[fm removeItemAtURL:folder error:nullptr];};[self presentViewController:share animated:YES completion:nil];
+}
+- (void)importSwiftArchive:(NSURL *)url {
+    if(self.activeMode<6 || !self.editor.editable)return;
+    BOOL access=[url startAccessingSecurityScopedResource];NSString *reason=nil;NSDictionary *project=ReadSwiftSourceZIP(url,&reason);if(access)[url stopAccessingSecurityScopedResource];
+    if(!project){[self fileNotice:reason ?: L(@"Invalid or duplicate file")];return;}
+    UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Импорт Swift",@"Import Swift") message:AIText(@"Создать отдельный проект из исходников. Настройки целей и скрипты Xcode/SwiftPM не выполняются.",@"Create a separate source project. Xcode/SwiftPM target settings and scripts are not executed.") preferredStyle:UIAlertControllerStyleAlert];
+    [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=@"ImportedSwift";}];
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        NSString *name=form.textFields.firstObject.text;
+        if(!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        NSURL *dest=[[self swiftProjectsRoot] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"json"]];
+        if([NSFileManager.defaultManager fileExistsAtPath:dest.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        NSData *data=[NSJSONSerialization dataWithJSONObject:project[@"sources"] options:0 error:nullptr];
+        if(![data writeToURL:dest atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
+        [self activateSwiftProject:name];if(ProjectSettingsValid(project[@"settings"])){[NSUserDefaults.standardUserDefaults setObject:project[@"settings"] forKey:[self swiftSettingsKey]];[self updateProjectLabel];}
+    }]];[self presentViewController:form animated:YES completion:nil];
+}
+- (void)reloadSwiftNavigator {
+    [self clearWorkspaceRows:self.navigatorRows];self.navigatorTitle.text=L(@"Project navigator");
+    BOOL ready=self.editor.editable && !self.sdkInstalling;self.navigatorAdd.enabled=ready;self.navigatorActions.enabled=ready;
+    self.navigatorAdd.accessibilityLabel=AIText(@"Добавить Swift-файл",@"Add Swift file");
+    [self.expandedNodes addObject:@"swift.root"]; // root stays visible, source folder is collapsible
+    [self appendTreeRow:[self swiftProjectName] ?: L(@"Untitled") icon:@"folder.fill" depth:0 node:nil selected:NO action:nil];
+    [self appendTreeRow:AIText(@"Исходники Swift",@"Swift sources") icon:@"folder.fill" depth:1 node:@"swift.sources" selected:NO action:nil];
+    if([self.expandedNodes containsObject:@"swift.sources"]){
+        __weak Lab *weak=self;
+        for(NSString *name in [[self swiftFiles].allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])
+            [self appendTreeRow:name icon:@"doc.text" depth:2 node:nil selected:[name isEqual:self.swiftFile] action:^{[weak showSwiftFile:name];[weak selectWorkspaceTab:0];}];
+    }
+}
 - (NSURL *)swiftWorkspaceURL {
     NSURL *root=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr];
+    NSString *name=[self swiftProjectName];if(name)return [[self swiftProjectsRoot] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"json"]];
     return [root URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftWorkspace-%ld.json",(long)self.activeMode]];
 }
 - (NSMutableDictionary<NSString *,NSString *> *)swiftFiles {
@@ -4437,6 +4550,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             files[name]=@"import Foundation\n";[self showSwiftFile:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
         }]];[self presentViewController:form animated:YES completion:nil];
     }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSwiftProjects];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать Swift-файлы",@"Import Swift files") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
     if(![self.swiftFile isEqual:@"App.swift"] && self.swiftFile.length)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить текущий файл",@"Delete current file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
         NSString *name=[self.swiftFile copy];UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Delete") message:name preferredStyle:UIAlertControllerStyleAlert];
@@ -4458,7 +4572,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     self.swiftWorkspaces[@(self.activeMode)]=files;[self showSwiftFile:urls.firstObject.lastPathComponent];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
 }
-- (NSString *)swiftSettingsKey {return [NSString stringWithFormat:@"SwiftSettings-%ld",(long)self.activeMode];}
+- (NSString *)swiftSettingsKey {NSString *name=[self swiftProjectName];return name?[NSString stringWithFormat:@"SwiftSettings-%ld-%@",(long)self.activeMode,name]:[NSString stringWithFormat:@"SwiftSettings-%ld",(long)self.activeMode];}
 - (NSDictionary *)swiftSettings {
     NSDictionary *saved=[NSUserDefaults.standardUserDefaults dictionaryForKey:[self swiftSettingsKey]];
     return ProjectSettingsValid(saved)?saved:DefaultProjectSettings();
@@ -4548,7 +4662,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode!=0)add(editing,L(@"Comment / uncomment"),@"⌘/",YES,^{[self toggleLineComment];});
     add(editing,AIText(@"Переименование символа",@"Rename symbol"),nil,YES,^{[self unifiedRename];});
     add(editing,L(@"Fold selected lines"),nil,YES,^{[self foldSelection];});
-    if(!swift && self.activeMode!=0)add(editing,L(@"Format source"),@"⌃I",YES,^{[self formatCode];});
+    if(self.activeMode!=0)add(editing,swift?AIText(@"Отступы Swift",@"Indent Swift"):L(@"Format source"),@"⌃I",YES,^{[self formatCode];});
     add(navigation,L(self.fullEditor?@"Exit full screen":@"Full screen"),nil,YES,^{[self toggleFullEditor:self.fullButton];});
     NSArray *names=[groups.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return EditorAlphabetical(a,b);}];
     for(NSString *name in names){
@@ -4907,7 +5021,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
-    NSArray *types=(purpose==1 || purpose==3) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
+    NSArray *types=(purpose==1 || purpose==3 || purpose==10) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
     [self presentViewController:picker animated:YES completion:nil];
