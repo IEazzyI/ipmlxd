@@ -83,3 +83,7 @@ Swift workspaces accept flat .swift, .m and .h files, including a manually manag
 ## 0.4.8 — local Swift package library modules
 - Add/remove up to eight local source ZIP libraries from Swift settings. Each archive must contain one Package.swift and one pure-Swift Sources/Module directory; the manifest is not executed. Local module names and source sizes are validated, module imports determine build order, cycles fail, each module is emitted separately and its object is linked into the app. Type checks build temporary dependency modules without generating native dependency objects. Package sources persist with settings and project ZIPs.
 - This is a bounded, manually managed Swift package importer/compiler, not full SwiftPM: remote version solving, Package.swift execution, multi-target packages, binary targets, resources and plugins are not implemented. SourceKit does not yet resolve these local dependency modules. Full native IDE framework build remains unconfirmed.
+
+## 0.4.9 — semantic navigation and stateful SwiftUI simulation
+- SourceKit requests compile local package modules first, pass their module search path, and support local declaration jumps using UTF-8 offsets (fallback: existing lexical navigation). SourceKit framework build remains pending.
+- SwiftUI preview simulates bounded literal @State values, integer +/- actions, Boolean toggles, text field bindings and label interpolation. It never invokes compiled Swift or arbitrary action closures; layout is approximate. A simple View file can be selected when previewing the App file.

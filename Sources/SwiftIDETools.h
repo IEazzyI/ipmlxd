@@ -27,7 +27,7 @@ static NSString *NativeSwiftFormat(NSString *source,NSString **failure) {
     return result;
 }
 struct IPMLXDSourceKitVariant{uint64_t data[3];};
-static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources,NSString *file,NSUInteger offset,NSURL *sdk,NSDictionary *settings,BOOL completion,NSString **failure) {
+static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources,NSString *file,NSUInteger offset,NSURL *sdk,NSDictionary *settings,BOOL completion,NSURL *modules,NSString **failure) {
     static void *handle=nullptr;static BOOL initialized=NO;
     if(!handle)handle=IDEToolHandle(@"IPMLXDSourceKit");
     if(!handle){if(failure)*failure=@"SourceKit is not bundled or could not load.";return nil;}
@@ -56,6 +56,7 @@ static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources
     NSURL *resources=[NSBundle.mainBundle URLForResource:@"SwiftResources" withExtension:nil];
     if(!resources || ![fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nullptr])return nil;
     NSMutableArray *args=[NSMutableArray arrayWithArray:@[@"-parse-as-library",@"-module-name",@"Demo",@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",[dir URLByAppendingPathComponent:@"cache"].path,@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
+    if(modules)[args addObjectsFromArray:@[@"-I",modules.path]];
     BOOL valid=sources.count && sources.count<=32 && sources[file]!=nil;NSUInteger total=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSData *data=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
@@ -85,6 +86,15 @@ static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources
             }
         }
         if(compilerArgs)release(compilerArgs);if(request)release(request);
+    }
+    if(result && !completion){
+        id path=result[@"key.filepath"];
+        if([path isKindOfClass:NSString.class]){
+            NSString *name=[path lastPathComponent];
+            if(sources[name] && [[path stringByStandardizingPath] isEqual:[[dir URLByAppendingPathComponent:name].path stringByStandardizingPath]]){
+                NSMutableDictionary *mapped=[result mutableCopy];mapped[@"ipmlxd.localfile"]=name;result=mapped;
+            }
+        }
     }
     [fm removeItemAtURL:dir error:nullptr];if(!result && failure && !*failure)*failure=@"SourceKit returned no usable result.";
     return result;

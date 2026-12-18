@@ -410,6 +410,14 @@ UIView *CreateSourcePreview(NSString *source,BOOL dark,BOOL russian) {
     return screen;
 }
 
+static NSString *SwiftPreviewText(NSString *literal,NSDictionary *state) {
+    NSMutableString *out=[literal mutableCopy];
+    for(NSTextCheckingResult *hit in [Matches(literal,@"\\\\\\(([A-Za-z_][A-Za-z0-9_]*)\\)") reverseObjectEnumerator]){
+        NSString *name=Capture(literal,hit,1);id value=state[name];
+        if(value)[out replaceCharactersInRange:hit.range withString:[value isKindOfClass:NSString.class]?value:[value description]];
+    }
+    return Literal(out);
+}
 UIView *CreateSwiftSourcePreview(NSString *source,BOOL dark,BOOL russian) {
     UIView *surface=[UIView new];surface.backgroundColor=dark?UIColor.blackColor:UIColor.systemBackgroundColor;
     surface.overrideUserInterfaceStyle=dark?UIUserInterfaceStyleDark:UIUserInterfaceStyleLight;
@@ -419,16 +427,51 @@ UIView *CreateSwiftSourcePreview(NSString *source,BOOL dark,BOOL russian) {
     UILabel *notice=Label(russian?@"SwiftUI · симуляция интерфейса":@"SwiftUI · simulated interface",13,UIFontWeightMedium);notice.textColor=UIColor.secondaryLabelColor;[stack addArrangedSubview:notice];
     if(source.length>200000 || [source containsString:@"\"\"\""] || [source containsString:@"#\""] || [source containsString:@"/*"]){[stack addArrangedSubview:Label(russian?@"Сложный исходный код не поддерживается.":@"Complex source is not supported.",16,UIFontWeightRegular)];return surface;}
     NSString *body=WithoutComments(source);
+    NSMutableDictionary *state=[NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *labels=[NSMutableArray array];
+    for(NSTextCheckingResult *hit in Matches(body,@"(?m)@State\\s+(?:private\\s+)?var\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*(?:Int|String|Bool))?\\s*=\\s*(\"(?:\\\\.|[^\"\\\\])*\"|true\\b|false\\b|-?[0-9]{1,9}\\b)")){
+        if(state.count>=30)break;
+        NSString *name=Capture(body,hit,1),*literal=Capture(body,hit,2);
+        if([literal hasPrefix:@"\""]){NSString *text=[literal substringWithRange:NSMakeRange(1,literal.length-2)];if(![text containsString:@"\\("])state[name]=Literal(text);}
+        else if([literal isEqual:@"true"] || [literal isEqual:@"false"])state[name]=@([literal isEqual:@"true"]);
+        else state[name]=@([literal integerValue]);
+    }
+    void(^refresh)(void)=^{for(NSDictionary *entry in labels){UILabel *label=entry[@"label"];label.text=SwiftPreviewText(entry[@"literal"],state);}};
     NSUInteger count=0;UILabel *feedback=Label(@"",13,UIFontWeightRegular);feedback.textColor=UIColor.secondaryLabelColor;feedback.hidden=YES;
     for(NSTextCheckingResult *hit in Matches(body,@"\\b(Text|Button|TextField|Toggle|Label|Image)\\s*\\(\\s*(?:systemName\\s*:\\s*)?\"((?:\\\\.|[^\"\\\\])*)\"")){
         if(count>=30)break;
-        NSString *kind=Capture(body,hit,1),*value=Capture(body,hit,2);if([value containsString:@"\\("])continue;
-        value=Literal(value);UIView *control=nil;
-        if([kind isEqual:@"Button"]){UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:value forState:UIControlStateNormal];[button addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){feedback.hidden=NO;feedback.text=[NSString stringWithFormat:russian?@"Нажато: %@ (код действия не выполняется)":@"Tapped: %@ (user code not executed)",value];}] forControlEvents:UIControlEventTouchUpInside];control=button;}
-        else if([kind isEqual:@"TextField"]){UITextField *field=[UITextField new];field.placeholder=value;field.borderStyle=UITextBorderStyleRoundedRect;control=field;}
-        else if([kind isEqual:@"Toggle"]){UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[Label(value,17,UIFontWeightRegular),[UISwitch new]]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;control=row;}
-        else if([kind isEqual:@"Image"]){UIImageView *image=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:value]];image.contentMode=UIViewContentModeScaleAspectFit;[image.heightAnchor constraintEqualToConstant:50].active=YES;control=image;}
-        else control=Label(value,17,UIFontWeightRegular);
+        NSString *kind=Capture(body,hit,1),*literal=Capture(body,hit,2);
+        NSString *value=SwiftPreviewText(literal,state);UIView *control=nil;
+        NSUInteger tailStart=NSMaxRange(hit.range),tailLength=MIN((NSUInteger)300,body.length-tailStart);
+        NSString *tail=[body substringWithRange:NSMakeRange(tailStart,tailLength)];
+        if([kind isEqual:@"Button"]){
+            UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:value forState:UIControlStateNormal];
+            NSTextCheckingResult *action=Matches(tail,@"^\\s*\\)\\s*\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?:([+-])=\\s*([0-9]{1,6})|\\.(toggle)\\(\\))\\s*\\}").firstObject;
+            NSString *key=action?Capture(tail,action,1):@"",*op=action?Capture(tail,action,2):@"";
+            NSInteger delta=action?[Capture(tail,action,3) integerValue]:0;BOOL toggle=action && Capture(tail,action,4).length;
+            [button addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){
+                id old=state[key];BOOL changed=NO;
+                if([old isKindOfClass:NSNumber.class]){
+                    if(toggle){state[key]=@(![old boolValue]);changed=YES;}
+                    else if(op.length){long long n=[old longLongValue];if(n>=-1000000000 && n<=1000000000){state[key]=@(n+([op isEqual:@"-"]?-delta:delta));changed=YES;}}
+                }
+                refresh();feedback.hidden=NO;feedback.text=changed?(russian?@"Состояние предпросмотра обновлено.":@"Preview state updated."):[NSString stringWithFormat:russian?@"Нажато: %@ (код не выполняется)":@"Tapped: %@ (code not executed)",value];
+            }] forControlEvents:UIControlEventTouchUpInside];control=button;
+        }else if([kind isEqual:@"TextField"]){
+            UITextField *field=[UITextField new];field.placeholder=value;field.borderStyle=UITextBorderStyleRoundedRect;
+            NSTextCheckingResult *binding=Matches(tail,@"^\\s*,\\s*text\\s*:\\s*\\$([A-Za-z_][A-Za-z0-9_]*)").firstObject;
+            NSString *key=binding?Capture(tail,binding,1):@"";
+            if([state[key] isKindOfClass:NSString.class]){field.text=state[key];[field addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){UITextField *sender=(UITextField *)a.sender;state[key]=sender.text ?: @"";refresh();}] forControlEvents:UIControlEventEditingChanged];}
+            control=field;
+        }else if([kind isEqual:@"Toggle"]){
+            UISwitch *toggleView=[UISwitch new];
+            NSTextCheckingResult *binding=Matches(tail,@"^\\s*,\\s*isOn\\s*:\\s*\\$([A-Za-z_][A-Za-z0-9_]*)").firstObject;
+            NSString *key=binding?Capture(tail,binding,1):@"";
+            if([state[key] isKindOfClass:NSNumber.class]){toggleView.on=[state[key] boolValue];[toggleView addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){UISwitch *sender=(UISwitch *)a.sender;state[key]=@(sender.on);refresh();}] forControlEvents:UIControlEventValueChanged];}
+            UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[Label(value,17,UIFontWeightRegular),toggleView]];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;control=row;
+        }else if([kind isEqual:@"Image"]){
+            UIImageView *image=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:value]];image.contentMode=UIViewContentModeScaleAspectFit;[image.heightAnchor constraintEqualToConstant:50].active=YES;control=image;
+        }else{UILabel *label=Label(value,17,UIFontWeightRegular);[labels addObject:@{@"label":label,@"literal":literal}];control=label;}
         [stack addArrangedSubview:control];count++;
     }
     if(!count)[stack addArrangedSubview:Label(russian?@"Нет поддерживаемых литеральных SwiftUI-элементов.":@"No supported literal SwiftUI elements.",16,UIFontWeightRegular)];

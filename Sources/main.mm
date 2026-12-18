@@ -155,10 +155,10 @@ static NSSet *SwiftPackageImports(NSDictionary *files,NSDictionary *packages,NSS
     }
     return imports;
 }
-static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL *sdk,BOOL checkOnly,NSDictionary *settings,NSMutableArray<NSURL *> *objects) {
+static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL *sdk,BOOL checkOnly,NSDictionary *settings,NSMutableArray<NSURL *> *objects,BOOL packagesOnly=NO) {
     NSDictionary *packages=settings[@"swiftPackages"];
     if(!SwiftPackagesValid(packages))return @"FAIL: Invalid or oversized local Swift packages.";
-    if(!packages.count)return CompileSwiftSources(sources,dir,sdk,checkOnly,settings);
+    if(!packages.count)return packagesOnly?@"PASS: No local dependencies.":CompileSwiftSources(sources,dir,sdk,checkOnly,settings);
     NSFileManager *fm=NSFileManager.defaultManager;NSURL *root=[dir URLByAppendingPathComponent:@"SwiftPackagesBuild" isDirectory:YES];
     [fm removeItemAtURL:root error:nullptr];
     NSURL *modules=[root URLByAppendingPathComponent:@"Modules" isDirectory:YES];
@@ -181,6 +181,7 @@ static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL
         }
         if(!progress)return @"FAIL: Cyclic local Swift package imports.";
     }
+    if(packagesOnly)return [@"PASS: Local package modules prepared." stringByAppendingString:log];
     NSString *app=CompileSwiftSources(sources,dir,sdk,checkOnly,settings,@"Demo",modules,NO);
     return [app stringByAppendingString:log];
 }
@@ -1254,7 +1255,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)importSwiftArchive:(NSURL *)url;
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
-- (void)swiftSemanticRequest:(BOOL)completion;
+- (void)swiftSemanticRequest:(NSInteger)kind;
+- (void)searchCodeLexical:(BOOL)definition;
 - (void)showSwiftPackages;
 - (void)importSwiftPackage:(NSURL *)url;
 @property (nonatomic, strong) NSURLSession *sdkSession;
@@ -2092,7 +2094,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.previewTitle.text=L(@"Live source preview");self.previewNote.text=L(@"Interactive preview · simulated actions, no user-code execution.");
     [self.previewHost endEditing:YES];
     for(UIView *child in [self.previewHost.subviews copy]) [child removeFromSuperview];
-    UIView *content=self.activeMode==7?CreateSwiftSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI()):CreateSourcePreview(self.editor.text ?: @"",self.previewDark,RussianUI());
+    NSString *previewSource=self.editor.text ?: @"";
+    if(self.activeMode==7 && [previewSource rangeOfString:@"var body: some View"].location==NSNotFound){
+        for(NSString *name in [[self swiftFiles].allKeys sortedArrayUsingSelector:@selector(compare:)]){
+            NSString *candidate=[self swiftFiles][name];if([candidate rangeOfString:@"var body: some View"].location!=NSNotFound){previewSource=candidate;break;}
+        }
+    }
+    UIView *content=self.activeMode==7?CreateSwiftSourcePreview(previewSource,self.previewDark,RussianUI()):CreateSourcePreview(previewSource,self.previewDark,RussianUI());
     content.layer.cornerRadius=0;content.translatesAutoresizingMaskIntoConstraints=NO;[self.previewHost addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:self.previewHost.topAnchor],
@@ -4242,6 +4250,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (![formatted isEqualToString:v.text]) [self replaceEditorRange:NSMakeRange(0,v.text.length) withText:formatted view:v];
 }
 - (void)searchCode:(BOOL)definition {
+    if(definition && self.activeMode>=6 && [self.swiftFile.pathExtension isEqual:@"swift"] && HasIDETool(@"IPMLXDSourceKit") && SwiftSDKReady([self activeSwiftSDK])){[self swiftSemanticRequest:2];return;}
+    [self searchCodeLexical:definition];
+}
+- (void)searchCodeLexical:(BOOL)definition {
     UITextView *v=[self focusedCode]; NSString *selected=[self editorSymbol:v];
     EditorFlatMenu *prompt=[EditorFlatMenu alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:nil preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){ f.text=selected; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
@@ -4796,24 +4808,45 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
 }
-- (void)swiftSemanticRequest:(BOOL)completion {
+- (void)swiftSemanticRequest:(NSInteger)kind {
+    BOOL completion=kind==1,definition=kind==2;
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling || ![self.swiftFile.pathExtension isEqual:@"swift"])return;
     NSURL *sdk=[self activeSwiftSDK];
     if(!SwiftSDKReady(sdk) || !HasIDETool(@"IPMLXDSourceKit")){
-        if(completion)[self completeCode];else [self fileNotice:AIText(@"Для семантического анализа нужен модуль SourceKit и SDK.",@"Semantic analysis requires SourceKit and the SDK.")];return;
+        if(completion)[self completeCode];else if(definition)[self searchCodeLexical:YES];else [self fileNotice:AIText(@"Для семантического анализа нужен модуль SourceKit и SDK.",@"Semantic analysis requires SourceKit and the SDK.")];return;
     }
     UITextView *view=self.editor;NSString *body=[view.text copy],*file=[self.swiftFile copy];NSUInteger cursor=view.selectedRange.location;
-    if(cursor>body.length || view.selectedRange.length || view.markedTextRange)return;
+    if(cursor>body.length || (completion && view.selectedRange.length) || view.markedTextRange)return;
     [self captureSwiftEdit];NSDictionary *sources=[[self swiftFiles] copy],*settings=[self swiftSettings];NSInteger mode=self.activeMode;
     NSUInteger offset=[[body substringToIndex:cursor] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     [self hideCodeKeyboard:nil];[self setSDKBusy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
-            NSString *error=nil;NSDictionary *response=LocalSourceKit(sources,file,offset,sdk,settings,completion,&error);
+            NSString *error=nil;NSDictionary *response=nil;NSURL *work=nil,*modules=nil;
+            BOOL ready=YES;
+            if([settings[@"swiftPackages"] count]){
+                work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+                ready=[NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:nullptr];
+                if(ready){NSString *one=CompileSwiftWithPackages(nil,work,sdk,YES,settings,nil,YES);ready=[one hasPrefix:@"PASS:"];if(!ready)error=one;else modules=[work URLByAppendingPathComponent:@"SwiftPackagesBuild/Modules" isDirectory:YES];}
+            }
+            if(ready)response=LocalSourceKit(sources,file,offset,sdk,settings,completion,modules,&error);
+            if(work)[NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
             dispatch_async(dispatch_get_main_queue(),^{
                 [self setSDKBusy:NO];
                 if(self.activeMode!=mode || ![self.swiftFile isEqual:file] || ![self.editor.text isEqual:body])return;
-                if(!response){self.logView.text=error ?: @"SourceKit request failed.";if(completion)[self completeCode];else [self fileNotice:self.logView.text];return;}
+                if(!response){self.logView.text=error ?: @"SourceKit request failed.";if(completion)[self completeCode];else if(definition)[self searchCodeLexical:YES];else [self fileNotice:self.logView.text];return;}
+                if(definition){
+                    NSString *target=response[@"ipmlxd.localfile"];id off=response[@"key.offset"],len=response[@"key.length"];NSString *content=sources[target ?: @""];
+                    if(content && [off isKindOfClass:NSNumber.class] && [len isKindOfClass:NSNumber.class]){
+                        NSData *data=[content dataUsingEncoding:NSUTF8StringEncoding];NSUInteger start=[off unsignedIntegerValue],size=[len unsignedIntegerValue];
+                        if(start<=data.length && size<=data.length-start){
+                            NSString *before=[[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0,start)] encoding:NSUTF8StringEncoding];
+                            NSString *symbol=[[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(start,size)] encoding:NSUTF8StringEncoding];
+                            if(before && symbol){[self selectWorkspaceTab:0];[self showSwiftFile:target];[self jumpToRange:NSMakeRange(before.length,symbol.length) inView:self.editor];return;}
+                        }
+                    }
+                    [self searchCodeLexical:YES];return;
+                }
                 if(!completion){
                     NSData *json=[NSJSONSerialization dataWithJSONObject:response options:NSJSONWritingPrettyPrinted error:nullptr];
                     self.logView.text=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"SourceKit";
