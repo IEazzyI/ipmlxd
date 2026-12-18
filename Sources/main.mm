@@ -95,6 +95,11 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     }
     if(!swiftCount)return @"FAIL: No Swift source files.";
     if(sources[@"Bridging.h"])[args addObjectsFromArray:@[@"-import-objc-header",[inputDir URLByAppendingPathComponent:@"Bridging.h"].path,@"-Xcc",@"-I",@"-Xcc",inputDir.path]];
+    BOOL mixed=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"m"])mixed=YES;
+    if(mixed){
+        [args addObjectsFromArray:@[@"-emit-objc-header-path",[inputDir URLByAppendingPathComponent:@"Demo-Swift.h"].path]];
+        if(checkOnly){args[0]=@"-emit-module";[args addObjectsFromArray:@[@"-o",[dir URLByAppendingPathComponent:@"Demo.swiftmodule"].path]];}
+    }
     if(!checkOnly)[args addObjectsFromArray:@[@"-o",out.path]];
     const char *argv[96]={};if(args.count>96)return @"FAIL: Too many Swift arguments.";
     for(NSUInteger i=0;i<args.count;i++)argv[i]=[args[i] UTF8String];
@@ -4488,7 +4493,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode<6 || !self.editor.editable)return;
     BOOL access=[url startAccessingSecurityScopedResource];NSString *reason=nil;NSDictionary *project=ReadSwiftSourceZIP(url,&reason);if(access)[url stopAccessingSecurityScopedResource];
     if(!project){[self fileNotice:reason ?: L(@"Invalid or duplicate file")];return;}
-    UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Импорт Swift",@"Import Swift") message:AIText(@"Создать отдельный проект из исходников. Настройки целей и скрипты Xcode/SwiftPM не выполняются.",@"Create a separate source project. Xcode/SwiftPM target settings and scripts are not executed.") preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Импорт Swift",@"Import Swift") message:project[@"notes"] ?: AIText(@"Создать отдельный проект из исходников. Скрипты Xcode/SwiftPM не выполняются.",@"Create a separate source project. Xcode/SwiftPM scripts are not executed.") preferredStyle:UIAlertControllerStyleAlert];
     [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=@"ImportedSwift";}];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){

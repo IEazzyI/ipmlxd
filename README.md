@@ -70,3 +70,8 @@ In Finder, compress the entire project folder (including the .xcodeproj package 
 
 ## 0.4.5 — experimental mixed Swift / Objective-C compilation
 Swift workspaces accept flat .swift, .m and .h files, including a manually managed Bridging.h for importing Objective-C declarations into Swift. Type checking checks Swift and each Objective-C unit; IPA builds combine native Swift and Clang objects via LLD. This is a one-way bridge (no generated Swift-to-Objective-C header), not arbitrary mixed Xcode target compatibility. Object-only builds still produce the Swift object only. Device verification pending.
+
+## 0.4.6 — mixed-language generated headers and Swift Xcode target import
+- Swift mixed builds request Demo-Swift.h from the frontend, then compile Objective-C against the staged header. Mixed checks emit a temporary module/header instead of a native object. Compiler support and device behavior require validation.
+- Xcode source ZIP import uses the application target source membership (including simple synchronized groups), basic metadata, Swift language/optimization settings and a mapped bridging header. Source flattening, unsupported build phases, package dependencies and custom settings remain limitations. UIKit-only import is unchanged.
+- SwiftUI simulated buttons provide local feedback on taps; no arbitrary Swift code or action closure is executed. This is not Xcode dynamic previews.

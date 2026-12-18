@@ -268,13 +268,13 @@ static BOOL MapXcodeGroup(NSString *key, NSURL *parent, NSURL *base, NSDictionar
     }
     return YES;
 }
-static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *sources, NSMutableDictionary *origins, NSString **reason) {
+static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *sources, NSMutableDictionary *origins, NSString **reason, BOOL swift) {
     NSString *name=file.lastPathComponent;
     NSString *real=RealPath(file.path), *root=RealPath(base.path);
     NSNumber *regular=nil,*size=nil;
     [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
     [file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-    if (!ProjectFileNameValid(name) || !real || !root || !Inside(real,root) || !regular.boolValue || !size || size.unsignedLongLongValue>4*1024*1024)
+    if (!(ProjectFileNameValid(name) || (swift && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location!=NSNotFound)) || !real || !root || !Inside(real,root) || !regular.boolValue || !size || size.unsignedLongLongValue>4*1024*1024)
         return Fail(reason,[@"Missing, oversized or unsupported source: " stringByAppendingString:name ?: @"?"]);
     NSString *old=origins[name.lowercaseString];
     if (old) return [old isEqualToString:real] ? YES : Fail(reason,[@"Duplicate filename after flattening: " stringByAppendingString:name]);
@@ -284,7 +284,7 @@ static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *source
     origins[name.lowercaseString]=real; sources[name]=source;
     return YES;
 }
-static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
+static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) {
     NSURL *package=pbx.URLByDeletingLastPathComponent, *base=package.URLByDeletingLastPathComponent;
     NSData *data=[NSData dataWithContentsOfURL:pbx];
     id raw=data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nullptr error:nullptr] : nil;
@@ -317,10 +317,10 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
             NSString *bk=PString(buildID); NSDictionary *build=bk ? PDict(objects[bk]) : nil;
             NSString *ref=PString(build[@"fileRef"]);
             NSURL *url=ref ? paths[ref] : nil;
-            if (!url || ![@[@"m",@"mm"] containsObject:url.pathExtension]) {
+            if (!url || ![(swift?@[@"m",@"swift"]:@[@"m",@"mm"]) containsObject:url.pathExtension]) {
                 Fail(reason,@"Target contains unsupported or unresolved sources. Only Objective-C .m and Objective-C++ .mm are supported; Swift and standalone C/C++ targets are not imported."); return nil;
             }
-            if (!AddXcodeSource(url,base,sources,origins,reason)) return nil;
+            if (!AddXcodeSource(url,base,sources,origins,reason,swift)) return nil;
             if (PDict(build[@"settings"]).count) [notes addObject:@"Per-file compiler flags were not imported."];
         }
     }
@@ -338,8 +338,8 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
             NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
             if (!regular.boolValue) continue;
             NSString *ext=file.pathExtension.lowercaseString;
-            if ([@[@"m",@"mm",@"h",@"hpp"] containsObject:ext]) {
-                if (!AddXcodeSource(file,base,sources,origins,reason)) return nil;
+            if ([(swift?@[@"m",@"h",@"swift"]:@[@"m",@"mm",@"h",@"hpp"]) containsObject:ext]) {
+                if (!AddXcodeSource(file,base,sources,origins,reason,swift)) return nil;
             } else if ([@[@"swift",@"c",@"cc",@"cpp",@"cxx",@"s",@"metal"] containsObject:ext]) {
                 Fail(reason,@"Synchronized target contains an unsupported source language."); return nil;
             }
@@ -349,9 +349,10 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
     // along, but never import arbitrary external source or execute any scripts.
     for (NSString *key in paths) {
         NSURL *file=paths[key];
-        if ([@[@"h",@"hpp"] containsObject:file.pathExtension] && !AddXcodeSource(file,base,sources,origins,reason)) return nil;
+        if ([(swift?@[@"h"]:@[@"h",@"hpp"]) containsObject:file.pathExtension] && !AddXcodeSource(file,base,sources,origins,reason,swift)) return nil;
     }
-    if (!sources[@"main.m"]) { Fail(reason,@"A target main.m is required by ipmlxd."); return nil; }
+    BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
+    if ((!swift && !sources[@"main.m"]) || (swift && !hasSwift)) { Fail(reason,swift?@"The application target has no Swift files.":@"A target main.m is required by ipmlxd."); return nil; }
     [notes addObject:@"Folders are flattened; update path-based #import directives if necessary."];
     NSMutableDictionary *buildSettings=[NSMutableDictionary dictionary];
     for (NSDictionary *owner in @[root,target]) {
@@ -398,6 +399,21 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason) {
             else [notes addObject:[NSString stringWithFormat:@"Unresolved %@; ipmlxd default used.",keys[key]]];
         }
     }
+    if(swift){
+        if(sources.count>31){Fail(reason,@"Maximum 31 imported source files.");return nil;}
+        NSUInteger total=0;for(NSString *name in sources){NSUInteger size=[sources[name] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];if(size>2*1024*1024 || (total+=size)>8*1024*1024){Fail(reason,@"Swift source limit exceeded.");return nil;}}
+        NSString *bridge=PString(buildSettings[@"SWIFT_OBJC_BRIDGING_HEADER"]);
+        if(bridge.length){
+            NSString *name=bridge.lastPathComponent;
+            if(!sources[name] || (sources[@"Bridging.h"] && ![name isEqual:@"Bridging.h"])){Fail(reason,@"Bridging header could not be mapped.");return nil;}
+            sources[@"Bridging.h"]=sources[name];
+        }
+        if(!sources[@"App.swift"]){for(NSString *name in sources)if([name caseInsensitiveCompare:@"App.swift"]==NSOrderedSame){Fail(reason,@"Rename app.swift to App.swift.");return nil;}sources[@"App.swift"]=@"// Imported Swift application\n";}
+        NSString *language=PString(buildSettings[@"SWIFT_VERSION"]);if([language hasPrefix:@"5"])settings[@"language"]=@"5";else if([language hasPrefix:@"6"])settings[@"language"]=@"6";
+        settings[@"ipa"]=@YES;
+        NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
+        if(sources.count>32){Fail(reason,@"Maximum 32 files.");return nil;}
+    }
     return @{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]};
 }
 NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
@@ -413,7 +429,7 @@ NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
                 if (regular.boolValue) [projects addObject:file];
             }
         }
-        if (projects.count==1) result=ReadXcodeProject(projects.firstObject,reason);
+        if (projects.count==1) result=ReadXcodeProject(projects.firstObject,reason,NO);
         else Fail(reason,@"ZIP must contain exactly one .xcodeproj with project.pbxproj and its source folder.");
     }
     [fm removeItemAtURL:stage error:nullptr];
@@ -438,6 +454,10 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
     if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]){Fail(reason,@"Cannot create Swift staging directory.");return nil;}
     NSDictionary *result=nil;
     if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
+        NSMutableArray *projects=[NSMutableArray array];
+        for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil])
+            if([file.lastPathComponent isEqual:@"project.pbxproj"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"xcodeproj"])[projects addObject:file];
+        if(projects.count){result=projects.count==1?ReadXcodeProject(projects.firstObject,reason,YES):nil;if(projects.count!=1)Fail(reason,@"Expected one Xcode project.");[fm removeItemAtURL:stage error:nullptr];return result;}
         NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;BOOL valid=YES;
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             NSString *name=file.lastPathComponent;
