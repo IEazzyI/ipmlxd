@@ -60,8 +60,13 @@ public:
             auto *str=results[i].CreateCodeCompletionString(S,context,getAllocator(),info,true);
             if(!str || !str->getTypedText())continue;
             NSString *word=LabString(str->getTypedText());if(!word.length || (prefix.length && ![word hasPrefix:prefix]))continue;
-            NSString *signature=LabString(str->getAsString());
-            for(NSString *marker in @[@"[#",@"#]",@"<#",@"#>",@"{#", @"#}"])signature=[signature stringByReplacingOccurrencesOfString:marker withString:@""];
+            NSMutableString *call=[NSMutableString string];NSString *resultType=@"";
+            for(const auto &chunk:*str){
+                if(chunk.Kind==clang::CodeCompletionString::CK_ResultType){resultType=LabString(chunk.Text);continue;}
+                if(chunk.Kind==clang::CodeCompletionString::CK_Informative || chunk.Kind==clang::CodeCompletionString::CK_Optional)continue;
+                if(chunk.Text)[call appendString:LabString(chunk.Text)];
+            }
+            NSString *signature=resultType.length?[NSString stringWithFormat:@"%@ — %@",call.length?call:word,resultType]:(call.length?call:word);
             NSString *doc=str->getBriefComment()?LabString(str->getBriefComment()):@"";
             [rows addObject:@{@"word":word,@"signature":signature,@"documentation":doc,@"priority":@(results[i].Priority)}];
         }

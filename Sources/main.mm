@@ -53,7 +53,7 @@ static BOOL SwiftCompilerPresent(void) {
 static BOOL SwiftSDKReady(NSURL *sdk) {
     return SDKIsValid(sdk) && [NSFileManager.defaultManager fileExistsAtPath:[sdk.path stringByAppendingPathComponent:@"usr/lib/swift/Swift.swiftmodule"]];
 }
-static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk) {
+static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk, BOOL checkOnly) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
     if (!SwiftSDKReady(sdk)) return @"FAIL: Import a matching iPhoneOS SDK with Swift modules (Xcode 27.2 / Swift 6.4.2).";
     static void *handle=nullptr;
@@ -70,17 +70,18 @@ static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk) {
     NSURL *log=[dir URLByAppendingPathComponent:@"swift-frontend.log"];
     NSURL *cache=[dir URLByAppendingPathComponent:@"SwiftModuleCache" isDirectory:YES];
     NSURL *resources=[NSBundle.mainBundle URLForResource:@"SwiftResources" withExtension:nil];
-    [fm removeItemAtURL:out error:nullptr]; [fm removeItemAtURL:log error:nullptr];
+    if(!checkOnly)[fm removeItemAtURL:out error:nullptr]; [fm removeItemAtURL:log error:nullptr];
     if (!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
         ![source writeToURL:input atomically:YES encoding:NSUTF8StringEncoding error:nullptr])
         return @"FAIL: Cannot stage Swift sources or resources.";
     NSString *swiftModules=[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"];
-    const char *args[]={"-emit-object","-parse-as-library","-module-name","Demo","-target","arm64-apple-ios17.0",
+    const char *args[]={checkOnly?"-typecheck":"-emit-object","-parse-as-library","-module-name","Demo","-target","arm64-apple-ios17.0",
         "-sdk",sdk.fileSystemRepresentation,"-resource-dir",resources.fileSystemRepresentation,
         "-I",swiftModules.fileSystemRepresentation,"-module-cache-path",cache.fileSystemRepresentation,
         input.fileSystemRepresentation,"-o",out.fileSystemRepresentation};
-    int rc=frontend(sizeof(args)/sizeof(args[0]),args,log.fileSystemRepresentation);
+    int rc=frontend(sizeof(args)/sizeof(args[0])-(checkOnly?2:0),args,log.fileSystemRepresentation);
     NSString *diagnostics=[NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:nullptr] ?: @"";
+    if(checkOnly)return [NSString stringWithFormat:rc==0?@"PASS: Swift type checking.\n%@":@"FAIL: Swift type checking.\n%@",diagnostics];
     NSData *data=rc==0 ? [NSData dataWithContentsOfURL:out] : nil;
     struct mach_header_64 h={};
     if (data.length>=sizeof(h)) [data getBytes:&h length:sizeof(h)];
@@ -421,6 +422,12 @@ static NSString *L(NSString *english) {
 }
 
 // TextKit 1 gutter. Wrapped fragments retain their logical source line number.
+static NSComparisonResult EditorAlphabetical(NSString *a,NSString *b) {
+    if([a hasPrefix:@"✓ "])a=[a substringFromIndex:2];
+    if([b hasPrefix:@"✓ "])b=[b substringFromIndex:2];
+    NSLocale *locale=[NSLocale localeWithLocaleIdentifier:RussianUI()?@"ru_RU":@"en_US"];
+    return [a compare:b options:NSCaseInsensitiveSearch|NSNumericSearch range:NSMakeRange(0,a.length) locale:locale];
+}
 @interface EditorFlatAction : NSObject
 @property(nonatomic,copy) NSString *title;
 @property(nonatomic,copy) NSString *symbol;
@@ -441,6 +448,8 @@ static NSString *L(NSString *english) {
 @property(nonatomic,copy) NSString *message;
 @property(nonatomic,strong) NSMutableArray<EditorFlatAction *> *actions;
 @property(nonatomic,strong) NSMutableArray<UITextField *> *textFields;
+@property(nonatomic) BOOL alphabetize;
+@property(nonatomic) BOOL collapsibleSections;
 + (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style;
 - (void)addAction:(EditorFlatAction *)action;
 - (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler;
@@ -472,19 +481,40 @@ static NSString *L(NSString *english) {
     [NSLayoutConstraint activateConstraints:@[center,width,height,[panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:20],[panel.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-20],[panel.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-12],[panel.heightAnchor constraintGreaterThanOrEqualToConstant:100],[scroll.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-16],[scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],[scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
     for(NSString *value in @[self.heading ?: @"",self.message ?: @""]){if(!value.length)continue;UILabel *l=[UILabel new];l.numberOfLines=0;l.text=value;BOOL heading=value==self.heading;l.font=heading?[UIFont boldSystemFontOfSize:20]:[UIFont systemFontOfSize:14];l.textColor=heading?UIColor.whiteColor:[UIColor colorWithWhite:0.72 alpha:1];[stack addArrangedSubview:l];}
     for(UITextField *f in self.textFields){[stack addArrangedSubview:f];[f.heightAnchor constraintEqualToConstant:44].active=YES;}
+    if(self.alphabetize && !self.collapsibleSections){
+        [self.actions sortUsingComparator:^NSComparisonResult(EditorFlatAction *a,EditorFlatAction *b){
+            if(a.style==UIAlertActionStyleCancel || b.style==UIAlertActionStyleCancel){
+                if(a.style==b.style)return NSOrderedSame;
+                return a.style==UIAlertActionStyleCancel?NSOrderedDescending:NSOrderedAscending;
+            }
+            return EditorAlphabetical(a.title,b.title);
+        }];
+    }
     NSInteger index=0;
+    UIStackView *destination=stack;
     for(EditorFlatAction *a in self.actions){
         NSInteger tag=index++;
-        if(a.section){UILabel *section=[UILabel new];section.text=a.title;section.font=[UIFont boldSystemFontOfSize:12];section.textColor=[UIColor colorWithWhite:0.68 alpha:1];[stack addArrangedSubview:section];continue;}
+        if(a.section){
+            if(self.collapsibleSections){
+                UIButton *header=[UIButton buttonWithType:UIButtonTypeSystem];
+                UIButtonConfiguration *cfg=[UIButtonConfiguration plainButtonConfiguration];cfg.title=a.title;cfg.image=[UIImage systemImageNamed:@"chevron.right"];cfg.imagePadding=10;cfg.baseForegroundColor=UIColor.whiteColor;cfg.titleAlignment=UIButtonConfigurationTitleAlignmentLeading;header.configuration=cfg;header.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+                [header.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;[stack addArrangedSubview:header];
+                UIStackView *group=[UIStackView new];group.axis=UILayoutConstraintAxisVertical;group.spacing=6;group.hidden=YES;[stack addArrangedSubview:group];destination=group;
+                __weak UIStackView *weakGroup=group;__weak UIButton *weakHeader=header;
+                [header addAction:[UIAction actionWithTitle:@"" handler:^(__kindof UIAction *action){UIStackView *g=weakGroup;UIButton *h=weakHeader;if(!g||!h)return;g.hidden=!g.hidden;UIButtonConfiguration *c=h.configuration;c.image=[UIImage systemImageNamed:g.hidden?@"chevron.right":@"chevron.down"];h.configuration=c;h.accessibilityValue=g.hidden?AIText(@"Свёрнуто",@"Collapsed"):AIText(@"Раскрыто",@"Expanded");}] forControlEvents:UIControlEventTouchUpInside];
+            }else{UILabel *section=[UILabel new];section.text=a.title;section.font=[UIFont boldSystemFontOfSize:12];section.textColor=[UIColor colorWithWhite:0.68 alpha:1];[stack addArrangedSubview:section];}
+            continue;
+        }
+        if(a.style==UIAlertActionStyleCancel)destination=stack;
         UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=tag;b.enabled=!a.disabled;b.backgroundColor=[UIColor colorWithRed:0.15 green:0.16 blue:0.22 alpha:1];b.layer.cornerRadius=9;
-        UILabel *label=[UILabel new];label.text=a.title;label.numberOfLines=0;label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.textColor=a.disabled?UIColor.grayColor:(a.style==UIAlertActionStyleDestructive?UIColor.systemRedColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor));
+        UILabel *label=[UILabel new];label.text=a.title;label.numberOfLines=0;label.lineBreakMode=NSLineBreakByWordWrapping;[label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];[label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];label.textColor=a.disabled?UIColor.grayColor:(a.style==UIAlertActionStyleDestructive?UIColor.systemRedColor:(a.style==UIAlertActionStyleCancel?[UIColor colorWithRed:0.72 green:0.65 blue:1 alpha:1]:UIColor.whiteColor));
         UILabel *hint=[UILabel new];hint.text=a.hint;hint.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];hint.textColor=UIColor.lightGrayColor;[hint setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];hint.hidden=!a.hint.length;
         NSMutableArray<UIView *> *items=[NSMutableArray array];
         if(a.symbol.length){UIImageView *glyph=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:a.symbol]];glyph.tintColor=[a.symbol isEqualToString:@"folder.fill"]?UIColor.systemYellowColor:UIColor.lightGrayColor;glyph.contentMode=UIViewContentModeScaleAspectFit;[glyph.widthAnchor constraintEqualToConstant:22].active=YES;[glyph.heightAnchor constraintEqualToConstant:22].active=YES;[items addObject:glyph];}
         [items addObjectsFromArray:@[label,hint]];
         UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:items];row.axis=UILayoutConstraintAxisHorizontal;row.spacing=8;row.alignment=UIStackViewAlignmentCenter;row.userInteractionEnabled=NO;row.translatesAutoresizingMaskIntoConstraints=NO;[b addSubview:row];
         [NSLayoutConstraint activateConstraints:@[[row.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:12],[row.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-12],[row.topAnchor constraintEqualToAnchor:b.topAnchor constant:10],[row.bottomAnchor constraintEqualToAnchor:b.bottomAnchor constant:-10],[b.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
-        b.accessibilityLabel=a.title;[b addTarget:self action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:b];
+        b.accessibilityLabel=a.title;[b addTarget:self action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];[destination addArrangedSubview:b];
     }
 }
 @end
@@ -1189,7 +1219,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [v.accessoryUndo addTarget:self action:@selector(undoCode:) forControlEvents:UIControlEventTouchUpInside];
     [v.accessoryRedo addTarget:self action:@selector(redoCode:) forControlEvents:UIControlEventTouchUpInside];
     v.accessoryUndo.enabled=NO; v.accessoryRedo.enabled=NO;
-    UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[v.commandButton,v.accessoryUndo,v.accessoryRedo,v.suggestionButton,v.hideKeyboardButton]];
+    UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[v.hideKeyboardButton]];
     bar.axis=UILayoutConstraintAxisHorizontal; bar.alignment=UIStackViewAlignmentFill; bar.spacing=4;
     bar.translatesAutoresizingMaskIntoConstraints=NO; [accessory addSubview:bar];
     [NSLayoutConstraint activateConstraints:@[
@@ -1197,10 +1227,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [bar.trailingAnchor constraintEqualToAnchor:accessory.trailingAnchor constant:-6],
         [bar.topAnchor constraintEqualToAnchor:accessory.topAnchor constant:36],
         [bar.bottomAnchor constraintEqualToAnchor:accessory.bottomAnchor],
-        [v.commandButton.widthAnchor constraintEqualToConstant:40],
-        [v.accessoryUndo.widthAnchor constraintEqualToConstant:40],
-        [v.accessoryRedo.widthAnchor constraintEqualToConstant:40],
-        [v.hideKeyboardButton.widthAnchor constraintEqualToConstant:48]
+        [bar.heightAnchor constraintGreaterThanOrEqualToConstant:40]
     ]];
     [v.suggestionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *symbols=[UIStackView new]; symbols.axis=UILayoutConstraintAxisHorizontal; symbols.distribution=UIStackViewDistributionFillEqually;
@@ -1386,26 +1413,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(action==NSSelectorFromString(spec[@"action"])) return [self keyboardActionAvailable:action];
     return [super canPerformAction:action withSender:sender];
 }
-- (void)showEditorCommands:(id)sender {
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Keyboard shortcuts") message:nil preferredStyle:UIAlertControllerStyleAlert];
-    NSArray *names=@[@"Navigation",@"Editing",@"Project and build"];
-    __weak Lab *weak=self;
-    for(NSUInteger i=0;i<names.count;i++){
-        EditorFlatAction *section=[EditorFlatAction actionWithTitle:L(names[i]) style:UIAlertActionStyleDefault handler:nil];section.section=YES;[menu addAction:section];
-        for(NSDictionary *spec in [self keyboardCommandSpecs]){
-            if([spec[@"group"] unsignedIntegerValue]!=i)continue;
-            SEL action=NSSelectorFromString(spec[@"action"]);
-            EditorFlatAction *item=[EditorFlatAction actionWithTitle:L(spec[@"title"]) style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){Lab *strong=weak;if([strong keyboardActionAvailable:action])[UIApplication.sharedApplication sendAction:action to:strong from:nil forEvent:nil];}];item.hint=spec[@"hint"];item.disabled=![self keyboardActionAvailable:action];[menu addAction:item];
-        }
-        if(i==1){
-            [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak renameEditorSymbol];}]];
-            [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Свернуть / развернуть код",@"Fold / expand code") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak foldSelection];}]];
-        }
-    }
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Tools") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak showEditorTools:nil];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:menu animated:YES completion:nil];
-}
+- (void)showEditorCommands:(id)sender { [self showEditorTools:nil]; }
 - (void)refreshKeyboardMenus {}
 - (void)togglePersistentEditorPanel:(id)sender {
     BOOL hidden=![[NSUserDefaults standardUserDefaults] boolForKey:@"IDEEditorPanelHidden"];
@@ -1439,7 +1447,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)kRedo:(id)sender { if([self keyboardActionAvailable:_cmd]) [self redoCode:self.redoButton]; }
 - (void)kFormat:(id)sender { if([self keyboardActionAvailable:_cmd]) [self formatCode]; }
 - (void)kComment:(id)sender { if([self keyboardActionAvailable:_cmd]) [self toggleLineComment]; }
-- (void)kComplete:(id)sender { if([self keyboardActionAvailable:_cmd]) [self completeCode]; }
+- (void)kComplete:(id)sender { if([self keyboardActionAvailable:_cmd]) [self unifiedCompletion]; }
 - (void)kBuild:(id)sender { if([self keyboardActionAvailable:_cmd]) [self run:self.runButton]; }
 - (void)kIssues:(id)sender { if([self keyboardActionAvailable:_cmd]) [self showIssues]; }
 - (void)kProjects:(id)sender { if([self keyboardActionAvailable:_cmd]) { [self hideCodeKeyboard:nil]; [self projects:self.projectsButton]; } }
@@ -2277,7 +2285,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     __weak UISwitch *weakToggle=toggle;
     [toggle addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){handler(weakToggle.on);}] forControlEvents:UIControlEventValueChanged];
     UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[label,toggle]];
-    row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.alignment=UIStackViewAlignmentCenter;row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=10;row.layoutMarginsRelativeArrangement=YES;row.layoutMargins=UIEdgeInsetsMake(8,12,8,12);
+    row.axis=UILayoutConstraintAxisHorizontal;row.spacing=12;row.alignment=UIStackViewAlignmentCenter;row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=10;row.layoutMarginsRelativeArrangement=YES;row.layoutMargins=UIEdgeInsetsMake(8,12,8,12);row.accessibilityLabel=L(title);
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:49].active=YES;[self.preferencesRows addArrangedSubview:row];
 }
 - (void)chooseEditorFont {
@@ -2440,6 +2448,22 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:prompt animated:YES completion:nil];
 }
 
+- (void)sortPreferenceSections {
+    NSArray<UIView *> *rows=[self.preferencesRows.arrangedSubviews copy];if(rows.count<2)return;
+    NSMutableArray *sections=[NSMutableArray array];NSMutableArray *current=nil;
+    for(NSUInteger i=1;i<rows.count;i++){
+        UIView *row=rows[i];
+        if([row isKindOfClass:UILabel.class]){current=[NSMutableArray arrayWithObject:row];[sections addObject:current];}
+        else if(current)[current addObject:row];
+    }
+    [sections sortUsingComparator:^NSComparisonResult(NSArray *a,NSArray *b){return EditorAlphabetical([(UILabel *)a.firstObject text],[(UILabel *)b.firstObject text]);}];
+    for(NSUInteger i=1;i<rows.count;i++){[self.preferencesRows removeArrangedSubview:rows[i]];[rows[i] removeFromSuperview];}
+    for(NSArray *section in sections){
+        [self.preferencesRows addArrangedSubview:section.firstObject];
+        NSArray *items=[[section subarrayWithRange:NSMakeRange(1,section.count-1)] sortedArrayUsingComparator:^NSComparisonResult(UIView *a,UIView *b){return EditorAlphabetical(a.accessibilityLabel ?: @"",b.accessibilityLabel ?: @"");}];
+        for(UIView *item in items)[self.preferencesRows addArrangedSubview:item];
+    }
+}
 - (void)reloadPreferences {
     if(!self.preferencesRows)return;
     [self clearWorkspaceRows:self.preferencesRows];__weak Lab *weak=self;
@@ -2479,6 +2503,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         Lab *s=weak;UIAlertController *info=[UIAlertController alertControllerWithTitle:@"ipmlxd" message:[NSString stringWithFormat:@"%@ %@\nClang / LLVM / Swift\nUIKit → IPA",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],L(@"Mobile IDE")] preferredStyle:UIAlertControllerStyleAlert];
         [info addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:info animated:YES completion:nil];
     }];
+    [self sortPreferenceSections];
 }
 - (void)quickBuildTapped:(UIButton *)sender { [self run:self.runButton]; }
 - (void)refreshSignBuildButton {
@@ -2499,16 +2524,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         UIAction *action=[UIAction actionWithTitle:L(title) image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(__kindof UIAction *a){Lab *strong=weak; if(strong) handler(strong);}];
         action.attributes=(UIMenuElementAttributes)((enabled ? 0 : UIMenuElementAttributesDisabled)|(destructive ? UIMenuElementAttributesDestructive : 0)); return action;
     };
-    NSArray *editActions=@[
-        item(@"Find / replace",@"magnifyingglass",editing,NO,^(Lab *s){[s selectWorkspaceTab:0];[s findFocusedCode:YES];}),
-        item(@"Undo",@"arrow.uturn.backward",editing && [self focusedCode].undoManager.canUndo,NO,^(Lab *s){[s undoCode:s.undoButton];}),
-        item(@"Redo",@"arrow.uturn.forward",editing && [self focusedCode].undoManager.canRedo,NO,^(Lab *s){[s redoCode:s.redoButton];}),
-        item(@"Tools",@"wrench.and.screwdriver",editing,NO,^(Lab *s){[s showEditorTools:s.overflowButton];}),
-        item(self.fullEditor ? @"Exit full screen" : @"Full screen",@"arrow.up.left.and.arrow.down.right",YES,NO,^(Lab *s){[s toggleFullEditor:s.fullButton];})
-    ];
+    NSArray *editActions=@[item(@"Editor",@"chevron.left.forwardslash.chevron.right",editing,NO,^(Lab *s){[s selectWorkspaceTab:0];})];
     NSArray *buildActions=@[
         item(@"Build history",@"clock.arrow.circlepath",YES,NO,^(Lab *s){[s showHistory:s.overflowButton];}),
-        item(@"Issues",@"exclamationmark.triangle",YES,NO,^(Lab *s){[s showIssues];}),
         item(@"Export",@"square.and.arrow.up",self.exportButton.enabled,NO,^(Lab *s){[s shareFiles:s.overflowButton];})
     ];
     self.overflowButton.menu=[UIMenu menuWithTitle:L(@"More actions") children:@[
@@ -2815,7 +2833,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.findHelperButton setTitle:L(@"Find helper") forState:UIControlStateNormal];
     [self.findHelperButton addTarget:self action:@selector(findCode:) forControlEvents:UIControlEventTouchUpInside];
     self.findHelperButton.hidden = YES;
-    UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton,self.findButton,self.findHelperButton]];
+    UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[self.sdkButton]];
     tools.axis = UILayoutConstraintAxisHorizontal; tools.distribution = UIStackViewDistributionFillEqually; tools.spacing=6;
     self.navigationTools=tools;
     [self.projectsButton setImage:[UIImage systemImageNamed:@"folder"] forState:UIControlStateNormal];
@@ -2831,7 +2849,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.historyButton addTarget:self action:@selector(showHistory:) forControlEvents:UIControlEventTouchUpInside];
     self.toolsButton=[UIButton buttonWithType:UIButtonTypeSystem]; [self.toolsButton setTitle:L(@"Tools") forState:UIControlStateNormal];
     [self.toolsButton addTarget:self action:@selector(showEditorTools:) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[self.undoButton,self.redoButton,self.historyButton,self.toolsButton]];
+    UIStackView *editTools=[[UIStackView alloc] initWithArrangedSubviews:@[]];
     editTools.axis=UILayoutConstraintAxisHorizontal; editTools.distribution=UIStackViewDistributionFillEqually; editTools.spacing=6;
     self.editingTools=editTools;
     [self.historyButton setImage:[UIImage systemImageNamed:@"clock.arrow.circlepath"] forState:UIControlStateNormal];
@@ -3131,7 +3149,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSString *stem = mode == 1 ? @"output-c" : mode == 2 ? @"output-cpp17" : @"output-cpp20";
-            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : mode>=6 ? CompileSwiftSource(source,dir,sdk) : CompileSource(source,dir,mode,stem);
+            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : mode>=6 ? CompileSwiftSource(source,dir,sdk,NO) : CompileSource(source,dir,mode,stem);
             NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : mode>=6 ? @[@"output-swift.o",@"swift-frontend.log"] : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
             NSMutableArray<NSURL *> *files = [NSMutableArray array];
             if ([result hasPrefix:@"PASS:"]) {
@@ -3880,9 +3898,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     for (NSUInteger i=0;i<keys.count;i++) {
         [form addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=labels[i]; field.text=self.projectSettings[keys[i]]; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     }
-    [form addAction:[UIAlertAction actionWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self showObjectiveCOptions];}]];
-    [form addAction:[UIAlertAction actionWithTitle:L(@"Build configuration") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showConfiguration]; }]];
-    [form addAction:[UIAlertAction actionWithTitle:L(@"Frameworks") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showFrameworks]; }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Resources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self showResources]; }]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"App icon") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self showIconMenu];
@@ -3996,6 +4011,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (start==end || end-start>80) return @[];
     NSString *prefix=[text substringWithRange:NSMakeRange(start,end-start)];
     NSMutableSet *words=[NSMutableSet setWithArray:@[@"int",@"void",@"return",@"const",@"struct",@"class",@"if",@"else",@"for",@"while",@"static",@"NSString",@"NSInteger",@"NSArray",@"NSDictionary",@"UIView",@"UILabel",@"UIButton",@"UIViewController",@"import",@"func",@"let",@"var",@"public",@"private",@"some",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
+    if(self.activeMode>=6)words=[NSMutableSet setWithArray:@[@"actor",@"async",@"await",@"associatedtype",@"catch",@"class",@"defer",@"do",@"enum",@"extension",@"false",@"func",@"guard",@"if",@"import",@"init",@"internal",@"let",@"nil",@"nonisolated",@"private",@"protocol",@"public",@"return",@"some",@"static",@"struct",@"switch",@"throw",@"throws",@"true",@"typealias",@"var",@"where",@"while",@"Int",@"String",@"Bool",@"Array",@"Dictionary",@"Optional",@"Task",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
     NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"\\b[A-Za-z_][A-Za-z0-9_]{1,79}\\b" options:0 error:nullptr];
     NSArray *texts=self.activeMode==5 ? [@[text] arrayByAddingObjectsFromArray:self.projectSources.allValues] : @[text];
     NSUInteger budget=160000;
@@ -4313,29 +4329,81 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     });
 }
+- (void)checkSwift {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    NSURL *sdk=[self activeSwiftSDK];if(!SwiftCompilerPresent() || !SwiftSDKReady(sdk)){[self fileNotice:L(@"Swift SDK required. Select a compatible SDK.")];return;}
+    NSString *source=[self.editor.text copy];NSInteger mode=self.activeMode;
+    [self hideCodeKeyboard:nil];[self setSDKBusy:YES];self.logView.text=AIText(@"Проверка Swift без сборки…",@"Checking Swift without building…");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"SwiftCheck-" stringByAppendingString:NSUUID.UUID.UUIDString]] isDirectory:YES];
+            NSError *error=nil;NSString *result;
+            if([NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:&error])result=CompileSwiftSource(source,work,sdk,YES);
+            else result=[@"FAIL: " stringByAppendingString:error.localizedDescription ?: @"Cannot create check directory."];
+            [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self setSDKBusy:NO];self.logView.text=result;
+                if(self.activeMode==mode && [self.editor.text isEqualToString:source]){self.buildIssues=[self issuesFromLog:result];[self highlight:self.editor];}
+                [self fileNotice:[result hasPrefix:@"PASS:"]?AIText(@"Swift: проверка пройдена.",@"Swift: check passed."):AIText(@"Swift: проверка не пройдена. Откройте ошибки сборки или журнал.",@"Swift: check failed. Open issues or the build log.")];
+            });
+        }
+    });
+}
 - (void)showEditorTools:(UIButton *)sender {
-    if (!self.editor.editable) return;
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    if(self.activeMode==5){
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Проверить Objective-C",@"Check Objective-C") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self checkObjectiveC];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Дополнение Clang (семантика)",@"Clang semantic completion") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self selectWorkspaceTab:0];[self semanticObjectiveCCompletion];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Символы и объявления AST",@"AST symbols and declarations") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCSymbols];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать локальную переменную (AST)",@"Rename local variable (AST)") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self selectWorkspaceTab:0];[self renameLocalObjectiveCVariable];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:@"Clang Fix-it" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCFixits];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Документация / заголовки SDK",@"SDK documentation / headers") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSDKHeaders];}]];
-        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCOptions];}]];
-        for(NSString *other in [self counterpartFiles:self.currentFile])[menu addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ %@",AIText(@"Открыть",@"Open"),other] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self openSourceFromNavigator:other];}]];
+    if(!self.editor.editable || self.sdkInstalling)return;
+    if(self.workspaceTab!=0)[self selectWorkspaceTab:0];
+    if(self.workspaceTab!=0)return;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Tools") message:nil preferredStyle:UIAlertControllerStyleAlert];menu.collapsibleSections=YES;
+    NSMutableDictionary<NSString *,NSMutableArray<EditorFlatAction *> *> *groups=[NSMutableDictionary dictionary];
+    NSString *analysis=AIText(@"Анализ кода",@"Code analysis"),*compile=AIText(@"Компиляция",@"Compilation"),*navigation=AIText(@"Навигация",@"Navigation"),*search=AIText(@"Поиск",@"Search"),*editing=AIText(@"Редактирование",@"Editing");
+    void (^add)(NSString *,NSString *,NSString *,BOOL,void(^)(void))=^(NSString *group,NSString *title,NSString *hint,BOOL enabled,void(^handler)(void)){
+        EditorFlatAction *a=[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *item){if(handler)handler();}];a.hint=hint;a.disabled=!enabled;
+        if(!groups[group])groups[group]=[NSMutableArray array];[groups[group] addObject:a];
+    };
+    BOOL objc=self.activeMode==5,swift=self.activeMode>=6;
+    if(objc){
+        add(analysis,AIText(@"Документация SDK",@"SDK documentation"),nil,YES,^{[self showSDKHeaders];});
+        add(analysis,AIText(@"Проверка Objective-C",@"Check Objective-C"),nil,YES,^{[self checkObjectiveC];});
+        add(analysis,AIText(@"Символы и объявления AST",@"AST symbols and declarations"),nil,YES,^{[self showObjectiveCSymbols];});
+        add(editing,AIText(@"Исправление ошибок Clang Fix-it",@"Clang Fix-it"),nil,YES,^{[self showObjectiveCFixits];});
+        add(compile,AIText(@"Очистка кэша компиляции",@"Clean compiler cache"),nil,YES,^{ResetObjectiveCBuildCache();[self fileNotice:AIText(@"Кэш очищен.",@"Cache cleared.")];});
+        for(NSString *other in [self counterpartFiles:self.currentFile])add(navigation,[NSString stringWithFormat:@"%@ %@",AIText(@"Связанный файл:",@"Related file:"),other],nil,YES,^{[self openSourceFromNavigator:other];});
     }
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Complete") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self completeCode];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Format source") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self formatCode];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Find in project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self searchCode:NO];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Go to definition") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self searchCode:YES];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Issues") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showIssues];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать символ",@"Rename symbol") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self renameEditorSymbol];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Fold selected lines") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self foldSelection];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Process monitor") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self toggleMonitor];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:menu animated:YES completion:nil];
+    if(swift)add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});
+    add(analysis,L(@"Issues"),@"⌘5",YES,^{[self showIssues];});
+    add(compile,L(@"Process monitor"),nil,YES,^{[self toggleMonitor];});
+    add(navigation,L(@"Go to definition"),@"⌃⌘J",YES,^{[self searchCode:YES];});
+    add(navigation,L(@"Go to line"),@"⌘L",YES,^{[self goToCodeLine];});
+    add(search,AIText(@"Поиск по файлу",@"Find in file"),@"⌘F",YES,^{[self findFocusedCode:NO];});
+    add(search,L(@"Find / replace"),@"⌥⌘F",YES,^{[self findFocusedCode:YES];});
+    if(objc || self.activeMode==4)add(search,L(@"Find in project"),@"⇧⌘F",YES,^{[self searchCode:NO];});
+    add(editing,AIText(@"Автодополнение",@"Completion"),@"Esc",YES,^{[self unifiedCompletion];});
+    add(editing,L(@"Undo"),@"⌘Z",[self focusedCode].undoManager.canUndo,^{[self undoCode:self.undoButton];});
+    add(editing,L(@"Redo"),@"⇧⌘Z",[self focusedCode].undoManager.canRedo,^{[self redoCode:self.redoButton];});
+    if(self.activeMode!=0)add(editing,L(@"Comment / uncomment"),@"⌘/",YES,^{[self toggleLineComment];});
+    add(editing,AIText(@"Переименование символа",@"Rename symbol"),nil,YES,^{[self unifiedRename];});
+    add(editing,L(@"Fold selected lines"),nil,YES,^{[self foldSelection];});
+    if(!swift && self.activeMode!=0)add(editing,L(@"Format source"),@"⌃I",YES,^{[self formatCode];});
+    add(navigation,L(self.fullEditor?@"Exit full screen":@"Full screen"),nil,YES,^{[self toggleFullEditor:self.fullButton];});
+    NSArray *names=[groups.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return EditorAlphabetical(a,b);}];
+    for(NSString *name in names){
+        EditorFlatAction *section=[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:nil];section.section=YES;[menu addAction:section];
+        for(EditorFlatAction *action in [groups[name] sortedArrayUsingComparator:^NSComparisonResult(EditorFlatAction *a,EditorFlatAction *b){return EditorAlphabetical(a.title,b.title);}])[menu addAction:action];
+    }
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
+- (void)unifiedCompletion {
+    if(self.activeMode==5 && [@[@"m",@"mm"] containsObject:self.currentFile.pathExtension]){[self semanticObjectiveCCompletion];return;}
+    [self completeCode];
+}
+- (void)unifiedRename {
+    if(self.activeMode==5 && [self.currentFile.pathExtension isEqual:@"m"] && SDKIsValid(self.sdkURL)){
+        EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Переименование символа",@"Rename symbol") message:AIText(@"Выберите способ переименования.",@"Choose rename method.") preferredStyle:UIAlertControllerStyleAlert];m.alphabetize=YES;
+        [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Локальная переменная (AST)",@"Local variable (AST)") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self renameLocalObjectiveCVariable];}]];
+        [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Текстовое совпадение",@"Text match") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self renameEditorSymbol];}]];
+        [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];return;
+    }
+    [self renameEditorSymbol];
 }
 - (void)foldSelection {
     CodeView *editor=(CodeView *)[self focusedCode];
@@ -4397,6 +4465,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode!=5 || !self.editor.editable)return;
     NSDictionary *options=self.projectSettings[@"objcOptions"] ?: @{};
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") message:AIText(@"Параметры компиляции и проверки кода",@"Compilation and checking options") preferredStyle:UIAlertControllerStyleAlert];
+    m.alphabetize=YES;
     BOOL arc=![options[@"arc"] isEqual:@NO];
     [m addAction:[EditorFlatAction actionWithTitle:arc?@"ARC: ON → OFF":@"ARC: OFF → ON" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self changeObjectiveCOption:@"arc" value:@(!arc)];}]];
     for(NSString *warning in @[@"Default",@"All",@"Errors"]){
@@ -4411,7 +4480,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }]];
     [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"C: %@",options[@"cStandard"] ?: @"gnu17"] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCStandard:NO];}]];
     [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"C++: %@",options[@"cppStandard"] ?: @"c++17"] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showObjectiveCStandard:YES];}]];
-    [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Очистить кэш компиляции",@"Clean compiler cache") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){ResetObjectiveCBuildCache();[self fileNotice:AIText(@"Кэш очищен. Следующая сборка будет полной.",@"Cache cleared. Next build recompiles all files.")];}]];
     BOOL live=[NSUserDefaults.standardUserDefaults boolForKey:@"IDELiveObjectiveC"];
     [m addAction:[EditorFlatAction actionWithTitle:live?AIText(@"Живая проверка: вкл.",@"Live check: ON"):AIText(@"Живая проверка: выкл.",@"Live check: OFF") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[NSUserDefaults.standardUserDefaults setBool:!live forKey:@"IDELiveObjectiveC"];if(!live)[self scheduleObjectiveCCheck];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
