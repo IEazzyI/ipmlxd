@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "MCPDeviceSession.h"
 #include <llvm-c/Core.h>
 #include <llvm-c/IRReader.h>
 #include <llvm-c/Analysis.h>
@@ -1224,6 +1225,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic,copy) NSDictionary *aiFingerprint;
 @property (nonatomic,copy) NSString *aiRevision;
 @property (nonatomic,copy) void (^aiBuildCompletion)(NSDictionary *);
+@property (nonatomic,strong) MCPDeviceSession *mcpSession;
+@property (nonatomic,copy) MCPDone mcpBuildCompletion;
+@property (nonatomic,copy) NSString *mcpLastLog;
+- (void)showMCPSession;
 @property (nonatomic,strong) NSLayoutConstraint *dockSafeBottom;
 @property (nonatomic,strong) NSLayoutConstraint *dockKeyboardBottom;
 @property (nonatomic, strong) NSMutableArray<NSString *> *drafts;
@@ -2616,6 +2621,128 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         for(UIView *item in items)[self.preferencesRows addArrangedSubview:item];
     }
 }
+- (NSDictionary *)mcpSources {
+    if(self.activeMode>=6){[self captureSwiftEdit];return [[self swiftFiles] copy];}
+    if(self.activeMode==5){[self captureProjectEdit];return [self.projectSources copy];}
+    return nil;
+}
+- (NSString *)mcpScope {
+    if(self.activeMode>=6)return [NSString stringWithFormat:@"%ld/%@",(long)self.activeMode,[self swiftProjectName] ?: @"@draft"];
+    if(self.activeMode==5)return [@"5/" stringByAppendingString:[self aiProjectID]];
+    return @"";
+}
+- (NSDictionary *)mcpReply:(BOOL)ok summary:(NSString *)summary data:(id)data {
+    return @{@"ok":@(ok),@"summary":summary ?: @"",@"data":data ?: @{}};
+}
+- (NSString *)mcpTail:(NSString *)s {
+    if(!s)return @"";
+    if(s.length<=24000)return s;
+    return [s substringWithRange:[s rangeOfComposedCharacterSequencesForRange:NSMakeRange(s.length-24000,24000)]];
+}
+- (void)mcpCommand:(NSDictionary *)job scope:(NSString *)scope writable:(BOOL)writable done:(MCPDone)done {
+    if(![self.mcpSession.scope isEqual:scope] || ![[self mcpScope] isEqual:scope] || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive){
+        done([self mcpReply:NO summary:@"Session/project changed" data:nil]);return;
+    }
+    NSString *op=AIString(job[@"op"]);NSDictionary *args=[job[@"args"] isKindOfClass:NSDictionary.class]?job[@"args"]:@{};
+    BOOL mutation=[@[@"write_file",@"check",@"build"] containsObject:op ?: @""];
+    if(mutation && !writable){done([self mcpReply:NO summary:@"Read-only session" data:nil]);return;}
+    if(!self.editor.editable || self.sdkInstalling || self.signingBusy || self.editor.markedTextRange){done([self mcpReply:NO summary:@"IDE is busy" data:nil]);return;}
+    NSDictionary *sources=[self mcpSources];
+    if([op isEqual:@"status"]){
+        BOOL swift=self.activeMode>=6;
+        done([self mcpReply:YES summary:@"Active device project" data:@{@"version":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",@"build":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",@"scope":scope,@"mode":@(self.activeMode),@"sdk_ready":@(swift?SwiftSDKReady([self activeSwiftSDK]):SDKIsValid(self.sdkURL)),@"swift_compiler":@(SwiftCompilerPresent()),@"sourcekit_bundled":@(HasIDETool(@"IPMLXDSourceKit")),@"swift_format_bundled":@(HasIDETool(@"IPMLXDFormatter")),@"writable":@(writable)}]);return;
+    }
+    if([op isEqual:@"list_files"]){
+        NSMutableArray *list=[NSMutableArray array];
+        for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){NSString *text=sources[name];NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];[list addObject:@{@"filename":name,@"sha256":MCPHash(data),@"utf16_length":@(text.length)}];}
+        done([self mcpReply:YES summary:@"Project source files" data:list]);return;
+    }
+    if([op isEqual:@"read_file"]){
+        NSString *name=AIString(args[@"filename"]),*text=name?sources[name]:nil;
+        if(!text || ![args[@"offset"] isKindOfClass:NSNumber.class] || ![args[@"length"] isKindOfClass:NSNumber.class]){done([self mcpReply:NO summary:@"Unknown file or invalid range" data:nil]);return;}
+        NSUInteger offset=[args[@"offset"] unsignedIntegerValue],length=[args[@"length"] unsignedIntegerValue];
+        if(offset>text.length || !length || length>32000){done([self mcpReply:NO summary:@"Invalid range" data:nil]);return;}
+        NSRange range=NSMakeRange(offset,MIN(length,text.length-offset));
+        if(range.length)range=[text rangeOfComposedCharacterSequencesForRange:range];
+        done([self mcpReply:YES summary:@"Source chunk" data:@{@"filename":name,@"source":[text substringWithRange:range],@"offset":@(range.location),@"next_offset":@(NSMaxRange(range)),@"eof":@(NSMaxRange(range)==text.length),@"sha256":MCPHash([text dataUsingEncoding:NSUTF8StringEncoding])}]);return;
+    }
+    if([op isEqual:@"read_log"]){done([self mcpReply:self.mcpLastLog!=nil summary:self.mcpLastLog?@"Session build log":@"No build/check in this session" data:[self mcpTail:self.mcpLastLog]]);return;}
+    if([op isEqual:@"write_file"]){
+        NSString *name=AIString(args[@"filename"]),*text=AIString(args[@"source"]),*expected=AIString(args[@"expected_sha256"]);
+        BOOL swift=self.activeMode>=6;
+        if(!(swift?SwiftFilenameValid(name):ProjectFileNameValid(name)) || !text || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>256*1024 || !expected){done([self mcpReply:NO summary:@"Invalid source filename or size" data:nil]);return;}
+        NSString *old=sources[name];
+        if(![expected isEqual:old?MCPHash([old dataUsingEncoding:NSUTF8StringEncoding]):@"new"]){done([self mcpReply:NO summary:@"Revision mismatch; read file again" data:nil]);return;}
+        for(NSString *existing in sources)if(![existing isEqual:name] && [existing caseInsensitiveCompare:name]==NSOrderedSame){done([self mcpReply:NO summary:@"Duplicate filename" data:nil]);return;}
+        NSMutableDictionary *next=[sources mutableCopy];next[name]=text;
+        if(swift){
+            NSUInteger total=0;for(NSString *file in next)total+=[next[file] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if(next.count>32 || total>8*1024*1024 || !next[@"App.swift"]){done([self mcpReply:NO summary:@"Workspace size limit" data:nil]);return;}
+            NSURL *url=[self swiftWorkspaceURL];
+            NSData *prior=[NSJSONSerialization dataWithJSONObject:sources options:0 error:nullptr],*updated=[NSJSONSerialization dataWithJSONObject:next options:0 error:nullptr];
+            NSURL *backup=[url.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@".mcp-backup-%@.json",NSUUID.UUID.UUIDString]];
+            if(!prior || !updated || ![prior writeToURL:backup atomically:YES] || ![updated writeToURL:url atomically:YES]){done([self mcpReply:NO summary:@"Could not save source and backup" data:nil]);return;}
+            self.swiftWorkspaces[@(self.activeMode)]=next;self.editor.text=next[self.swiftFile] ?: next[@"App.swift"];
+            [self showSwiftFile:name];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
+            done([self mcpReply:YES summary:@"Source saved; backup retained" data:@{@"sha256":MCPHash([text dataUsingEncoding:NSUTF8StringEncoding]),@"backup":backup.lastPathComponent}]);
+        }else{
+            NSDictionary *result=[self aiCommitSources:next settings:self.projectSettings];
+            done(result);
+        }
+        self.mcpLastLog=nil;return;
+    }
+    if([op isEqual:@"check"] || [op isEqual:@"build"]){
+        BOOL swift=self.activeMode>=6,check=[op isEqual:@"check"];
+        if(check && !swift){done([self mcpReply:NO summary:@"Typecheck currently supports Swift only" data:nil]);return;}
+        NSURL *sdk=swift?[self activeSwiftSDK]:self.sdkURL;
+        if(swift?(!SwiftCompilerPresent() || !SwiftSDKReady(sdk)):!SDKIsValid(sdk)){done([self mcpReply:NO summary:@"Matching SDK/compiler required" data:nil]);return;}
+        if(!self.runButton.enabled){done([self mcpReply:NO summary:@"Build unavailable" data:nil]);return;}
+        if(!check){
+            if(!swift && ![self saveProject]){done([self mcpReply:NO summary:@"Could not save project" data:nil]);return;}
+            self.mcpBuildCompletion=done;[self run:self.runButton];
+            if(self.editor.editable && self.mcpBuildCompletion){self.mcpBuildCompletion=nil;done([self mcpReply:NO summary:@"Build did not start" data:nil]);}return;
+        }
+        NSDictionary *settings=[self swiftSettings];[self setSDKBusy:YES];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            @autoreleasepool{
+                NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+                NSString *result=[NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:nullptr]?CompileSwiftWithPackages(sources,work,sdk,YES,settings,nil):@"FAIL: Cannot create check directory.";
+                [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
+                dispatch_async(dispatch_get_main_queue(),^{[self setSDKBusy:NO];self.logView.text=result;if(self.mcpSession && [[self mcpScope] isEqual:scope])self.mcpLastLog=result;
+                    done([self mcpReply:[result hasPrefix:@"PASS:"] summary:@"Swift typecheck finished" data:@{@"log":[self mcpTail:result]}]);});
+            }
+        });return;
+    }
+    done([self mcpReply:NO summary:@"Unsupported operation" data:nil]);
+}
+- (void)showMCPSession {
+    if(self.activeMode<5 || !self.editor.editable || self.sdkInstalling || self.signingBusy || self.mcpSession){[self fileNotice:AIText(@"Откройте проект UIKit или Swift.",@"Open a UIKit or Swift project.")];return;}
+    [self mcpSources];if(self.activeMode==5 && ![self saveProject])return;
+    NSString *scope=[self mcpScope];
+    UIAlertController *form=[UIAlertController alertControllerWithTitle:@"ChatGPT / MCP" message:AIText(@"Введите данные локального сервера с компьютера. Разрешается доступ только к открытому проекту. Не отправляйте токен в чат.",@"Enter the local relay values from your PC. Only the open project is shared. Never send the token to chat.") preferredStyle:UIAlertControllerStyleAlert];
+    for(NSString *placeholder in @[@"https://192.168.x.x:8766",@"Session token",@"Certificate SHA256"]){
+        [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=placeholder;f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.secureTextEntry=[placeholder isEqual:@"Session token"];}];
+    }
+    [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    __weak Lab *weak=self;
+    void (^start)(BOOL)=^(BOOL writable){
+        Lab *s=weak;if(!s || ![[s mcpScope] isEqual:scope] || !s.editor.editable || s.sdkInstalling)return;
+        NSString *address=[form.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *token=[form.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *pin=[[form.textFields[2].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+        NSURLComponents *parts=[NSURLComponents componentsWithString:address];
+        if(![parts.scheme isEqual:@"https"] || !parts.host.length || !parts.port || parts.user || parts.password || parts.query || parts.fragment || (parts.path.length && ![parts.path isEqual:@"/"]) || token.length<32 || token.length>128 || [pin rangeOfString:@"^[0-9a-f]{64}$" options:NSRegularExpressionSearch].location==NSNotFound){[s fileNotice:AIText(@"Неверный HTTPS адрес, токен или отпечаток.",@"Invalid HTTPS address, token or certificate fingerprint.")];return;}
+        if([address hasSuffix:@"/"])address=[address substringToIndex:address.length-1];
+        MCPDeviceSession *session=[MCPDeviceSession new];session.address=address;session.token=token;session.pin=pin;session.scope=scope;session.writable=writable;session.modalPresentationStyle=UIModalPresentationFullScreen;
+        session.command=^(NSDictionary *job,MCPDone done){Lab *lab=weak;if(lab)[lab mcpCommand:job scope:scope writable:writable done:done];else done(@{@"ok":@NO});};
+        session.onStop=^{Lab *lab=weak;lab.mcpSession=nil;lab.mcpLastLog=nil;lab.mcpBuildCompletion=nil;};
+        s.mcpSession=session;s.mcpLastLog=nil;[s presentViewController:session animated:YES completion:nil];
+    };
+    [form addAction:[UIAlertAction actionWithTitle:AIText(@"Только чтение",@"Read only") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){start(NO);}]];
+    [form addAction:[UIAlertAction actionWithTitle:AIText(@"Разрешить правку и сборку",@"Allow edits and builds") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){start(YES);}]];
+    [self presentViewController:form animated:YES completion:nil];
+}
+
 - (void)reloadPreferences {
     if(!self.preferencesRows)return;
     [self clearWorkspaceRows:self.preferencesRows];__weak Lab *weak=self;
@@ -2654,6 +2781,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSInteger appearance=[NSUserDefaults.standardUserDefaults objectForKey:@"IDEAppearance"] ? [NSUserDefaults.standardUserDefaults integerForKey:@"IDEAppearance"] : 2;appearance=MAX(0,MIN(2,appearance));
     [self appendPreference:@"Appearance" value:L((@[@"System theme",@"Light theme",@"Dark theme"])[appearance]) icon:@"circle.lefthalf.filled" enabled:YES action:^(UIButton *b){[weak chooseWorkspaceTheme];}];
     [self appendPreferenceSection:@"General"];
+    [self appendPreference:@"ChatGPT / MCP" value:nil icon:@"link" enabled:ready && self.activeMode>=5 action:^(UIButton *b){[weak showMCPSession];}];
     [self appendPreference:@"Language" value:RussianUI() ? @"Русский" : @"English" icon:@"globe" enabled:YES action:^(UIButton *b){[weak selectLanguage:b];}];
     [self appendPreference:@"About" value:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] icon:@"info.circle" enabled:YES action:^(UIButton *b){
         Lab *s=weak;UIAlertController *info=[UIAlertController alertControllerWithTitle:@"ipmlxd" message:[NSString stringWithFormat:@"%@ %@\nClang / LLVM / Swift\nUIKit → IPA",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],L(@"Mobile IDE")] preferredStyle:UIAlertControllerStyleAlert];
@@ -3333,6 +3461,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = [self buildProducts].count > 0;
                 [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
+                if(self.mcpBuildCompletion){MCPDone complete=self.mcpBuildCompletion;self.mcpBuildCompletion=nil;self.mcpLastLog=result;
+                    complete([self mcpReply:[result hasPrefix:@"PASS:"] summary:@"Local build finished" data:@{@"log":[self mcpTail:result],@"ipa_ready":@([self unsignedBuildIPA]!=nil)}]);}
                 if(self.aiBuildCompletion){void(^complete)(NSDictionary *)=self.aiBuildCompletion;self.aiBuildCompletion=nil;
                     BOOL ok=[result hasPrefix:@"PASS:"] && [self unsignedBuildIPA]!=nil;
                     NSString *tail=result.length>16000?[result substringWithRange:[result rangeOfComposedCharacterSequencesForRange:NSMakeRange(result.length-16000,16000)]]:result;

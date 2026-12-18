@@ -90,3 +90,6 @@ Swift workspaces accept flat .swift, .m and .h files, including a manually manag
 
 ## 0.4.10 — Swift package validation build fix
 Use Objective-C message syntax for the pathExtension getter on an id-typed imported package filename. Preserve all 0.4.9 features and the native IDE build trigger. Native tool and device validation remain pending.
+
+## 0.4.11 — experimental private ChatGPT MCP bridge
+Settings > ChatGPT / MCP opens a foreground-only, explicitly authorized local project session. See [MCP setup](MCP/README.md). Relay and device code are included; the owner must run the relay, configure a private Secure MCP Tunnel and install the plugin. No public endpoint or arbitrary device control. Native tools are reused from pinned Build 43 instead of rebuilding Swift/LLVM.

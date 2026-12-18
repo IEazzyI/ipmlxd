@@ -109,6 +109,11 @@ jobs:
         with:
           path: .ccache
           key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Test private MCP relay queue
+        run: |
+          cd MCP
+          python3 -m unittest -v test_relay
+          python3 -m py_compile relay.py
       - name: Link and package unsigned IPA
         run: |
           set -o pipefail
@@ -127,7 +132,7 @@ jobs:
           path: dist/ipmlxd-unsigned.ipa
           if-no-files-found: error
 
-      - name: Reuse verified native Swift module from v5.6
+      - name: Reuse verified native Swift IDE modules from Build 43
         if: inputs.reuse_swift == true
         timeout-minutes: 15
         shell: bash
@@ -140,9 +145,9 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/IEazzyI/ipmlxd/actions/artifacts/17028233341/zip" \
+            "https://api.github.com/repos/IEazzyI/ipmlxd/actions/artifacts/17235297286/zip" \
             -o prior-ipa/artifact.zip
-          echo '36a1163c7213dd35a5d488a479ae0d5cff17813f7fc090980386606d1aab3188  prior-ipa/artifact.zip' | shasum -a 256 -c
+          echo '0983b38400a7fa000dbf4e88bdf7cee4eccebc1856080b48249a2a22f7a696a2  prior-ipa/artifact.zip' | shasum -a 256 -c
           unzip -q prior-ipa/artifact.zip -d prior-ipa
           bash SwiftExperiment/reuse-compiler.sh dist/ipmlxd-unsigned.ipa prior-ipa/ipmlxd-unified-unsigned.ipa
       - name: Upload Swift packaging log
