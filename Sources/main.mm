@@ -61,6 +61,7 @@ static BOOL SwiftSDKReady(NSURL *sdk) {
 static BOOL SwiftFilenameValid(NSString *name) {
     return [name isKindOfClass:NSString.class] && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|h)$" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
+#include "SwiftIDETools.h"
 static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
     if (!SwiftSDKReady(sdk)) return @"FAIL: Import a matching iPhoneOS SDK with Swift modules (Xcode 27.2 / Swift 6.4.2).";
@@ -1188,6 +1189,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)importSwiftArchive:(NSURL *)url;
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
+- (void)swiftSemanticRequest:(BOOL)completion;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -4147,6 +4149,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)formatCode {
     if(self.activeMode>=6){
         UITextView *view=[self focusedCode];NSString *source=view.text ?: @"";
+        if([self.swiftFile.pathExtension isEqual:@"swift"] && HasIDETool(@"IPMLXDFormatter")){
+            NSString *before=[source copy];[self hideCodeKeyboard:nil];[self setSDKBusy:YES];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{NSString *error=nil,*formatted=NativeSwiftFormat(before,&error);dispatch_async(dispatch_get_main_queue(),^{[self setSDKBusy:NO];if(!formatted){[self fileNotice:error ?: L(@"Format failed")];return;}if([view.text isEqual:before] && ![formatted isEqual:before])[self replaceEditorRange:NSMakeRange(0,before.length) withText:formatted view:view];});}});return;
+        }
         if(![self.swiftFile.pathExtension isEqual:@"swift"]){NSString *formatted=FormatNativeSource(source,YES);if(formatted && ![formatted isEqual:source])[self replaceEditorRange:NSMakeRange(0,source.length) withText:formatted view:view];return;}
         if([source containsString:@"\"\"\""] || [source containsString:@"/*"] || [source containsString:@"#/"] || [source containsString:@"#\""] || [source containsString:@"\\("]){[self fileNotice:AIText(@"Форматирование пропущено: сложные литералы или комментарии.",@"Indentation skipped: complex literals or comments.")];return;}
         NSMutableArray *lines=[NSMutableArray array];NSInteger depth=0;
@@ -4605,7 +4611,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftSettings {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *settings=[self swiftSettings];BOOL ipa=[self swiftBuildsIPA];
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Настройки Swift",@"Swift settings") message:nil preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    NSString *status=[NSString stringWithFormat:@"SourceKit: %@\nswift-format: %@",HasIDETool(@"IPMLXDSourceKit")?L(@"Installed"):L(@"Not installed"),HasIDETool(@"IPMLXDFormatter")?L(@"Installed"):L(@"Not installed")];
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Настройки Swift",@"Swift settings") message:status preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     void (^change)(NSString *,id)=^(NSString *key,id value){NSMutableDictionary *next=[settings mutableCopy];next[key]=value;[NSUserDefaults.standardUserDefaults setObject:next forKey:[self swiftSettingsKey]];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];[self updateProjectLabel];if(self.workspaceTab==3)[self reloadPreferences];};
     [menu addAction:[EditorFlatAction actionWithTitle:ipa?AIText(@"Результат: IPA → объектный файл",@"Output: IPA → object file"):AIText(@"Результат: объектный файл → IPA",@"Output: object file → IPA") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"ipa",@(!ipa));}]];
     BOOL release=[settings[@"configuration"] isEqual:@"Release"];
@@ -4671,6 +4678,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         for(NSString *other in [self counterpartFiles:self.currentFile])add(navigation,[NSString stringWithFormat:@"%@ %@",AIText(@"Связанный файл:",@"Related file:"),other],nil,YES,^{[self openSourceFromNavigator:other];});
     }
     if(swift){add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});add(navigation,AIText(@"Файлы Swift",@"Swift files"),nil,YES,^{[self showSwiftFiles];});add(compile,AIText(@"Очистка кэша Swift",@"Clean Swift cache"),nil,YES,^{NSURL *dir=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;NSURL *cache=[dir URLByAppendingPathComponent:@"SwiftModuleCache" isDirectory:YES];NSError *error=nil;BOOL ok=![NSFileManager.defaultManager fileExistsAtPath:cache.path] || [NSFileManager.defaultManager removeItemAtURL:cache error:&error];[self fileNotice:ok?AIText(@"Кэш очищен.",@"Cache cleared."):(error.localizedDescription ?: L(@"File operation failed"))];});}
+    if(swift && HasIDETool(@"IPMLXDSourceKit"))add(analysis,AIText(@"Информация о символе Swift (SourceKit)",@"Swift symbol information (SourceKit)"),nil,YES,^{[self swiftSemanticRequest:NO];});
     add(analysis,L(@"Issues"),@"⌘5",YES,^{[self showIssues];});
     add(compile,L(@"Process monitor"),nil,YES,^{[self toggleMonitor];});
     add(navigation,L(@"Go to definition"),@"⌃⌘J",YES,^{[self searchCode:YES];});
@@ -4684,7 +4692,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode!=0)add(editing,L(@"Comment / uncomment"),@"⌘/",YES,^{[self toggleLineComment];});
     add(editing,AIText(@"Переименование символа",@"Rename symbol"),nil,YES,^{[self unifiedRename];});
     add(editing,L(@"Fold selected lines"),nil,YES,^{[self foldSelection];});
-    if(self.activeMode!=0)add(editing,swift?AIText(@"Отступы Swift",@"Indent Swift"):L(@"Format source"),@"⌃I",YES,^{[self formatCode];});
+    if(self.activeMode!=0)add(editing,swift?(HasIDETool(@"IPMLXDFormatter")?@"swift-format":AIText(@"Отступы Swift",@"Indent Swift")):L(@"Format source"),@"⌃I",YES,^{[self formatCode];});
     add(navigation,L(self.fullEditor?@"Exit full screen":@"Full screen"),nil,YES,^{[self toggleFullEditor:self.fullButton];});
     NSArray *names=[groups.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return EditorAlphabetical(a,b);}];
     for(NSString *name in names){
@@ -4693,7 +4701,52 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
 }
+- (void)swiftSemanticRequest:(BOOL)completion {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling || ![self.swiftFile.pathExtension isEqual:@"swift"])return;
+    NSURL *sdk=[self activeSwiftSDK];
+    if(!SwiftSDKReady(sdk) || !HasIDETool(@"IPMLXDSourceKit")){
+        if(completion)[self completeCode];else [self fileNotice:AIText(@"Для семантического анализа нужен модуль SourceKit и SDK.",@"Semantic analysis requires SourceKit and the SDK.")];return;
+    }
+    UITextView *view=self.editor;NSString *body=[view.text copy],*file=[self.swiftFile copy];NSUInteger cursor=view.selectedRange.location;
+    if(cursor>body.length || view.selectedRange.length || view.markedTextRange)return;
+    [self captureSwiftEdit];NSDictionary *sources=[[self swiftFiles] copy],*settings=[self swiftSettings];NSInteger mode=self.activeMode;
+    NSUInteger offset=[[body substringToIndex:cursor] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    [self hideCodeKeyboard:nil];[self setSDKBusy:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            NSString *error=nil;NSDictionary *response=LocalSourceKit(sources,file,offset,sdk,settings,completion,&error);
+            dispatch_async(dispatch_get_main_queue(),^{
+                [self setSDKBusy:NO];
+                if(self.activeMode!=mode || ![self.swiftFile isEqual:file] || ![self.editor.text isEqual:body])return;
+                if(!response){self.logView.text=error ?: @"SourceKit request failed.";if(completion)[self completeCode];else [self fileNotice:self.logView.text];return;}
+                if(!completion){
+                    NSData *json=[NSJSONSerialization dataWithJSONObject:response options:NSJSONWritingPrettyPrinted error:nullptr];
+                    self.logView.text=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"SourceKit";
+                    [self selectWorkspaceTab:2];return;
+                }
+                NSArray *results=[response[@"key.results"] isKindOfClass:NSArray.class]?response[@"key.results"]:@[];
+                EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Семантическое автодополнение Swift",@"Swift semantic completion") message:results.count?nil:L(@"No completions") preferredStyle:UIAlertControllerStyleAlert];
+                NSUInteger count=0;
+                for(id row in results){
+                    if(count>=50)break;if(![row isKindOfClass:NSDictionary.class])continue;
+                    NSString *insert=row[@"key.sourcetext"],*name=row[@"key.description"] ?: row[@"key.name"];
+                    if(![insert isKindOfClass:NSString.class] || !insert.length || insert.length>2048 || ![name isKindOfClass:NSString.class])continue;
+                    id eraseValue=row[@"key.num_bytes_to_erase"];NSUInteger erase=[eraseValue respondsToSelector:@selector(unsignedIntegerValue)]?[eraseValue unsignedIntegerValue]:0;
+                    if(erase>offset)continue;
+                    NSData *prefix=[[body substringToIndex:cursor] dataUsingEncoding:NSUTF8StringEncoding];
+                    NSString *before=[[NSString alloc] initWithData:[prefix subdataWithRange:NSMakeRange(0,offset-erase)] encoding:NSUTF8StringEncoding];
+                    if(!before)continue;NSRange range=NSMakeRange(before.length,cursor-before.length);
+                    NSString *type=[row[@"key.typename"] isKindOfClass:NSString.class]?row[@"key.typename"]:@"";
+                    NSString *title=type.length?[NSString stringWithFormat:@"%@ · %@",name,type]:name;
+                    [menu addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){if([self.editor.text isEqual:body] && [self.swiftFile isEqual:file])[self replaceEditorRange:range withText:insert view:self.editor];}]];count++;
+                }
+                [menu addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+            });
+        }
+    });
+}
 - (void)unifiedCompletion {
+    if(self.activeMode>=6 && [self.swiftFile.pathExtension isEqual:@"swift"]){[self swiftSemanticRequest:YES];return;}
     if(self.activeMode==5 && [@[@"m",@"mm"] containsObject:self.currentFile.pathExtension]){[self semanticObjectiveCCompletion];return;}
     [self completeCode];
 }

@@ -24,9 +24,9 @@ jobs:
   base:
     uses: ./.github/workflows/build.yml
     with:
-      reuse_swift: ${{ inputs.rebuild_swift != true }}
+      reuse_swift: ${{ inputs.rebuild_swift != true && !contains(github.event.head_commit.message, '[native-ide]') }}
   unified:
-    if: inputs.rebuild_swift == true
+    if: inputs.rebuild_swift == true || contains(github.event.head_commit.message, '[native-ide]')
     needs: base
     runs-on: xcode-27
     timeout-minutes: 350
@@ -116,6 +116,11 @@ jobs:
         run: |
           set -o pipefail
           SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-probe.sh "$GITHUB_WORKSPACE/base-ipa/ipmlxd-unsigned.ipa" 2>&1 | tee swift-package.log
+      - name: Cross-build and embed native SourceKit and swift-format
+        shell: bash
+        run: |
+          set -o pipefail
+          SWIFT_UPSTREAM="$GITHUB_WORKSPACE/swift-upstream" bash SwiftExperiment/build-ide-tools.sh 2>&1 | tee swift-ide-tools.log
       - name: Upload diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -125,6 +130,7 @@ jobs:
             swift-host.log
             swift-ios.log
             swift-package.log
+            swift-ide-tools.log
           if-no-files-found: ignore
       - name: Upload unified unsigned IPA
         uses: actions/upload-artifact@v4
