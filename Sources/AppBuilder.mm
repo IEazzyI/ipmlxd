@@ -264,7 +264,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
                 if(!cacheable)break;
             }
             NSString *one=nil;
-            if(cacheable && [cached[@"source"] isEqual:sources[name]] && [cached[@"object"] writeToURL:object atomically:YES])one=[@"PASS: Reused unchanged object.\n" stringByAppendingString:cached[@"log"]];
+            if(cacheable && [cached[@"source"] isEqual:sources[name]] && [cached[@"object"] writeToURL:object atomically:YES])one=[NSString stringWithFormat:@"PASS: Reused unchanged object. (%@)\n%@",name,cached[@"log"]];
             else{
                 one=CompileProjectUnit(sources[name],work,name,sdk,release,NO,settings[@"objcOptions"],nil,nil,nil,nil);
                 NSData *bytes=[one hasPrefix:@"PASS:"]?[NSData dataWithContentsOfURL:object]:nil;

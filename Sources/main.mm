@@ -490,6 +490,60 @@ static NSString *L(NSString *english) {
 @end
 
 
+// UIKit TextKit 1: draw navigation highlights without changing attributed source,
+// typing attributes, selection, or undo history. macOS temporary attributes
+// are not available on iOS.
+@interface EditorJumpLayoutManager : NSLayoutManager
+@property(nonatomic) NSRange jumpRange;
+@property(nonatomic,strong) UIColor *jumpColor;
+- (void)clearJump;
+- (void)showJump:(NSRange)range color:(UIColor *)color;
+@end
+@implementation EditorJumpLayoutManager
+- (void)clearJump {
+    if(!self.jumpColor)return;
+    self.jumpColor=nil;self.jumpRange=NSMakeRange(NSNotFound,0);
+    if(self.textStorage.length)[self invalidateDisplayForCharacterRange:NSMakeRange(0,self.textStorage.length)];
+}
+- (void)showJump:(NSRange)range color:(UIColor *)color {
+    [self clearJump];
+    NSUInteger length=self.textStorage.length;
+    if(!length || range.location>=length || range.length>length-range.location)return;
+    self.jumpRange=range;self.jumpColor=color;
+    NSRange row=[self.textStorage.string lineRangeForRange:range];
+    [self invalidateDisplayForCharacterRange:row];
+}
+- (void)drawBackgroundForGlyphRange:(NSRange)glyphs atPoint:(CGPoint)origin {
+    UIColor *color=self.jumpColor;NSRange range=self.jumpRange;
+    NSString *body=self.textStorage.string;
+    if(color && body.length && range.location<body.length && range.length<=body.length-range.location && glyphs.length){
+        NSRange row=[body lineRangeForRange:range];
+        NSRange rowGlyphs=[self glyphRangeForCharacterRange:row actualCharacterRange:nullptr];
+        NSRange visible=NSIntersectionRange(rowGlyphs,glyphs);
+        NSRange symbolGlyphs=range.length?[self glyphRangeForCharacterRange:range actualCharacterRange:nullptr]:NSMakeRange(0,0);
+        if(visible.length){
+            CGContextRef context=UIGraphicsGetCurrentContext();
+            if(context){
+                CGContextSaveGState(context);
+                [self enumerateLineFragmentsForGlyphRange:visible usingBlock:^(CGRect rect,CGRect usedRect,NSTextContainer *container,NSRange lineGlyphs,BOOL *stop){
+                    // Full visual line, including the blank area after the source text.
+                    CGRect background=CGRectOffset(rect,origin.x,origin.y);
+                    [[color colorWithAlphaComponent:0.20] setFill];UIRectFill(background);
+                    NSRange match=NSIntersectionRange(symbolGlyphs,lineGlyphs);
+                    if(match.length){
+                        CGRect selected=[self boundingRectForGlyphRange:match inTextContainer:container];
+                        selected=CGRectOffset(selected,origin.x,origin.y);
+                        [[color colorWithAlphaComponent:0.48] setFill];UIRectFill(selected);
+                    }
+                }];
+                CGContextRestoreGState(context);
+            }
+        }
+    }
+    [super drawBackgroundForGlyphRange:glyphs atPoint:origin];
+}
+@end
+
 @interface CodeView : UITextView <NSLayoutManagerDelegate>
 @property(nonatomic,strong) UIView *gutter;
 @property(nonatomic,strong) NSTextStorage *codeStorage;
@@ -591,7 +645,7 @@ static NSString *L(NSString *english) {
     NSRange previous=self.foldedRange;if(!previous.length)return;self.foldedRange=NSMakeRange(0,0);[self invalidateFoldRange:previous];
 }
 - (void)setText:(NSString *)text {
-    [self clearCodeFold];self.foldIndexSource=nil;self.foldIndex=nil;[super setText:text];
+    [self clearCodeFold];if([self.layoutManager isKindOfClass:EditorJumpLayoutManager.class])[(EditorJumpLayoutManager *)self.layoutManager clearJump];self.foldIndexSource=nil;self.foldIndex=nil;[super setText:text];
 }
 - (void)toggleFoldAtLine:(NSUInteger)line {
     if(self.foldedRange.length && self.foldedLine==line){[self clearCodeFold];return;}
@@ -1092,7 +1146,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @implementation Lab
 - (UITextView *)codeEditor {
     NSTextStorage *storage=[NSTextStorage new];
-    NSLayoutManager *layout=[NSLayoutManager new]; [storage addLayoutManager:layout];
+    EditorJumpLayoutManager *layout=[EditorJumpLayoutManager new]; [storage addLayoutManager:layout];
     NSTextContainer *container=[[NSTextContainer alloc] initWithSize:CGSizeMake(0,CGFLOAT_MAX)];
     container.widthTracksTextView=YES; [layout addTextContainer:container];
     CodeView *v=[[CodeView alloc] initWithFrame:CGRectMake(0,0,0,0) textContainer:container];
@@ -1541,7 +1595,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     if(tab==4 && self.workspaceTab!=4)self.previewReturnTab=self.workspaceTab;
     self.fullEditor=NO; self.workspaceTab=tab; self.consoleCollapsed=tab!=2;
-    if(tab==0 && self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];}
+    if(tab==0 && self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];[self rememberProjectSession];}
     self.previewExpanded=tab==4;
     if(tab==5)[self prepareAIWorkspace];
     [self.fullButton setImage:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
@@ -2105,6 +2159,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)closeSourceTab:(NSString *)file {
     [self captureProjectEdit];if(![self saveProject])return;[self.openSourceTabs removeObject:file];[self refreshSourceTabs];
     if([self.currentFile isEqualToString:file]){NSString *next=self.openSourceTabs.lastObject;if(!next){[self selectWorkspaceTab:1];return;}[self showProjectFile:next];}
+    [self rememberProjectSession];
 }
 - (NSArray *)counterpartFiles:(NSString *)file {
     if(!file.length)return @[];
@@ -3005,7 +3060,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)changeMode:(UISegmentedControl *)sender {
     NSInteger requested=sender.selectedSegmentIndex;
-    if(requested==self.activeMode)return;
+    if(requested<0 || requested>=sender.numberOfSegments || requested==self.activeMode)return;
     if(self.activeMode==5 && requested!=5){
         sender.selectedSegmentIndex=5;
         EditorFlatMenu *confirm=[EditorFlatMenu alertControllerWithTitle:AIText(@"Выйти из UIKit-проекта?",@"Leave UIKit project?") message:AIText(@"Это отдельный демонстрационный режим, а не стандарт C/C++ проекта. Стандарт меняется в параметрах Objective-C.",@"This is a separate demo mode, not the project C/C++ standard. Change the standard in Objective-C options.") preferredStyle:UIAlertControllerStyleAlert];
@@ -3345,7 +3400,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.initializingProjectSession)return;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     if (self.projectURL) {
-        [defaults setObject:@{@"root":self.projectURL.URLByDeletingLastPathComponent.lastPathComponent,@"name":self.projectURL.lastPathComponent,@"file":self.currentFile ?: @"main.m"} forKey:@"LastUIKitProject"];
+        [defaults setObject:@{@"root":self.projectURL.URLByDeletingLastPathComponent.lastPathComponent,@"name":self.projectURL.lastPathComponent,@"file":self.currentFile ?: @"main.m",@"tabs":[self.openSourceTabs copy] ?: @[]} forKey:@"LastUIKitProject"];
     } else [defaults removeObjectForKey:@"LastUIKitProject"];
 }
 - (void)restoreProjectSession {
@@ -3354,7 +3409,16 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSString *name=last[@"name"], *rootName=last[@"root"], *file=last[@"file"];
         if ([name isKindOfClass:NSString.class] && name.length && [name isEqualToString:name.lastPathComponent] && ![name isEqualToString:@"."] && ![name isEqualToString:@".."]) {
             for (NSURL *root in [self projectRoots]) {
-                if ([root.lastPathComponent isEqualToString:rootName] && [self openProjectAtURL:[root URLByAppendingPathComponent:name isDirectory:YES] file:file]) return;
+                if ([root.lastPathComponent isEqualToString:rootName] && [self openProjectAtURL:[root URLByAppendingPathComponent:name isDirectory:YES] file:file]){
+                    id tabs=last[@"tabs"];
+                    if([tabs isKindOfClass:NSArray.class]){
+                        [self.openSourceTabs removeAllObjects];
+                        for(id tab in tabs)if([tab isKindOfClass:NSString.class] && self.projectSources[tab] && ![self.openSourceTabs containsObject:tab])[self.openSourceTabs addObject:tab];
+                        if(self.currentFile && ![self.openSourceTabs containsObject:self.currentFile])[self.openSourceTabs addObject:self.currentFile];
+                        [self refreshSourceTabs];
+                    }
+                    return;
+                }
             }
         }
         // Do not silently replace an inaccessible named project with a new one.
@@ -3862,7 +3926,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return self.activeMode!=0 && v==self.editor && [file isEqualToString:stem];
 }
 - (void)clearJumpHighlight:(UITextView *)v {
-    if(v.textStorage.length)[v.layoutManager removeTemporaryAttribute:NSBackgroundColorAttributeName forCharacterRange:NSMakeRange(0,v.textStorage.length)];
+    if([v.layoutManager isKindOfClass:EditorJumpLayoutManager.class])[(EditorJumpLayoutManager *)v.layoutManager clearJump];
 }
 - (NSRange)jumpSymbolRangeAtLine:(NSUInteger)line column:(NSUInteger)column name:(NSString *)name text:(NSString *)body {
     NSRange row=[self lineRange:line inText:body];
@@ -3896,11 +3960,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if([v isKindOfClass:CodeView.class])[(CodeView *)v clearCodeFold];
     [self clearJumpHighlight:self.editor];[self clearJumpHighlight:self.helper];
     self.lastEditor=v;v.selectedRange=range;
-    if(v.text.length && range.location<v.text.length){
-        NSRange row=[v.text lineRangeForRange:NSMakeRange(range.location,0)];
-        [v.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:[color colorWithAlphaComponent:0.20] forCharacterRange:row];
-        if(range.length)[v.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:[color colorWithAlphaComponent:0.50] forCharacterRange:range];
-    }
+    if([v.layoutManager isKindOfClass:EditorJumpLayoutManager.class])[(EditorJumpLayoutManager *)v.layoutManager showJump:range color:color];
     [self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
     void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];caret.origin.y-=36;caret.size.height+=72;[v scrollRectToVisible:caret animated:NO];}};
     scroll();dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),scroll);
@@ -4015,7 +4075,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 NSString *title=[NSString stringWithFormat:@"%@:%lu  %@",name,(unsigned long)lineNumber,snippet];
                 [results addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *action){
                     UITextView *target=v;
-                    if (self.activeMode==5) { if(![name isEqualToString:self.currentFile])[self showProjectFile:name]; target=self.editor; }
+                    if (self.activeMode==5) { [self openSourceFromNavigator:name]; target=self.editor; if(![name isEqualToString:self.currentFile] || ![target.text isEqualToString:body])return; }
+                    else if(self.workspaceTab!=0)[self selectWorkspaceTab:0];
                     else if (self.activeMode==4) target=[name isEqual:@"helper.c"] ? self.helper : self.editor;
                     NSRange destination=definition?[body rangeOfString:q options:NSLiteralSearch range:match]:match;
                     [self jumpToRange:destination.location==NSNotFound?match:destination inView:target];
