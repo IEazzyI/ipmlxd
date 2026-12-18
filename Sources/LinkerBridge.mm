@@ -61,13 +61,13 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
     return result;
 }
 
-NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *extraFrameworks,BOOL objcxx) {
+static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *extraFrameworks,BOOL objcxx,BOOL swift) {
     if (!linkerUsable) return @"FAIL: Restart the app before using LLD again.";
     [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
     NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
     NSString *libs = [sdk.path stringByAppendingPathComponent:@"usr/lib"];
     const char *args[] = {"ld64.lld", "-arch", "arm64", "-platform_version", "ios",
-        "16.0", "16.0", "-e", "_main", "-syslibroot", sdk.fileSystemRepresentation,
+        swift?"17.0":"16.0", swift?"17.0":"16.0", "-e", "_main", "-syslibroot", sdk.fileSystemRepresentation,
         "-o", out.fileSystemRepresentation};
     const char *libraries[] = {"-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
         "-framework", "UIKit", "-framework", "Foundation", "-lobjc", "-lSystem"};
@@ -75,6 +75,8 @@ NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *
     for (NSURL *object in objects) allArgs.push_back(object.fileSystemRepresentation);
     allArgs.append(std::begin(libraries), std::end(libraries));
     if(objcxx)allArgs.push_back("-lc++");
+    NSString *swiftLibs=[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"];
+    if(swift){allArgs.push_back("-L");allArgs.push_back(swiftLibs.fileSystemRepresentation);allArgs.push_back("-rpath");allArgs.push_back("/usr/lib/swift");allArgs.push_back("-lswiftCore");}
     for (NSString *name in extraFrameworks) { allArgs.push_back("-framework"); allArgs.push_back(name.UTF8String); }
     std::string log, errors;
     llvm::raw_string_ostream os(log), es(errors);
@@ -87,8 +89,8 @@ NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *
     bool valid = status.retCode == 0 && h.magic == MH_MAGIC_64 &&
                  h.cputype == CPU_TYPE_ARM64 && h.filetype == MH_EXECUTE;
     if (!valid) [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
-    NSString *summary = valid ? [NSString stringWithFormat:@"PASS: UIKit Mach-O, %lu bytes", (unsigned long)data.length] :
-        [NSString stringWithFormat:@"FAIL: UIKit link (exit %d).", status.retCode];
+    NSString *summary = valid ? [NSString stringWithFormat:@"PASS: %@ Mach-O, %lu bytes", swift?@"Swift":@"UIKit",(unsigned long)data.length] :
+        [NSString stringWithFormat:@"FAIL: %@ link (exit %d).", swift?@"Swift":@"UIKit",status.retCode];
     std::string all = log + errors;
     if (!all.empty()) {
         NSString *msg = [[NSString alloc] initWithBytes:all.data() length:all.size() encoding:NSUTF8StringEncoding];
@@ -97,6 +99,8 @@ NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *
     return summary;
 }
 
+NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,NO);}
+NSString *LinkSwiftObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,NO,YES);}
 NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks){return LinkUIKitProjectObjects(objects,out,sdk,extraFrameworks,NO);}
 NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) { return LinkUIKitWithFrameworks(objects,out,sdk,@[]); }
 

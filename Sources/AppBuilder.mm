@@ -216,6 +216,36 @@ static NSString *lastSDKIdentity=nil;
 static NSMutableDictionary *unitCache=nil;
 static NSUInteger cachedBytes=0;
 void ResetObjectiveCBuildCache(void){lastHeaderState=nil;lastBuildSettings=nil;lastSDKIdentity=nil;unitCache=nil;cachedBytes=0;}
+static NSString *PackageApplication(NSURL *ipa,NSURL *app,NSDictionary *settings,NSString *compiled,NSString *linked,NSString *minimum,NSString *kind){
+    NSFileManager *fm=NSFileManager.defaultManager;NSError *err=nil;NSURL *exe=[app URLByAppendingPathComponent:@"Demo"];
+    if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
+        return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
+    NSMutableDictionary *plist = [@{
+        @"CFBundleIdentifier":settings[@"identifier"], @"CFBundleExecutable":@"Demo",
+        @"CFBundleName":settings[@"name"], @"CFBundleDisplayName":settings[@"name"],
+        @"CFBundlePackageType":@"APPL", @"CFBundleVersion":settings[@"build"], @"CFBundleShortVersionString":settings[@"version"],
+        @"MinimumOSVersion":minimum, @"LSRequiresIPhoneOS":@YES, @"UIDeviceFamily":@[@1,@2],
+        @"UILaunchScreen":@{}, @"CFBundleSupportedPlatforms":@[@"iPhoneOS"]
+    } mutableCopy];
+    if (settings[@"icons"]) {
+        for (NSString *name in IconNames()) {
+            NSData *png=[[NSData alloc] initWithBase64EncodedString:settings[@"icons"][name] options:0];
+            if (![png writeToURL:[app URLByAppendingPathComponent:name] options:NSDataWritingAtomic error:&err])
+                return [NSString stringWithFormat:@"FAIL: Icon: %@",err.localizedDescription];
+        }
+        plist[@"CFBundleIcons"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60"]}};
+        plist[@"CFBundleIcons~ipad"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60",@"AppIcon76x76",@"AppIcon83.5x83.5"]}};
+    }
+    NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
+    if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
+        return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
+    if (!WriteIPA(ipa, app, settings, &err)) return [NSString stringWithFormat:@"FAIL: IPA packaging: %@", err.localizedDescription ?: @"invalid file size"];
+    return [NSString stringWithFormat:@"PASS: local %@ IPA created (%lu bytes).\n%@\n%@\n%@\nExternal signing and installation required.", kind,
+        (unsigned long)[[NSData dataWithContentsOfURL:ipa] length], ipa.path, compiled, linked];
+}
+
+NSString *PackageSwiftIPA(NSURL *ipa,NSURL *app,NSDictionary *settings,NSString *compiled,NSString *linked){return PackageApplication(ipa,app,settings,compiled,linked,@"17.0",@"Swift");}
+
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
     if (!ProjectSettingsValid(settings)) return @"FAIL: Invalid project settings.";
     if (!sources.count || sources.count>100) return @"FAIL: Project must contain 1-100 files.";
@@ -280,30 +310,7 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     NSURL *exe = [app URLByAppendingPathComponent:@"Demo"];
     NSString *linked = LinkUIKitProjectObjects(objects, exe, sdk, settings[@"frameworks"] ?: @[],objcxx);
     if (![linked hasPrefix:@"PASS:"]) return [NSString stringWithFormat:@"%@\n%@",linked,compiled];
-    if (![fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:exe.path error:&err])
-        return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
-    NSMutableDictionary *plist = [@{
-        @"CFBundleIdentifier":settings[@"identifier"], @"CFBundleExecutable":@"Demo",
-        @"CFBundleName":settings[@"name"], @"CFBundleDisplayName":settings[@"name"],
-        @"CFBundlePackageType":@"APPL", @"CFBundleVersion":settings[@"build"], @"CFBundleShortVersionString":settings[@"version"],
-        @"MinimumOSVersion":@"16.0", @"LSRequiresIPhoneOS":@YES, @"UIDeviceFamily":@[@1,@2],
-        @"UILaunchScreen":@{}, @"CFBundleSupportedPlatforms":@[@"iPhoneOS"]
-    } mutableCopy];
-    if (settings[@"icons"]) {
-        for (NSString *name in IconNames()) {
-            NSData *png=[[NSData alloc] initWithBase64EncodedString:settings[@"icons"][name] options:0];
-            if (![png writeToURL:[app URLByAppendingPathComponent:name] options:NSDataWritingAtomic error:&err])
-                return [NSString stringWithFormat:@"FAIL: Icon: %@",err.localizedDescription];
-        }
-        plist[@"CFBundleIcons"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60"]}};
-        plist[@"CFBundleIcons~ipad"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60",@"AppIcon76x76",@"AppIcon83.5x83.5"]}};
-    }
-    NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
-    if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
-        return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];
-    if (!WriteIPA(ipa, app, settings, &err)) return [NSString stringWithFormat:@"FAIL: IPA packaging: %@", err.localizedDescription ?: @"invalid file size"];
-    return [NSString stringWithFormat:@"PASS: local UIKit IPA created (%lu bytes).\n%@\n%@\n%@\nExternal signing and installation required.",
-        (unsigned long)[[NSData dataWithContentsOfURL:ipa] length], ipa.path, compiled, linked];
+    return PackageApplication(ipa,app,settings,compiled,linked,@"16.0",@"UIKit");
 }
 
 NSString *BuildUIKitIPA(NSString *source, NSURL *dir, NSURL *sdk) {

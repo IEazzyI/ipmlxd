@@ -7,3 +7,6 @@ The build uses Appwright's published build recipe and pinned scripts/patches at 
 The Swift SDK is stored separately from the UIKit SDK when imported from Files. A compatible installed SDK may be reused; the compiler requires Swift modules and a matching Xcode 27.2 / Swift 6.4.2 SDK. Swift module compilation does not yet implement linking the generated Swift code or building its IPA, multi-file Swift projects or arbitrary macro plugins. CI performs a host smoke check, builds the native compiler and checks that the final archive contains exactly one application. Device validation is separate.
 
 The old standalone Probe.swift and Info.plist are historical experiments and are not built by this workflow.
+
+## 0.4.2 integration
+The historical limitations above describe v0.5.6. The main app now implements experimental multi-file Swift workspaces and unsigned IPA linking/packaging; the pinned compiler framework ABI is unchanged. Device testing remains pending.

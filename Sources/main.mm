@@ -33,6 +33,8 @@ extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern BOOL SDKIsValid(NSURL *);
+extern NSString *LinkSwiftObjects(NSArray<NSURL *> *,NSURL *,NSURL *,NSArray<NSString *> *);
+extern NSString *PackageSwiftIPA(NSURL *,NSURL *,NSDictionary *,NSString *,NSString *);
 extern NSString *FormatNativeSource(NSString *, BOOL);
 extern NSString *FormatNativeSourceRange(NSString *, BOOL, NSRange);
 extern NSArray<NSString *> *AvailableProjectFrameworks(void);
@@ -53,7 +55,10 @@ static BOOL SwiftCompilerPresent(void) {
 static BOOL SwiftSDKReady(NSURL *sdk) {
     return SDKIsValid(sdk) && [NSFileManager.defaultManager fileExistsAtPath:[sdk.path stringByAppendingPathComponent:@"usr/lib/swift/Swift.swiftmodule"]];
 }
-static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk, BOOL checkOnly) {
+static BOOL SwiftFilenameValid(NSString *name) {
+    return [name isKindOfClass:NSString.class] && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location!=NSNotFound;
+}
+static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
     if (!SwiftSDKReady(sdk)) return @"FAIL: Import a matching iPhoneOS SDK with Swift modules (Xcode 27.2 / Swift 6.4.2).";
     static void *handle=nullptr;
@@ -66,20 +71,29 @@ static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk, BO
     }
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *out=[dir URLByAppendingPathComponent:@"output-swift.o"];
-    NSURL *input=[dir URLByAppendingPathComponent:@"input.swift"];
+    NSURL *inputDir=[dir URLByAppendingPathComponent:@"SwiftSources" isDirectory:YES];
     NSURL *log=[dir URLByAppendingPathComponent:@"swift-frontend.log"];
     NSURL *cache=[dir URLByAppendingPathComponent:@"SwiftModuleCache" isDirectory:YES];
     NSURL *resources=[NSBundle.mainBundle URLForResource:@"SwiftResources" withExtension:nil];
     if(!checkOnly)[fm removeItemAtURL:out error:nullptr]; [fm removeItemAtURL:log error:nullptr];
-    if (!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
-        ![source writeToURL:input atomically:YES encoding:NSUTF8StringEncoding error:nullptr])
-        return @"FAIL: Cannot stage Swift sources or resources.";
-    NSString *swiftModules=[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"];
-    const char *args[]={checkOnly?"-typecheck":"-emit-object","-parse-as-library","-module-name","Demo","-target","arm64-apple-ios17.0",
-        "-sdk",sdk.fileSystemRepresentation,"-resource-dir",resources.fileSystemRepresentation,
-        "-I",swiftModules.fileSystemRepresentation,"-module-cache-path",cache.fileSystemRepresentation,
-        input.fileSystemRepresentation,"-o",out.fileSystemRepresentation};
-    int rc=frontend(sizeof(args)/sizeof(args[0])-(checkOnly?2:0),args,log.fileSystemRepresentation);
+    if(!sources.count || sources.count>32)return @"FAIL: Swift workspace must contain 1-32 files.";
+    [fm removeItemAtURL:inputDir error:nullptr];
+    if(!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
+        ![fm createDirectoryAtURL:inputDir withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift sources or resources.";
+    NSMutableArray<NSString *> *args=[NSMutableArray arrayWithArray:@[checkOnly?@"-typecheck":@"-emit-object",@"-parse-as-library",@"-module-name",@"Demo",@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",cache.path,[settings[@"configuration"] isEqual:@"Release"]?@"-O":@"-Onone",@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
+    NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;
+    for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
+        NSData *bytes=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
+        if(!SwiftFilenameValid(name) || [seen containsObject:name.lowercaseString] || !bytes || bytes.length>2*1024*1024 || total+bytes.length>8*1024*1024)return @"FAIL: Invalid, duplicate or oversized Swift source.";
+        [seen addObject:name.lowercaseString];total+=bytes.length;
+        NSURL *input=[inputDir URLByAppendingPathComponent:name];
+        if(![bytes writeToURL:input atomically:YES])return @"FAIL: Cannot stage Swift source.";
+        [args addObject:input.path];
+    }
+    if(!checkOnly)[args addObjectsFromArray:@[@"-o",out.path]];
+    const char *argv[64]={};if(args.count>64)return @"FAIL: Too many Swift arguments.";
+    for(NSUInteger i=0;i<args.count;i++)argv[i]=[args[i] UTF8String];
+    int rc=frontend((int)args.count,argv,log.fileSystemRepresentation);
     NSString *diagnostics=[NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:nullptr] ?: @"";
     if(checkOnly)return [NSString stringWithFormat:rc==0?@"PASS: Swift type checking.\n%@":@"FAIL: Swift type checking.\n%@",diagnostics];
     NSData *data=rc==0 ? [NSData dataWithContentsOfURL:out] : nil;
@@ -91,6 +105,21 @@ static NSString *CompileSwiftSource(NSString *source, NSURL *dir, NSURL *sdk, BO
         [NSString stringWithFormat:@"FAIL: Swift frontend exit %d or invalid object.\n%@",rc,diagnostics];
 }
 
+static NSString *BuildSwiftWorkspace(NSDictionary *sources,NSDictionary *settings,NSURL *dir,NSURL *sdk,BOOL ipa) {
+    NSURL *output=[dir URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
+    if(ipa)[NSFileManager.defaultManager removeItemAtURL:output error:nullptr];
+    if(!ProjectSettingsValid(settings))return @"FAIL: Invalid Swift app settings.";
+    NSString *compiled=CompileSwiftSources(sources,dir,sdk,NO,settings);
+    if(!ipa || ![compiled hasPrefix:@"PASS:"])return compiled;
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *work=[dir URLByAppendingPathComponent:@"SwiftBuild" isDirectory:YES];
+    [fm removeItemAtURL:work error:nullptr];
+    NSURL *app=[work URLByAppendingPathComponent:@"Payload/Demo.app" isDirectory:YES];
+    if(![fm createDirectoryAtURL:app withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift application.";
+    NSString *linked=LinkSwiftObjects(@[[dir URLByAppendingPathComponent:@"output-swift.o"]],[app URLByAppendingPathComponent:@"Demo"],sdk,settings[@"frameworks"] ?: @[]);
+    if(![linked hasPrefix:@"PASS:"])return [NSString stringWithFormat:@"%@\n%@",linked,compiled];
+    return PackageSwiftIPA(output,app,settings,compiled,linked);
+}
 static NSString *Generate(NSString *ir, NSURL *dir) {
     LLVMInitializeAArch64TargetInfo();
     LLVMInitializeAArch64Target();
@@ -328,8 +357,8 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"More actions": @"Другие действия",
 
             @"UIKit · Build IPA": @"UIKit · Сборка IPA",
-            @"Swift · Object file": @"Swift · Объектный файл",
-            @"SwiftUI · Object file": @"SwiftUI · Объектный файл",
+            @"Swift · Compiler": @"Swift · Компилятор",
+            @"SwiftUI · Compiler": @"SwiftUI · Компилятор",
             @"Create project": @"Создать проект",
             @"Delete project": @"Удалить проект",
             @"No saved projects": @"Нет сохранённых проектов",
@@ -376,7 +405,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Swift SDK ready": @"Swift SDK готов",
             @"Swift SDK installed": @"Swift SDK установлен",
             @"Swift compiler module not included.": @"Модуль компилятора Swift отсутствует в этой сборке.",
-            @"Ready: experimental Swift object compilation.": @"Готово: экспериментальная компиляция Swift в объектный файл.",
+            @"Ready: experimental Swift compilation.": @"Готово: экспериментальная компиляция Swift.",
             @"Swift SDK required. Select a compatible SDK.": @"Требуется совместимый Swift SDK.",
             @"Compile Swift": @"Компилировать Swift",
             @"Full screen": @"На весь экран",
@@ -1118,6 +1147,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic, strong) UIButton *projectsButton;
 @property (nonatomic, strong) NSURL *sdkURL;
 @property (nonatomic, strong) NSURL *swiftSDKURL;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *,NSMutableDictionary<NSString *,NSString *> *> *swiftWorkspaces;
+@property (nonatomic, copy) NSString *swiftFile;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -1637,7 +1668,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         @"You are the coding assistant for ipmlxd v%@, a native iPhone IDE. Answer in the user's language. "
         "The IDE compiles locally using embedded Clang/LLVM/LLD 19.1.7 for arm64. UIKit Objective-C projects support .m and .h source files, with UIKit and Foundation linked by default. "
         "Additional frameworks must be selected from this supported list: %@. Headers alone do not link a framework. "
-        "The user imports an iPhoneOS SDK. UIKit projects produce an unsigned IPA. Swift and SwiftUI modes compile experimental object files, not complete apps. "
+        "The user imports an iPhoneOS SDK. UIKit projects produce an unsigned IPA. Swift and SwiftUI modes support experimental object and IPA builds; device validation is pending. "
         "Preview is a simulated UIKit source preview, not execution of user code. The user chooses and creates files in Files, edits in Editor, builds/exports/signs in Build. "
         "Project settings live in Files. Global SDK, compiler settings, certificates and OTA live in Settings. "
         "Use the native action protocol when project access is enabled. Only claim edits or builds after a successful native tool result. Never claim signing or installation. "
@@ -2477,6 +2508,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:menu animated:YES completion:nil];
     }];
     [self appendPreference:self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK" value:L(self.activeMode>=6 ? (SwiftSDKReady([self activeSwiftSDK]) ? @"Installed" : @"Not installed") : (self.sdkURL ? @"Installed" : @"Not installed")) icon:@"shippingbox" enabled:self.sdkButton.enabled action:^(UIButton *b){[weak importSDK:b];}];
+    if(self.activeMode>=6)[self appendPreference:AIText(@"Настройки Swift",@"Swift settings") value:[self swiftBuildsIPA]?@"IPA":@".o" icon:@"swift" enabled:ready action:^(UIButton *b){[weak showSwiftSettings];}];
     [self appendPreference:@"Build configuration" value:self.projectSettings[@"configuration"] ?: @"Debug" icon:@"slider.horizontal.3" enabled:project action:^(UIButton *b){[weak showConfiguration];}];
     [self appendPreference:AIText(@"Параметры Objective-C",@"Objective-C options") value:nil icon:@"gearshape" enabled:project action:^(UIButton *b){[weak showObjectiveCOptions];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
@@ -2538,7 +2570,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)refreshModeMenu {
     if(!self.modePickerButton || !self.mode) return;
     NSInteger current=self.activeMode;
-    NSString *title=current==5 ? L(@"UIKit · Build IPA") : current==6 ? L(@"Swift · Object file") : current==7 ? L(@"SwiftUI · Object file") : [self.mode titleForSegmentAtIndex:current];
+    NSString *title=current==5 ? L(@"UIKit · Build IPA") : current==6 ? L(@"Swift · Compiler") : current==7 ? L(@"SwiftUI · Compiler") : [self.mode titleForSegmentAtIndex:current];
     [self.modePickerButton setTitle:[self.mode titleForSegmentAtIndex:current] forState:UIControlStateNormal];
     self.modePickerButton.accessibilityLabel=L(@"Compiler mode");
     self.modePickerButton.accessibilityValue=title;
@@ -2553,8 +2585,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             NSInteger index=number.integerValue;
             NSString *name=[self.mode titleForSegmentAtIndex:index];
             if(index==5) name=L(@"UIKit · Build IPA");
-            else if(index==6) name=L(@"Swift · Object file");
-            else if(index==7) name=L(@"SwiftUI · Object file");
+            else if(index==6) name=L(@"Swift · Compiler");
+            else if(index==7) name=L(@"SwiftUI · Compiler");
             UIAction *item=[UIAction actionWithTitle:name image:nil identifier:nil handler:^(__kindof UIAction *action){
                 Lab *strong=weak;
                 if(!strong || !strong.mode.enabled || !strong.editor.editable) return;
@@ -2675,6 +2707,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self scheduleCompletion];
     if(view==self.editor && self.workspaceTab==4 && !view.markedTextRange){[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reloadSourcePreview) object:nil];[self performSelector:@selector(reloadSourcePreview) withObject:nil afterDelay:0.45];}
     if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
+    if(view==self.editor && self.activeMode>=6 && !view.markedTextRange){[self captureSwiftEdit];[self invalidateBuildExport];[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];[self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];}
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
         [self invalidateBuildExport];[self refreshWorkspaceMenus];
         [self captureProjectEdit];
@@ -2683,6 +2716,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
 }
 - (void)autosaveProject {
+    if(self.activeMode>=6){[self persistSwiftWorkspace];return;}
     [self captureProjectEdit];
     [self saveProject];
 }
@@ -3094,12 +3128,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (self.activeMode==5) {
         [self captureProjectEdit];
         if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
-    } else self.drafts[self.activeMode] = self.editor.text;
+    } else if(self.activeMode>=6)[self persistSwiftWorkspace];else self.drafts[self.activeMode] = self.editor.text;
     self.buildIssues=nil;
     self.activeMode = sender.selectedSegmentIndex;
     if((self.workspaceTab==1 || self.workspaceTab==4) && self.activeMode!=5) self.workspaceTab=0;
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions]; [self.helper.undoManager removeAllActions];
-    self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.drafts[self.activeMode];
+    self.swiftFile=self.activeMode>=6?@"App.swift":nil;
+    self.editor.text = self.activeMode==5 ? self.projectSources[self.currentFile] : self.activeMode>=6 ? [self swiftFiles][self.swiftFile] : self.drafts[self.activeMode];
     if(self.activeMode==5 && self.currentFile && ![self.openSourceTabs containsObject:self.currentFile]){[self.openSourceTabs addObject:self.currentFile];[self refreshSourceTabs];}
     [self refreshWorkspaceVisibility];
     [self updateProjectLabel]; [self highlight:self.editor];
@@ -3113,7 +3148,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.runButton setTitle:self.activeMode>=6 ? L(@"Compile Swift") : link ? L(@"Compile + link") : self.activeMode == 5 ? L(@"Build IPA") : L(@"Generate ARM64 object") forState:UIControlStateNormal];
     [self refreshSDKButton];
     self.logView.text = link ? L(@"main.c + helper.c: experimental Mach-O link.") : self.activeMode == 5 ? (self.sdkURL ? L(@"Ready: build UIKit IPA locally.") : L(@"SDK required. Automatic installation or Import SDK.")) : L(@"Ready. Freestanding compilation; no execution.");
-    if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift object compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
+    if (self.activeMode>=6) self.logView.text=!SwiftCompilerPresent() ? L(@"Swift compiler module not included.") : SwiftSDKReady([self activeSwiftSDK]) ? L(@"Ready: experimental Swift compilation.") : L(@"Swift SDK required. Select a compatible SDK.");
     [self invalidateBuildExport];
     [self refreshModeMenu]; [self updateProjectLabel]; [self refreshUndo];
     if(self.workspaceTab==3) [self reloadPreferences];
@@ -3122,6 +3157,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
     sender=self.runButton;
     if(self.activeMode==5){[self captureProjectEdit];if(![self saveProject])return;}
+    if(self.activeMode>=6)[self persistSwiftWorkspace];
     if(self.fullEditor) [self toggleFullEditor:self.fullButton];
     self.workspaceTab=self.aiBuildCompletion?5:2; self.consoleCollapsed=NO; [self refreshWorkspaceVisibility];
     [self closeCodeSearch];
@@ -3140,7 +3176,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self refreshWorkspaceMenus];
     NSInteger mode = self.activeMode;
     NSURL *sdk = mode>=6 ? [self activeSwiftSDK] : self.sdkURL;
-    NSDictionary *sources=[self.projectSources copy], *settings=[self.projectSettings copy];
+    NSDictionary *sources=mode>=6?[[self swiftFiles] copy]:[self.projectSources copy], *settings=mode>=6?[self swiftSettings]:[self.projectSettings copy];
+    BOOL swiftIPA=mode>=6 && [self swiftBuildsIPA];
     NSString *source = [self.editor.text copy], *helper = [self.helper.text copy];
     NSString *buildName=mode==5 ? (self.projectURL.lastPathComponent ?: settings[@"name"]) : [self.mode titleForSegmentAtIndex:mode];
     NSURL *historyRoot=[self historyRoot]; NSDate *started=[NSDate date];
@@ -3149,8 +3186,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSString *stem = mode == 1 ? @"output-c" : mode == 2 ? @"output-cpp17" : @"output-cpp20";
-            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : mode>=6 ? CompileSwiftSource(source,dir,sdk,NO) : CompileSource(source,dir,mode,stem);
-            NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : mode>=6 ? @[@"output-swift.o",@"swift-frontend.log"] : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
+            NSString *result = mode == 0 ? Generate(source,dir) : mode == 4 ? GenerateLinked(source,helper,dir) : mode == 5 ? BuildProjectIPA(sources,settings,dir,sdk) : mode>=6 ? BuildSwiftWorkspace(sources,settings,dir,sdk,swiftIPA) : CompileSource(source,dir,mode,stem);
+            NSArray<NSString *> *names = mode == 0 ? @[@"output.o",@"result.txt"] : mode == 4 ? @[@"linked.macho",@"link-main.o",@"link-helper.o",@"link-result.txt"] : mode == 5 ? @[@"Demo-unsigned.ipa"] : mode>=6 ? (swiftIPA?@[@"Demo-unsigned.ipa",@"swift-frontend.log"]:@[@"output-swift.o",@"swift-frontend.log"]) : @[[stem stringByAppendingString:@".o"],[stem stringByAppendingString:@".txt"]];
             NSMutableArray<NSURL *> *files = [NSMutableArray array];
             if ([result hasPrefix:@"PASS:"]) {
                 for (NSString *name in names) {
@@ -3355,6 +3392,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (purpose==5) { [self importResource:url]; return; }
     if (purpose==6) { NSString *group=self.sourceImportGroup ?: @"";self.sourceImportGroup=nil;[self importLocalSources:urls inGroup:group]; return; }
     if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
+    if(purpose==9){[self importSwiftFiles:urls];return;}
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
     [self showSDKProgress:L(@"Importing SDK from Files...") fraction:-1];
@@ -3469,7 +3507,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)activateUIKitFile:(NSString *)file {
     [self invalidateBuildExport];self.objectiveCAnalysis=nil;self.objectiveCAnalyzedSources=nil;self.objectiveCAnalyzedSettings=nil;
     [self.openSourceTabs removeAllObjects];self.navigatorFilter=nil;[self.expandedNodes addObject:@"root"];[self.expandedNodes addObject:@"sources"];
-    if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
+    if(self.activeMode>=6)[self persistSwiftWorkspace];else if (self.activeMode!=5) self.drafts[self.activeMode]=self.editor.text ?: @"";
     self.activeMode=5; self.mode.selectedSegmentIndex=5; self.workspaceTab=0; self.consoleCollapsed=YES; [self refreshWorkspaceVisibility];
     [self refreshModeMenu];
     [self refreshSDKButton];
@@ -3506,13 +3544,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.projectLabel.text=[NSString stringWithFormat:@"%@ / %@",name,self.currentFile ?: @"main.m"];
     [self.projectsButton setTitle:[NSString stringWithFormat:@"  %@  ▾",name] forState:UIControlStateNormal];
     self.projectsButton.accessibilityLabel=L(@"Projects");
-    NSString *filename=self.activeMode==5 ? self.currentFile ?: @"main.m" : self.activeMode>=6 ? @"main.swift" : self.activeMode==0 ? @"main.ll" : self.activeMode==2 || self.activeMode==3 ? @"main.cpp" : @"main.c";
+    NSString *filename=self.activeMode==5 ? self.currentFile ?: @"main.m" : self.activeMode>=6 ? (self.swiftFile ?: @"App.swift") : self.activeMode==0 ? @"main.ll" : self.activeMode==2 || self.activeMode==3 ? @"main.cpp" : @"main.c";
     [self.fileButton setTitle:filename forState:UIControlStateNormal];
     self.fileButton.enabled=self.activeMode==5 && self.editor.editable;
     [self.fileButton setTitleColor:UIColor.labelColor forState:UIControlStateDisabled];
     self.addSourceButton.hidden=self.activeMode!=5;
     self.addSourceButton.enabled=self.editor.editable;
-    [self.runButton setTitle:L(self.activeMode==5 ? @"Build" : @"Compile") forState:UIControlStateNormal];
+    [self.runButton setTitle:L(self.activeMode==5 || (self.activeMode>=6 && [self swiftBuildsIPA]) ? @"Build IPA" : @"Compile") forState:UIControlStateNormal];
     [self.exportButton setTitle:L(self.activeMode==5 ? @"Export IPA" : @"Export") forState:UIControlStateNormal];
     self.exportButton.accessibilityLabel=L(@"Export");
     [self refreshWorkspaceMenus]; if(self.workspaceTab==1) [self reloadNavigator];
@@ -3936,7 +3974,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *file=issue[@"file"];
     if (self.activeMode==5) return v==self.editor && [file isEqualToString:self.currentFile];
     if (self.activeMode==4) return [file isEqualToString:v==self.helper ? @"link-helper.c" : @"link-main.c"];
-    if (self.activeMode>=6) return v==self.editor && [file isEqualToString:@"input.swift"];
+    if (self.activeMode>=6) return v==self.editor && [file isEqualToString:self.swiftFile];
     NSString *stem=self.activeMode==1 ? @"output-c.c" : self.activeMode==2 ? @"output-cpp17.cpp" : @"output-cpp20.cpp";
     return self.activeMode!=0 && v==self.editor && [file isEqualToString:stem];
 }
@@ -3986,6 +4024,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSString *title=[NSString stringWithFormat:@"%@:%@:%@ · %@: %@",issue[@"file"],issue[@"line"],issue[@"column"] ?: @1,issue[@"severity"] ?: @"error",issue[@"message"]];
         [menu addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
             if (self.activeMode==5 && self.projectSources[issue[@"file"]]) { [self captureProjectEdit]; if(![self.currentFile isEqualToString:issue[@"file"]])[self showProjectFile:issue[@"file"]]; }
+            if(self.activeMode>=6 && [self swiftFiles][issue[@"file"]]){[self selectWorkspaceTab:0];[self showSwiftFile:issue[@"file"]];}
             UITextView *v=self.activeMode==4 && [issue[@"file"] isEqual:@"link-helper.c"] ? self.helper : self.editor;
             if ([self issue:issue matchesView:v]) { [self selectWorkspaceTab:0];[self jumpToRange:[self jumpSymbolRangeAtLine:[issue[@"line"] unsignedIntegerValue] column:[issue[@"column"] unsignedIntegerValue] name:nil text:v.text] inView:v color:[issue[@"severity"] isEqual:@"warning"]?UIColor.systemOrangeColor:UIColor.systemRedColor]; }
         }]];
@@ -4013,7 +4052,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSMutableSet *words=[NSMutableSet setWithArray:@[@"int",@"void",@"return",@"const",@"struct",@"class",@"if",@"else",@"for",@"while",@"static",@"NSString",@"NSInteger",@"NSArray",@"NSDictionary",@"UIView",@"UILabel",@"UIButton",@"UIViewController",@"import",@"func",@"let",@"var",@"public",@"private",@"some",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
     if(self.activeMode>=6)words=[NSMutableSet setWithArray:@[@"actor",@"async",@"await",@"associatedtype",@"catch",@"class",@"defer",@"do",@"enum",@"extension",@"false",@"func",@"guard",@"if",@"import",@"init",@"internal",@"let",@"nil",@"nonisolated",@"private",@"protocol",@"public",@"return",@"some",@"static",@"struct",@"switch",@"throw",@"throws",@"true",@"typealias",@"var",@"where",@"while",@"Int",@"String",@"Bool",@"Array",@"Dictionary",@"Optional",@"Task",@"View",@"Text",@"VStack",@"HStack",@"WindowGroup"]];
     NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"\\b[A-Za-z_][A-Za-z0-9_]{1,79}\\b" options:0 error:nullptr];
-    NSArray *texts=self.activeMode==5 ? [@[text] arrayByAddingObjectsFromArray:self.projectSources.allValues] : @[text];
+    NSArray *texts=self.activeMode==5 ? [@[text] arrayByAddingObjectsFromArray:self.projectSources.allValues] : self.activeMode>=6 ? [@[text] arrayByAddingObjectsFromArray:[self swiftFiles].allValues] : @[text];
     NSUInteger budget=160000;
     for (NSString *body in texts) {
         NSUInteger length=MIN(body.length,budget); if (!length) continue;
@@ -4329,21 +4368,124 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     });
 }
+- (NSURL *)swiftWorkspaceURL {
+    NSURL *root=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr];
+    return [root URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftWorkspace-%ld.json",(long)self.activeMode]];
+}
+- (NSMutableDictionary<NSString *,NSString *> *)swiftFiles {
+    if(!self.swiftWorkspaces)self.swiftWorkspaces=[NSMutableDictionary dictionary];
+    NSNumber *mode=@(self.activeMode);
+    if(!self.swiftWorkspaces[mode]){
+        NSMutableDictionary *files=[NSMutableDictionary dictionary];
+        NSData *data=[NSData dataWithContentsOfURL:[self swiftWorkspaceURL]];
+        id saved=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]:nil;
+        if([saved isKindOfClass:NSDictionary.class] && [saved count]<=32)
+            for(id name in saved)if(SwiftFilenameValid(name) && [saved[name] isKindOfClass:NSString.class])files[name]=saved[name];
+        if(!files[@"App.swift"])files[@"App.swift"]=self.drafts[self.activeMode] ?: @"";
+        self.swiftWorkspaces[mode]=files;
+    }
+    return self.swiftWorkspaces[mode];
+}
+- (void)captureSwiftEdit {
+    if(self.activeMode>=6 && self.swiftFile.length && self.editor && !self.editor.markedTextRange)[self swiftFiles][self.swiftFile]=self.editor.text ?: @"";
+}
+- (void)persistSwiftWorkspace {
+    if(self.activeMode<6)return;
+    [self captureSwiftEdit];
+    NSData *data=[NSJSONSerialization dataWithJSONObject:[self swiftFiles] options:0 error:nullptr];
+    if(!data || ![data writeToURL:[self swiftWorkspaceURL] atomically:YES])self.logView.text=AIText(@"Не удалось сохранить Swift-файлы.",@"Could not save Swift files.");
+}
+- (void)showSwiftFile:(NSString *)name {
+    if(self.activeMode<6 || !self.editor.editable || ![self swiftFiles][name])return;
+    [self captureSwiftEdit];[self closeCodeSearch];[self clearJumpHighlight:self.editor];
+    self.swiftFile=name;self.editor.text=[self swiftFiles][name];[self.editor.undoManager removeAllActions];
+    [self.editor setContentOffset:CGPointZero animated:NO];[self highlight:self.editor];[self updateProjectLabel];[self refreshUndo];
+}
+- (void)showSwiftFiles {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    [self captureSwiftEdit];
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Файлы Swift",@"Swift files") message:nil preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    for(NSString *name in [self swiftFiles])
+        [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSwiftFile:name];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Создать файл",@"Create file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Новый файл Swift",@"New Swift file") message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=@"Helper.swift";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+            NSString *name=form.textFields.firstObject.text;NSMutableDictionary *files=[self swiftFiles];BOOL duplicate=NO;
+            for(NSString *old in files)if([old caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
+            if(!SwiftFilenameValid(name) || duplicate || files.count>=32){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            files[name]=@"import Foundation\n";[self showSwiftFile:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
+        }]];[self presentViewController:form animated:YES completion:nil];
+    }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать Swift-файлы",@"Import Swift files") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
+    if(![self.swiftFile isEqual:@"App.swift"] && self.swiftFile.length)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить текущий файл",@"Delete current file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
+        NSString *name=[self.swiftFile copy];UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Delete") message:name preferredStyle:UIAlertControllerStyleAlert];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){[self showSwiftFile:@"App.swift"];[[self swiftFiles] removeObjectForKey:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];}]];
+        [self presentViewController:form animated:YES completion:nil];
+    }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
+- (void)importSwiftFiles:(NSArray<NSURL *> *)urls {
+    if(self.activeMode<6 || !self.editor.editable)return;
+    [self captureSwiftEdit];NSMutableDictionary *files=[[self swiftFiles] mutableCopy];NSMutableSet *names=[NSMutableSet set];
+    for(NSString *name in files)[names addObject:name.lowercaseString];
+    NSUInteger total=0;for(NSString *body in files.allValues)total+=[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    for(NSURL *url in urls){
+        NSString *name=url.lastPathComponent;NSData *data=[self readSelectedFile:url limit:2*1024*1024];NSString *body=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
+        if(!SwiftFilenameValid(name) || [names containsObject:name.lowercaseString] || !body || files.count>=32 || total+data.length>8*1024*1024){[self fileNotice:AIText(@"Импорт отменён: недопустимый файл, дубликат или превышение лимита.",@"Import cancelled: invalid file, duplicate or size limit.")];return;}
+        files[name]=body;[names addObject:name.lowercaseString];total+=data.length;
+    }
+    self.swiftWorkspaces[@(self.activeMode)]=files;[self showSwiftFile:urls.firstObject.lastPathComponent];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
+}
+- (NSString *)swiftSettingsKey {return [NSString stringWithFormat:@"SwiftSettings-%ld",(long)self.activeMode];}
+- (NSDictionary *)swiftSettings {
+    NSDictionary *saved=[NSUserDefaults.standardUserDefaults dictionaryForKey:[self swiftSettingsKey]];
+    return ProjectSettingsValid(saved)?saved:DefaultProjectSettings();
+}
+- (BOOL)swiftBuildsIPA {
+    id target=[self swiftSettings][@"ipa"];return target?[target boolValue]:self.activeMode==7;
+}
+- (void)showSwiftSettings {
+    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
+    NSDictionary *settings=[self swiftSettings];BOOL ipa=[self swiftBuildsIPA];
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Настройки Swift",@"Swift settings") message:nil preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    void (^change)(NSString *,id)=^(NSString *key,id value){NSMutableDictionary *next=[settings mutableCopy];next[key]=value;[NSUserDefaults.standardUserDefaults setObject:next forKey:[self swiftSettingsKey]];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];[self updateProjectLabel];if(self.workspaceTab==3)[self reloadPreferences];};
+    [menu addAction:[EditorFlatAction actionWithTitle:ipa?AIText(@"Результат: IPA → объектный файл",@"Output: IPA → object file"):AIText(@"Результат: объектный файл → IPA",@"Output: object file → IPA") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"ipa",@(!ipa));}]];
+    BOOL release=[settings[@"configuration"] isEqual:@"Release"];
+    [menu addAction:[EditorFlatAction actionWithTitle:release?@"Release → Debug":@"Debug → Release" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"configuration",release?@"Debug":@"Release");}]];
+    BOOL six=[settings[@"language"] isEqual:@"6"];
+    [menu addAction:[EditorFlatAction actionWithTitle:six?@"Swift 6 → Swift 5":@"Swift 5 → Swift 6" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"language",six?@"5":@"6");}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Параметры приложения",@"App metadata") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"App settings") message:nil preferredStyle:UIAlertControllerStyleAlert];
+        NSArray *keys=@[@"name",@"identifier",@"version",@"build"],*labels=@[L(@"Display name"),L(@"Bundle identifier"),L(@"Version"),L(@"Build number")];
+        for(NSUInteger i=0;i<keys.count;i++)[form addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=labels[i];f.text=settings[keys[i]];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+            NSMutableDictionary *next=[settings mutableCopy];for(NSUInteger i=0;i<keys.count;i++)next[keys[i]]=form.textFields[i].text ?: @"";
+            if(!ProjectSettingsValid(next)){[self fileNotice:L(@"FAIL: Invalid name, Bundle ID, version or build number.")];return;}
+            [NSUserDefaults.standardUserDefaults setObject:next forKey:[self swiftSettingsKey]];[self invalidateBuildExport];if(self.workspaceTab==3)[self reloadPreferences];
+        }]];[self presentViewController:form animated:YES completion:nil];
+    }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
+}
 - (void)checkSwift {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSURL *sdk=[self activeSwiftSDK];if(!SwiftCompilerPresent() || !SwiftSDKReady(sdk)){[self fileNotice:L(@"Swift SDK required. Select a compatible SDK.")];return;}
-    NSString *source=[self.editor.text copy];NSInteger mode=self.activeMode;
+    [self captureSwiftEdit];NSDictionary *sources=[[self swiftFiles] copy],*settings=[self swiftSettings];NSInteger mode=self.activeMode;
     [self hideCodeKeyboard:nil];[self setSDKBusy:YES];self.logView.text=AIText(@"Проверка Swift без сборки…",@"Checking Swift without building…");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"SwiftCheck-" stringByAppendingString:NSUUID.UUID.UUIDString]] isDirectory:YES];
             NSError *error=nil;NSString *result;
-            if([NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:&error])result=CompileSwiftSource(source,work,sdk,YES);
+            if([NSFileManager.defaultManager createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:&error])result=CompileSwiftSources(sources,work,sdk,YES,settings);
             else result=[@"FAIL: " stringByAppendingString:error.localizedDescription ?: @"Cannot create check directory."];
             [NSFileManager.defaultManager removeItemAtURL:work error:nullptr];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setSDKBusy:NO];self.logView.text=result;
-                if(self.activeMode==mode && [self.editor.text isEqualToString:source]){self.buildIssues=[self issuesFromLog:result];[self highlight:self.editor];}
+                if(self.activeMode==mode && [[self swiftFiles] isEqual:sources]){self.buildIssues=[self issuesFromLog:result];[self highlight:self.editor];}
                 [self fileNotice:[result hasPrefix:@"PASS:"]?AIText(@"Swift: проверка пройдена.",@"Swift: check passed."):AIText(@"Swift: проверка не пройдена. Откройте ошибки сборки или журнал.",@"Swift: check failed. Open issues or the build log.")];
             });
         }
@@ -4369,7 +4511,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         add(compile,AIText(@"Очистка кэша компиляции",@"Clean compiler cache"),nil,YES,^{ResetObjectiveCBuildCache();[self fileNotice:AIText(@"Кэш очищен.",@"Cache cleared.")];});
         for(NSString *other in [self counterpartFiles:self.currentFile])add(navigation,[NSString stringWithFormat:@"%@ %@",AIText(@"Связанный файл:",@"Related file:"),other],nil,YES,^{[self openSourceFromNavigator:other];});
     }
-    if(swift)add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});
+    if(swift){add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});add(navigation,AIText(@"Файлы Swift",@"Swift files"),nil,YES,^{[self showSwiftFiles];});}
     add(analysis,L(@"Issues"),@"⌘5",YES,^{[self showIssues];});
     add(compile,L(@"Process monitor"),nil,YES,^{[self toggleMonitor];});
     add(navigation,L(@"Go to definition"),@"⌃⌘J",YES,^{[self searchCode:YES];});
@@ -4579,7 +4721,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)presentMoreFilesPicker:(NSInteger)purpose {
     self.pickerPurpose=purpose;
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
-    picker.delegate=self; picker.allowsMultipleSelection=purpose==6;
+    picker.delegate=self; picker.allowsMultipleSelection=purpose==6 || purpose==9;
     [self presentViewController:picker animated:YES completion:nil];
 }
 - (NSData *)readSelectedFile:(NSURL *)url limit:(NSUInteger)limit {
