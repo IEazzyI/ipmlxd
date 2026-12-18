@@ -19,7 +19,7 @@ NSString *CompileWithOptions(NSString *source, NSURL *work, NSInteger language, 
 }
 NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *frameworks) {
     if (![frameworks isEqual:@[@"CoreGraphics",@"WebKit"]]) return @"FAIL: expected selected frameworks.";
-    if (objects.count!=2 || compiledCount!=2) return @"FAIL: expected two objects";
+    if (objects.count!=2) return @"FAIL: expected two objects";
     for (NSURL *obj in objects) if (![NSFileManager.defaultManager fileExistsAtPath:obj.path]) return @"FAIL: missing object";
     return [@"mock executable" writeToURL:out atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ? @"PASS: mock link" : @"FAIL: mock link write";
 }
@@ -87,6 +87,10 @@ int main(int argc,char **argv) {
         NSLog(@"%@",result);
         if(![result hasPrefix:@"PASS:"])return 6;
         result=BuildProjectIPA(sources,withIcons,dir,sdk);if(![result hasPrefix:@"PASS:"] || ![result containsString:@"Reused unchanged object"] || compiledCount!=2)return 24;
+        NSMutableDictionary *updated=[sources mutableCopy];updated[@"Helper.h"]=@"int helper(void);\n// changed header";
+        result=BuildProjectIPA(updated,withIcons,dir,sdk);if(![result hasPrefix:@"PASS:"] || [result containsString:@"Reused unchanged object"] || compiledCount!=4)return 27;
+        updated[@"main.m"]=@"#import \"Helper.h\"\nint main(){return helper()+1;}";
+        result=BuildProjectIPA(updated,withIcons,dir,sdk);if(![result hasPrefix:@"PASS:"] || ![result containsString:@"Reused unchanged object"] || compiledCount!=5)return 28;
         return 0;
     }
 }

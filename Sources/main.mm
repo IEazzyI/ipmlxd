@@ -1242,7 +1242,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             else {self.logView.text=L(@"Select a valid line");return;}
         }
         [v becomeFirstResponder];
-        [self jumpToRange:NSMakeRange(range.location,0) inView:v];
+        [self jumpToRange:range inView:v];
     }]];
     [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:prompt animated:YES completion:nil];
@@ -1348,6 +1348,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Свернуть / развернуть код",@"Fold / expand code") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak foldSelection];}]];
         }
     }
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Tools") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[weak showEditorTools:nil];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
@@ -1367,8 +1368,12 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIView *panel=[UIView new];panel.clipsToBounds=YES;panel.backgroundColor=[self workspaceColor:1];panel.layer.cornerRadius=10;self.persistentEditorPanel=panel;
     self.panelToggle=[UIButton buttonWithType:UIButtonTypeSystem];self.panelToggle.titleLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];[self.panelToggle addTarget:self action:@selector(togglePersistentEditorPanel:) forControlEvents:UIControlEventTouchUpInside];
     UIView *tools=((CodeView *)self.editor).toolPanel;tools.translatesAutoresizingMaskIntoConstraints=NO;self.panelToggle.translatesAutoresizingMaskIntoConstraints=NO;
+    UIButton *editorTools=[UIButton buttonWithType:UIButtonTypeSystem];editorTools.translatesAutoresizingMaskIntoConstraints=NO;
+    [editorTools setImage:[UIImage systemImageNamed:@"wrench.and.screwdriver"] forState:UIControlStateNormal];editorTools.accessibilityLabel=L(@"Tools");
+    [editorTools addTarget:self action:@selector(showEditorTools:) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:editorTools];[NSLayoutConstraint activateConstraints:@[[editorTools.topAnchor constraintEqualToAnchor:panel.topAnchor],[editorTools.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-4],[editorTools.widthAnchor constraintEqualToConstant:40],[editorTools.heightAnchor constraintEqualToConstant:30]]];
     [panel addSubview:self.panelToggle];[panel addSubview:tools];self.persistentEditorHeight=[panel.heightAnchor constraintEqualToConstant:112];
-    [NSLayoutConstraint activateConstraints:@[self.persistentEditorHeight,[self.panelToggle.topAnchor constraintEqualToAnchor:panel.topAnchor],[self.panelToggle.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[self.panelToggle.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],[self.panelToggle.heightAnchor constraintEqualToConstant:30],[tools.topAnchor constraintEqualToAnchor:self.panelToggle.bottomAnchor],[tools.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[tools.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],[tools.heightAnchor constraintEqualToConstant:82]]];
+    [NSLayoutConstraint activateConstraints:@[self.persistentEditorHeight,[self.panelToggle.topAnchor constraintEqualToAnchor:panel.topAnchor],[self.panelToggle.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[self.panelToggle.trailingAnchor constraintEqualToAnchor:editorTools.leadingAnchor],[self.panelToggle.heightAnchor constraintEqualToConstant:30],[tools.topAnchor constraintEqualToAnchor:self.panelToggle.bottomAnchor],[tools.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],[tools.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],[tools.heightAnchor constraintEqualToConstant:82]]];
     [self applyPersistentEditorPanel];
 }
 - (void)kFind:(id)sender { if([self keyboardActionAvailable:_cmd]) [self findFocusedCode:NO]; }
@@ -2590,6 +2595,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return NO;
 }
 - (void)textViewDidChange:(UITextView *)view {
+    [self clearJumpHighlight:view];
     if([view isKindOfClass:CodeView.class])[(CodeView *)view clearCodeFold];
     self.buildIssues=nil;
     [self highlight:view];
@@ -2998,7 +3004,20 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)changeMode:(UISegmentedControl *)sender {
+    NSInteger requested=sender.selectedSegmentIndex;
+    if(requested==self.activeMode)return;
+    if(self.activeMode==5 && requested!=5){
+        sender.selectedSegmentIndex=5;
+        EditorFlatMenu *confirm=[EditorFlatMenu alertControllerWithTitle:AIText(@"Выйти из UIKit-проекта?",@"Leave UIKit project?") message:AIText(@"Это отдельный демонстрационный режим, а не стандарт C/C++ проекта. Стандарт меняется в параметрах Objective-C.",@"This is a separate demo mode, not the project C/C++ standard. Change the standard in Objective-C options.") preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[EditorFlatAction actionWithTitle:AIText(@"Открыть демонстрационный режим",@"Open demo mode") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){self.mode.selectedSegmentIndex=requested;[self performModeChange:self.mode];}]];
+        [confirm addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:confirm animated:YES completion:nil];return;
+    }
+    [self performModeChange:sender];
+}
+- (void)performModeChange:(UISegmentedControl *)sender {
     [self closeCodeSearch];
+    [self clearJumpHighlight:self.editor];[self clearJumpHighlight:self.helper];
     if (self.activeMode==5) {
         [self captureProjectEdit];
         if (![self saveProject]) { sender.selectedSegmentIndex=self.activeMode; return; }
@@ -3442,7 +3461,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showProjectFile:(NSString *)name {
     if(!self.projectSources[name])return;
     [self closeCodeSearch];
-    self.currentFile=name; self.editor.text=self.projectSources[name];
+    [self clearJumpHighlight:self.editor];self.currentFile=name; self.editor.text=self.projectSources[name];
     if(![self.openSourceTabs containsObject:name])[self.openSourceTabs addObject:name];
     self.lastEditor=self.editor; [self.editor.undoManager removeAllActions];
     [self rememberProjectSession];
@@ -3842,10 +3861,47 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *stem=self.activeMode==1 ? @"output-c.c" : self.activeMode==2 ? @"output-cpp17.cpp" : @"output-cpp20.cpp";
     return self.activeMode!=0 && v==self.editor && [file isEqualToString:stem];
 }
+- (void)clearJumpHighlight:(UITextView *)v {
+    if(v.textStorage.length)[v.layoutManager removeTemporaryAttribute:NSBackgroundColorAttributeName forCharacterRange:NSMakeRange(0,v.textStorage.length)];
+}
+- (NSRange)jumpSymbolRangeAtLine:(NSUInteger)line column:(NSUInteger)column name:(NSString *)name text:(NSString *)body {
+    NSRange row=[self lineRange:line inText:body];
+    if(row.location==NSNotFound)return row;
+    NSString *lineText=[body substringWithRange:row];
+    NSData *bytes=[lineText dataUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger offset=MIN(column?column-1:0,bytes.length);
+    NSString *prefix=[[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0,offset)] encoding:NSUTF8StringEncoding];
+    NSUInteger pos=row.location+(prefix?prefix.length:0),end=NSMaxRange(row);
+    if(name.length){
+        NSString *first=[[name componentsSeparatedByString:@":"] firstObject];
+        if(first.length){NSRange match=[body rangeOfString:first options:NSLiteralSearch range:row];if(match.location!=NSNotFound)return match;}
+    }
+    NSMutableCharacterSet *chars=[NSCharacterSet.alphanumericCharacterSet mutableCopy];[chars addCharactersInString:@"_"];
+    if(pos<end && [chars characterIsMember:[body characterAtIndex:pos]]){
+        NSUInteger start=pos,finish=pos;
+        while(start>row.location && [chars characterIsMember:[body characterAtIndex:start-1]])start--;
+        while(finish<end && [chars characterIsMember:[body characterAtIndex:finish]])finish++;
+        return NSMakeRange(start,finish-start);
+    }
+    if(pos<end && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[body characterAtIndex:pos]])return [body rangeOfComposedCharacterSequenceAtIndex:pos];
+    while(pos<end && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[body characterAtIndex:pos]])pos++;
+    while(end>pos && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[body characterAtIndex:end-1]])end--;
+    return NSMakeRange(pos,end-pos);
+}
 - (void)jumpToRange:(NSRange)range inView:(UITextView *)v {
+    [self jumpToRange:range inView:v color:UIColor.systemPurpleColor];
+}
+- (void)jumpToRange:(NSRange)range inView:(UITextView *)v color:(UIColor *)color {
     if(range.location==NSNotFound || range.location>v.text.length || range.length>v.text.length-range.location)return;
     if([v isKindOfClass:CodeView.class])[(CodeView *)v clearCodeFold];
-    self.lastEditor=v;v.selectedRange=range;[self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
+    [self clearJumpHighlight:self.editor];[self clearJumpHighlight:self.helper];
+    self.lastEditor=v;v.selectedRange=range;
+    if(v.text.length && range.location<v.text.length){
+        NSRange row=[v.text lineRangeForRange:NSMakeRange(range.location,0)];
+        [v.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:[color colorWithAlphaComponent:0.20] forCharacterRange:row];
+        if(range.length)[v.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:[color colorWithAlphaComponent:0.50] forCharacterRange:range];
+    }
+    [self.view layoutIfNeeded];[v.layoutManager ensureLayoutForTextContainer:v.textContainer];
     void (^scroll)(void)=^{if(!NSEqualRanges(v.selectedRange,range) || self.lastEditor!=v)return;[v.layoutManager ensureLayoutForTextContainer:v.textContainer];UITextPosition *pos=[v positionFromPosition:v.beginningOfDocument offset:range.location];if(pos){CGRect caret=[v caretRectForPosition:pos];caret.origin.y-=36;caret.size.height+=72;[v scrollRectToVisible:caret animated:NO];}};
     scroll();dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),scroll);
 }
@@ -3856,7 +3912,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [menu addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
             if (self.activeMode==5 && self.projectSources[issue[@"file"]]) { [self captureProjectEdit]; if(![self.currentFile isEqualToString:issue[@"file"]])[self showProjectFile:issue[@"file"]]; }
             UITextView *v=self.activeMode==4 && [issue[@"file"] isEqual:@"link-helper.c"] ? self.helper : self.editor;
-            if ([self issue:issue matchesView:v]) { [self selectWorkspaceTab:0];[self jumpToRange:[self lineRange:[issue[@"line"] unsignedIntegerValue] inText:v.text] inView:v]; }
+            if ([self issue:issue matchesView:v]) { [self selectWorkspaceTab:0];[self jumpToRange:[self jumpSymbolRangeAtLine:[issue[@"line"] unsignedIntegerValue] column:[issue[@"column"] unsignedIntegerValue] name:nil text:v.text] inView:v color:[issue[@"severity"] isEqual:@"warning"]?UIColor.systemOrangeColor:UIColor.systemRedColor]; }
         }]];
     }
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];
@@ -3961,7 +4017,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                     UITextView *target=v;
                     if (self.activeMode==5) { if(![name isEqualToString:self.currentFile])[self showProjectFile:name]; target=self.editor; }
                     else if (self.activeMode==4) target=[name isEqual:@"helper.c"] ? self.helper : self.editor;
-                    [self jumpToRange:match inView:target];
+                    NSRange destination=definition?[body rangeOfString:q options:NSLiteralSearch range:match]:match;
+                    [self jumpToRange:destination.location==NSNotFound?match:destination inView:target];
                 }]];
                 count++; pos=NSMaxRange(match);
             }
@@ -4080,7 +4137,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [p addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         NSString *query=p.textFields.firstObject.text ?: @"";EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Объявления и реализации",@"Declarations and implementations") message:query preferredStyle:UIAlertControllerStyleAlert];NSUInteger count=0;
         for(NSDictionary *row in rows){NSString *name=row[@"name"];if(query.length && [name rangeOfString:query options:NSCaseInsensitiveSearch].location==NSNotFound)continue;if(!self.projectSources[row[@"file"]])continue;if(count++>=100)break;
-            [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@\n%@:%@",name,row[@"kind"],row[@"file"],row[@"line"]] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){if(![self objectiveCAnalysisIsCurrent])return;[self openSourceFromNavigator:row[@"file"]];[self jumpToRange:[self lineRange:[row[@"line"] unsignedIntegerValue] inText:self.editor.text] inView:self.editor];}]];
+            [m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@\n%@:%@",name,row[@"kind"],row[@"file"],row[@"line"]] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){if(![self objectiveCAnalysisIsCurrent])return;[self openSourceFromNavigator:row[@"file"]];[self jumpToRange:[self jumpSymbolRangeAtLine:[row[@"line"] unsignedIntegerValue] column:[row[@"column"] unsignedIntegerValue] name:row[@"name"] text:self.editor.text] inView:self.editor];}]];
         }
         if(!count)m.message=L(@"No matches");[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
     }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
@@ -4262,6 +4319,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self invalidateBuildExport]; if(self.workspaceTab==1) [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences]; return YES;
 }
 - (void)changeObjectiveCOption:(NSString *)key value:(id)value {
+    if(self.activeMode!=5 || !self.editor.editable)return;
     [self captureProjectEdit];NSMutableDictionary *settings=[self.projectSettings mutableCopy],*options=[settings[@"objcOptions"] mutableCopy] ?: [NSMutableDictionary dictionary];
     options[key]=value;settings[@"objcOptions"]=options;if(![self applyProjectSettings:settings])[self fileNotice:L(@"Invalid or duplicate file")];
     else {self.objectiveCAnalysis=nil;self.buildIssues=nil;[self highlight:self.editor];}
@@ -4270,11 +4328,12 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *key=cpp?@"cppStandard":@"cStandard";
     NSString *current=self.projectSettings[@"objcOptions"][key] ?: (cpp?@"c++17":@"gnu17");
     NSArray *values=cpp?@[@"c++14",@"c++17",@"c++20",@"gnu++17",@"gnu++20"]:@[@"gnu11",@"gnu17",@"gnu23",@"c11",@"c17",@"c23"];
-    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:cpp?@"C++":@"C" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:cpp?AIText(@"Стандарт C++ проекта",@"Project C++ standard"):AIText(@"Стандарт C проекта",@"Project C standard") message:AIText(@"Режим UIKit и открытые файлы сохраняются.",@"UIKit mode and open files are preserved.") preferredStyle:UIAlertControllerStyleAlert];
     for(NSString *value in values)[m addAction:[EditorFlatAction actionWithTitle:[NSString stringWithFormat:@"%@%@",[value isEqual:current]?@"✓ ":@"",value] style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self changeObjectiveCOption:key value:value];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)showObjectiveCOptions {
+    if(self.activeMode!=5 || !self.editor.editable)return;
     NSDictionary *options=self.projectSettings[@"objcOptions"] ?: @{};
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Параметры Objective-C",@"Objective-C options") message:AIText(@"Параметры компиляции и проверки кода",@"Compilation and checking options") preferredStyle:UIAlertControllerStyleAlert];
     BOOL arc=![options[@"arc"] isEqual:@NO];

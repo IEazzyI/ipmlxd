@@ -60,7 +60,9 @@ public:
             auto *str=results[i].CreateCodeCompletionString(S,context,getAllocator(),info,true);
             if(!str || !str->getTypedText())continue;
             NSString *word=LabString(str->getTypedText());if(!word.length || (prefix.length && ![word hasPrefix:prefix]))continue;
-            NSString *signature=LabString(str->getAsString()),*doc=str->getBriefComment()?LabString(str->getBriefComment()):@"";
+            NSString *signature=LabString(str->getAsString());
+            for(NSString *marker in @[@"[#",@"#]",@"<#",@"#>",@"{#", @"#}"])signature=[signature stringByReplacingOccurrencesOfString:marker withString:@""];
+            NSString *doc=str->getBriefComment()?LabString(str->getBriefComment()):@"";
             [rows addObject:@{@"word":word,@"signature":signature,@"documentation":doc,@"priority":@(results[i].Priority)}];
         }
     }
@@ -231,6 +233,7 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             if(objc && sdk){
                 if(![options[@"warnings"] isEqual:@"Default"]){args.push_back("-Wall");args.push_back("-Wextra");}
                 if([options[@"warnings"] isEqual:@"Errors"])args.push_back("-Werror");
+                args.push_back("-Wno-system-headers");
             }
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
             if (cpp && !objcxx) args.push_back("-fno-rtti");
@@ -248,7 +251,7 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                     "-fobjc-exceptions", "-fexceptions", "-fencode-extended-block-signature",
                     "-isysroot", sdk.fileSystemRepresentation, "-resource-dir", resource.fileSystemRepresentation,
                     "-internal-isystem", builtins.fileSystemRepresentation, "-internal-externc-isystem", headers.fileSystemRepresentation,
-                    "-F", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
+                    "-iframework", frameworks.fileSystemRepresentation, "-nostdsysteminc", "-nobuiltininc"};
                 args.append(std::begin(extra), std::end(extra));
                 if(![options[@"arc"] isEqual:@NO])args.push_back("-fobjc-arc");
                 if(objcxx){
@@ -265,6 +268,8 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
             args.push_back(input.fileSystemRepresentation);
             if (compiler.hasDiagnostics() &&
                 clang::CompilerInvocation::CreateFromArgs(*invocation, args, compiler.getDiagnostics())) {
+                // Rebuild diagnostics using the parsed invocation (including -Werror).
+                compiler.createDiagnostics(new LabDiagnostics(diagnostics,fixes,dir.path), true);
                 if(completion[@"rename"]){LabRenameAction action([completion[@"offset"] unsignedIntValue],suggestions);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
                 else if(at){compiler.setCodeCompletionConsumer(new LabCompletion(invocation->getFrontendOpts().CodeCompleteOpts,suggestions,completion[@"prefix"]));clang::SyntaxOnlyAction action;success=compiler.ExecuteAction(action);}
                 else if(index){LabIndexAction action(index,dir.path);success=compiler.ExecuteAction(action) && !compiler.getDiagnostics().hasErrorOccurred();}
