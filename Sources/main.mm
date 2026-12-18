@@ -139,7 +139,7 @@ static BOOL SwiftPackagesValid(id packages) {
         id files=packages[name];if(![files isKindOfClass:NSDictionary.class] || ![files count] || [files count]>32)return NO;
         NSMutableSet *seen=[NSMutableSet set];
         for(id file in files){
-            if(!SwiftFilenameValid(file) || ![file.pathExtension isEqual:@"swift"] || [seen containsObject:[file lowercaseString]] || ![files[file] isKindOfClass:NSString.class])return NO;
+            if(!SwiftFilenameValid(file) || ![[file pathExtension] isEqual:@"swift"] || [seen containsObject:[file lowercaseString]] || ![files[file] isKindOfClass:NSString.class])return NO;
             [seen addObject:[file lowercaseString]];
             NSUInteger size=[files[file] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
             if(size>512*1024 || (total+=size)>2*1024*1024)return NO;

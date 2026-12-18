@@ -87,3 +87,6 @@ Swift workspaces accept flat .swift, .m and .h files, including a manually manag
 ## 0.4.9 — semantic navigation and stateful SwiftUI simulation
 - SourceKit requests compile local package modules first, pass their module search path, and support local declaration jumps using UTF-8 offsets (fallback: existing lexical navigation). SourceKit framework build remains pending.
 - SwiftUI preview simulates bounded literal @State values, integer +/- actions, Boolean toggles, text field bindings and label interpolation. It never invokes compiled Swift or arbitrary action closures; layout is approximate. A simple View file can be selected when previewing the App file.
+
+## 0.4.10 — Swift package validation build fix
+Use Objective-C message syntax for the pathExtension getter on an id-typed imported package filename. Preserve all 0.4.9 features and the native IDE build trigger. Native tool and device validation remain pending.
