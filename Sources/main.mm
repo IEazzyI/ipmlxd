@@ -312,7 +312,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"HTTPS manifest URL": @"HTTPS-адрес манифеста",
             @"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.": @"Разместите подписанную IPA и манифест на HTTPS-сервере. Возможность установки проверяет iOS.",
             @"Invalid HTTPS URL": @"Неверный HTTPS-адрес",
-            @"Build UIKit IPA first.": @"Сначала соберите UIKit IPA.",
+            @"Build an IPA first.": @"Сначала соберите IPA.",
             @"Import certificate and profile first.": @"Сначала импортируйте сертификат и профиль.",
             @"Stored only on this device. Password is not saved.": @"Хранится только на устройстве. Пароль не сохраняется.",
             @"Signing result": @"Результат подписи",
@@ -379,7 +379,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Current project": @"Текущий проект",
             @"Ready to sign": @"Готово к подписи",
             @"Requires HTTPS hosting": @"Нужен HTTPS-сервер",
-            @"Sign a current UIKit IPA first.": @"Сначала подпишите IPA текущего проекта.",
+            @"Sign the current IPA first.": @"Сначала подпишите IPA текущего проекта.",
             @"Resources": @"Ресурсы",
             @"Add resource": @"Добавить ресурс",
             @"Import local sources": @"Импорт локальных исходников",
@@ -1149,6 +1149,18 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic, strong) NSURL *swiftSDKURL;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *,NSMutableDictionary<NSString *,NSString *> *> *swiftWorkspaces;
 @property (nonatomic, copy) NSString *swiftFile;
+- (NSMutableDictionary<NSString *,NSString *> *)swiftFiles;
+- (NSDictionary *)swiftSettings;
+- (BOOL)swiftBuildsIPA;
+- (void)captureSwiftEdit;
+- (void)persistSwiftWorkspace;
+- (void)showSwiftFile:(NSString *)name;
+- (void)showSwiftFiles;
+- (void)showSwiftSettings;
+- (void)importSwiftFiles:(NSArray<NSURL *> *)urls;
+- (NSDictionary *)currentAppSettings;
+- (BOOL)hasAppBuildMode;
+- (NSString *)swiftSettingsKey;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -2383,13 +2395,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [self invalidateSignedOutput];[self reloadPreferences];[self signingMessage:L(@"Profile imported")];
     }
 }
+- (BOOL)hasAppBuildMode {return self.activeMode==5 || (self.activeMode>=6 && [self swiftBuildsIPA]);}
+- (NSDictionary *)currentAppSettings {return self.activeMode>=6?[self swiftSettings]:self.projectSettings;}
 - (NSURL *)unsignedBuildIPA {
-    if(self.activeMode!=5)return nil;
+    if(![self hasAppBuildMode])return nil;
     for(NSURL *url in self.exportFiles)if([url.lastPathComponent isEqualToString:@"Demo-unsigned.ipa"] && [NSFileManager.defaultManager fileExistsAtPath:url.path])return url;
     return nil;
 }
 - (BOOL)hasSignedIPA {
-    return self.activeMode==5 && self.signedIPA && self.signedMetadata && [self.signedMetadata isEqual:self.projectSettings] && [NSFileManager.defaultManager fileExistsAtPath:self.signedIPA.path];
+    return [self hasAppBuildMode] && self.signedIPA && self.signedMetadata && [self.signedMetadata isEqual:[self currentAppSettings]] && [NSFileManager.defaultManager fileExistsAtPath:self.signedIPA.path];
 }
 - (void)removeSigningCredentials {
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Delete local signing credentials?") message:nil preferredStyle:UIAlertControllerStyleAlert];
@@ -2403,10 +2417,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)signCurrentBuild {
     if(self.sdkInstalling || !self.editor.editable)return;
     NSURL *input=[self unsignedBuildIPA];
-    if(!input){[self signingMessage:L(@"Build UIKit IPA first.")];return;}
+    if(!input){[self signingMessage:L(@"Build an IPA first.")];return;}
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
     if(!p12 || !profile){[self signingMessage:L(@"Import certificate and profile first.")];return;}
-    NSDictionary *metadata=[self.projectSettings copy];
+    NSDictionary *metadata=[[self currentAppSettings] copy];
     [self askSigningPassword:^(NSString *password){
         if(self.sdkInstalling || !self.editor.editable || ![[self unsignedBuildIPA] isEqual:input])return;
         NSURL *dir=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
@@ -2443,7 +2457,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:share animated:YES completion:nil];
 }
 - (void)exportOTAManifest:(UIButton *)sender {
-    if(![self hasSignedIPA]){[self signingMessage:L(@"Sign a current UIKit IPA first.")];return;}
+    if(![self hasSignedIPA]){[self signingMessage:L(@"Sign the current IPA first.")];return;}
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Export OTA manifest") message:L(@"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.") preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"HTTPS IPA URL");f.keyboardType=UIKeyboardTypeURL;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -2462,7 +2476,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)openOTAManifest {
-    if(![self hasSignedIPA]){[self signingMessage:L(@"Sign a current UIKit IPA first.")];return;}
+    if(![self hasSignedIPA]){[self signingMessage:L(@"Sign the current IPA first.")];return;}
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Install via manifest") message:L(@"Host signed IPA and manifest on HTTPS. iOS will check installation eligibility.") preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"HTTPS manifest URL");f.keyboardType=UIKeyboardTypeURL;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -2509,9 +2523,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }];
     [self appendPreference:self.sdkTask ? @"Cancel download" : self.activeMode>=6 ? @"Import Swift SDK" : @"Import SDK" value:L(self.activeMode>=6 ? (SwiftSDKReady([self activeSwiftSDK]) ? @"Installed" : @"Not installed") : (self.sdkURL ? @"Installed" : @"Not installed")) icon:@"shippingbox" enabled:self.sdkButton.enabled action:^(UIButton *b){[weak importSDK:b];}];
     if(self.activeMode>=6)[self appendPreference:AIText(@"Настройки Swift",@"Swift settings") value:[self swiftBuildsIPA]?@"IPA":@".o" icon:@"swift" enabled:ready action:^(UIButton *b){[weak showSwiftSettings];}];
+    if(self.activeMode<6){
     [self appendPreference:@"Build configuration" value:self.projectSettings[@"configuration"] ?: @"Debug" icon:@"slider.horizontal.3" enabled:project action:^(UIButton *b){[weak showConfiguration];}];
     [self appendPreference:AIText(@"Параметры Objective-C",@"Objective-C options") value:nil icon:@"gearshape" enabled:project action:^(UIButton *b){[weak showObjectiveCOptions];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
+    }
     [self appendPreferenceSection:@"Signing"];
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
     [self appendPreference:@"Import certificate (.p12)" value:L(p12 ? @"Installed" : @"Not installed") icon:@"key" enabled:ready action:^(UIButton *b){[weak pickMoreFiles:7];}];
@@ -2519,9 +2535,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendPreference:@"Remove signing credentials" value:nil icon:@"trash" enabled:ready && (p12!=nil || profile!=nil) action:^(UIButton *b){[weak removeSigningCredentials];}];
     [self appendPreferenceSection:@"OTA installation"];
     [self appendPreference:@"Export signed IPA" value:nil icon:@"square.and.arrow.up" enabled:[self hasSignedIPA] action:^(UIButton *b){[weak exportSignedIPA:b];}];
-    NSString *otaStatus=[self hasSignedIPA]?L(@"Requires HTTPS hosting") : L(@"Sign a current UIKit IPA first.");
-    [self appendPreference:@"Export OTA manifest" value:otaStatus icon:@"doc.text" enabled:project action:^(UIButton *b){[weak exportOTAManifest:b];}];
-    [self appendPreference:@"Install via manifest" value:otaStatus icon:@"arrow.down.app" enabled:project action:^(UIButton *b){[weak openOTAManifest];}];
+    BOOL appReady=ready && [self hasAppBuildMode];
+    NSString *otaStatus=[self hasSignedIPA]?L(@"Requires HTTPS hosting") : L(@"Sign the current IPA first.");
+    [self appendPreference:@"Export OTA manifest" value:otaStatus icon:@"doc.text" enabled:appReady action:^(UIButton *b){[weak exportOTAManifest:b];}];
+    [self appendPreference:@"Install via manifest" value:otaStatus icon:@"arrow.down.app" enabled:appReady action:^(UIButton *b){[weak openOTAManifest];}];
     [self appendPreferenceSection:@"Editor settings"];
     [self appendPreference:@"Font size" value:[NSString stringWithFormat:@"%.0f pt",self.editorPointSize] icon:@"textformat.size" enabled:ready action:^(UIButton *b){[weak chooseEditorFont];}];
     [self appendPreferenceSwitch:@"Syntax highlighting" enabled:ready value:self.syntaxHighlighting action:^(BOOL on){Lab *s=weak;s.syntaxHighlighting=on;[NSUserDefaults.standardUserDefaults setBool:on forKey:@"IDESyntaxHighlighting"];[s highlight:s.editor];[s highlight:s.helper];}];
@@ -2540,7 +2557,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)quickBuildTapped:(UIButton *)sender { [self run:self.runButton]; }
 - (void)refreshSignBuildButton {
     if(!self.signBuildButton)return;
-    BOOL project=self.activeMode==5;
+    BOOL project=[self hasAppBuildMode];
     self.signBuildButton.hidden=!project;
     self.signBuildButton.enabled=project && self.workspaceTab==2 && self.editor.editable && !self.sdkInstalling && self.runButton.enabled && [self unsignedBuildIPA]!=nil && SigningData(@"p12")!=nil && SigningData(@"profile")!=nil;
     [self.signBuildButton setTitle:L(@"Sign IPA") forState:UIControlStateNormal];
@@ -4106,8 +4123,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){ f.text=selected; f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
     [prompt addAction:[EditorFlatAction actionWithTitle:L(@"Search") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         NSString *q=prompt.textFields.firstObject.text; if(!q.length || q.length>200) return;
-        [self captureProjectEdit];
-        NSDictionary *sources=self.activeMode==5 ? self.projectSources : self.activeMode==4 ? @{@"main.c":self.editor.text,@"helper.c":self.helper.text} : @{@"current":v.text ?: @""};
+        [self captureProjectEdit];[self captureSwiftEdit];
+        NSDictionary *sources=self.activeMode>=6 ? [[self swiftFiles] copy] : self.activeMode==5 ? self.projectSources : self.activeMode==4 ? @{@"main.c":self.editor.text,@"helper.c":self.helper.text} : @{@"current":v.text ?: @""};
         EditorFlatMenu *results=[EditorFlatMenu alertControllerWithTitle:L(definition ? @"Go to definition" : @"Find in project") message:q preferredStyle:UIAlertControllerStyleAlert];
         NSUInteger count=0;
         for (NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -4131,6 +4148,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 [results addAction:[EditorFlatAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(EditorFlatAction *action){
                     UITextView *target=v;
                     if (self.activeMode==5) { [self openSourceFromNavigator:name]; target=self.editor; if(![name isEqualToString:self.currentFile] || ![target.text isEqualToString:body])return; }
+                    else if(self.activeMode>=6){[self selectWorkspaceTab:0];[self showSwiftFile:name];target=self.editor;if(![name isEqual:self.swiftFile] || ![target.text isEqual:body])return;}
                     else if(self.workspaceTab!=0)[self selectWorkspaceTab:0];
                     else if (self.activeMode==4) target=[name isEqual:@"helper.c"] ? self.helper : self.editor;
                     NSRange destination=definition?[body rangeOfString:q options:NSLiteralSearch range:match]:match;
@@ -4458,6 +4476,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [menu addAction:[EditorFlatAction actionWithTitle:release?@"Release → Debug":@"Debug → Release" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"configuration",release?@"Debug":@"Release");}]];
     BOOL six=[settings[@"language"] isEqual:@"6"];
     [menu addAction:[EditorFlatAction actionWithTitle:six?@"Swift 6 → Swift 5":@"Swift 5 → Swift 6" style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){change(@"language",six?@"5":@"6");}]];
+    if(ipa){
+        [menu addAction:[EditorFlatAction actionWithTitle:L(@"Frameworks") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showFrameworks];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:L(@"Resources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showResources];}]];
+        [menu addAction:[EditorFlatAction actionWithTitle:L(@"App icon") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showIconMenu];}]];
+    }
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Параметры приложения",@"App metadata") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"App settings") message:nil preferredStyle:UIAlertControllerStyleAlert];
         NSArray *keys=@[@"name",@"identifier",@"version",@"build"],*labels=@[L(@"Display name"),L(@"Bundle identifier"),L(@"Version"),L(@"Build number")];
@@ -4511,14 +4534,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         add(compile,AIText(@"Очистка кэша компиляции",@"Clean compiler cache"),nil,YES,^{ResetObjectiveCBuildCache();[self fileNotice:AIText(@"Кэш очищен.",@"Cache cleared.")];});
         for(NSString *other in [self counterpartFiles:self.currentFile])add(navigation,[NSString stringWithFormat:@"%@ %@",AIText(@"Связанный файл:",@"Related file:"),other],nil,YES,^{[self openSourceFromNavigator:other];});
     }
-    if(swift){add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});add(navigation,AIText(@"Файлы Swift",@"Swift files"),nil,YES,^{[self showSwiftFiles];});}
+    if(swift){add(analysis,AIText(@"Проверка Swift",@"Check Swift"),nil,YES,^{[self checkSwift];});add(navigation,AIText(@"Файлы Swift",@"Swift files"),nil,YES,^{[self showSwiftFiles];});add(compile,AIText(@"Очистка кэша Swift",@"Clean Swift cache"),nil,YES,^{NSURL *dir=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;NSURL *cache=[dir URLByAppendingPathComponent:@"SwiftModuleCache" isDirectory:YES];NSError *error=nil;BOOL ok=![NSFileManager.defaultManager fileExistsAtPath:cache.path] || [NSFileManager.defaultManager removeItemAtURL:cache error:&error];[self fileNotice:ok?AIText(@"Кэш очищен.",@"Cache cleared."):(error.localizedDescription ?: L(@"File operation failed"))];});}
     add(analysis,L(@"Issues"),@"⌘5",YES,^{[self showIssues];});
     add(compile,L(@"Process monitor"),nil,YES,^{[self toggleMonitor];});
     add(navigation,L(@"Go to definition"),@"⌃⌘J",YES,^{[self searchCode:YES];});
     add(navigation,L(@"Go to line"),@"⌘L",YES,^{[self goToCodeLine];});
     add(search,AIText(@"Поиск по файлу",@"Find in file"),@"⌘F",YES,^{[self findFocusedCode:NO];});
     add(search,L(@"Find / replace"),@"⌥⌘F",YES,^{[self findFocusedCode:YES];});
-    if(objc || self.activeMode==4)add(search,L(@"Find in project"),@"⇧⌘F",YES,^{[self searchCode:NO];});
+    if(objc || swift || self.activeMode==4)add(search,L(@"Find in project"),@"⇧⌘F",YES,^{[self searchCode:NO];});
     add(editing,AIText(@"Автодополнение",@"Completion"),@"Esc",YES,^{[self unifiedCompletion];});
     add(editing,L(@"Undo"),@"⌘Z",[self focusedCode].undoManager.canUndo,^{[self undoCode:self.undoButton];});
     add(editing,L(@"Redo"),@"⇧⌘Z",[self focusedCode].undoManager.canRedo,^{[self redoCode:self.redoButton];});
@@ -4585,6 +4608,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (BOOL)applyProjectSettings:(NSDictionary *)settings {
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid or duplicate file"); return NO; }
+    if(self.activeMode>=6){[NSUserDefaults.standardUserDefaults setObject:settings forKey:[self swiftSettingsKey]];[self invalidateBuildExport];if(self.workspaceTab==3)[self reloadPreferences];return YES;}
     NSDictionary *previous=self.projectSettings; self.projectSettings=settings;
     if (![self saveProject]) { self.projectSettings=previous; return NO; }
     [self invalidateBuildExport]; if(self.workspaceTab==1) [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences]; return YES;
@@ -4639,14 +4663,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)showFrameworks {
-    NSArray *chosen=self.projectSettings[@"frameworks"] ?: @[];
+    NSArray *chosen=[self currentAppSettings][@"frameworks"] ?: @[];
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Frameworks") message:@"UIKit, Foundation + selected system frameworks" preferredStyle:UIAlertControllerStyleAlert];
-    for (NSString *name in AvailableProjectFrameworks()) {
+    for (NSString *name in [AvailableProjectFrameworks() sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
         BOOL enabled=[chosen containsObject:name];
         [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@%@",enabled ? @"✓ " : @"+ ",name] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
             NSMutableArray *frameworks=[chosen mutableCopy];
             if(enabled) [frameworks removeObject:name]; else [frameworks addObject:name];
-            NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"frameworks"]=frameworks;
+            NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy]; settings[@"frameworks"]=frameworks;
             if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Frameworks"),[frameworks componentsJoinedByString:@", "]];
         }]];
     }
@@ -4682,7 +4706,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(![self.resourcePreviewController presentPreviewAnimated:YES]){[self clearResourcePreview];[self showResourceActions:file];}
 }
 - (void)showResourceActions:(NSString *)file {
-    NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};NSData *data=[[NSData alloc] initWithBase64EncodedString:resources[file] ?: @"" options:0];if(!resources[file] || !data)return;
+    NSDictionary *resources=[self currentAppSettings][@"resources"] ?: @{};NSData *data=[[NSData alloc] initWithBase64EncodedString:resources[file] ?: @"" options:0];if(!resources[file] || !data)return;
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:file message:[NSString stringWithFormat:AIText(@"Размер: %lu байт",@"Size: %lu bytes"),(unsigned long)data.length] preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Поделиться файлом",@"Share file") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         if(!ProjectResourceNameValid(file))return;
@@ -4698,17 +4722,17 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             NSString *name=p.textFields.firstObject.text;if([name isEqualToString:file])return;
             if(!ProjectResourceNameValid(name)){[self fileNotice:L(@"Invalid or duplicate file")];return;}
             for(NSString *old in resources)if(![old isEqualToString:file] && [old caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}
-            NSMutableDictionary *next=[resources mutableCopy];next[name]=next[file];[next removeObjectForKey:file];NSMutableDictionary *settings=[self.projectSettings mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];
+            NSMutableDictionary *next=[resources mutableCopy];next[name]=next[file];[next removeObjectForKey:file];NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];
         }]];[p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
     }]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
         EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Удалить ресурс?",@"Delete resource?") message:file preferredStyle:UIAlertControllerStyleAlert];
-        [p addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableDictionary *next=[resources mutableCopy];[next removeObjectForKey:file];NSMutableDictionary *settings=[self.projectSettings mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];}]];
+        [p addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableDictionary *next=[resources mutableCopy];[next removeObjectForKey:file];NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy];settings[@"resources"]=next;if(![self applyProjectSettings:settings])[self fileNotice:L(@"File operation failed")];}]];
         [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
     }]];[m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)showResources {
-    NSDictionary *resources=self.projectSettings[@"resources"] ?: @{};
+    NSDictionary *resources=[self currentAppSettings][@"resources"] ?: @{};
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"Resources") message:resources.count?@"1 MB/file, 2 MB total":L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:5];}]];
     for(NSString *file in [resources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])[m addAction:[EditorFlatAction actionWithTitle:file style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showResourceActions:file];}]];
@@ -4736,11 +4760,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)importResource:(NSURL *)url {
     NSString *name=url.lastPathComponent;
     NSData *data=ProjectResourceNameValid(name) ? [self readSelectedFile:url limit:1024*1024] : nil;
-    NSMutableDictionary *resources=[self.projectSettings[@"resources"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *resources=[[self currentAppSettings][@"resources"] mutableCopy] ?: [NSMutableDictionary dictionary];
     for (NSString *key in resources) if ([key.lowercaseString isEqual:name.lowercaseString]) { data=nil; break; }
     if (!data) { self.logView.text=L(@"Invalid or duplicate file"); return; }
     resources[name]=[data base64EncodedStringWithOptions:0];
-    NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"resources"]=resources;
+    NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy]; settings[@"resources"]=resources;
     if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"File added"),name];
 }
 - (void)importLocalSources:(NSArray<NSURL *> *)urls inGroup:(NSString *)group {
@@ -4936,9 +4960,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showIconMenu {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"App icon") message:L(@"Choose PNG or JPEG") preferredStyle:UIAlertControllerStyleAlert];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Choose image") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [self pickProjectFile:2]; }]];
-    if (self.projectSettings[@"icons"]) [menu addAction:[UIAlertAction actionWithTitle:L(@"Remove icon") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-        NSMutableDictionary *settings=[self.projectSettings mutableCopy]; [settings removeObjectForKey:@"icons"]; self.projectSettings=settings;
-        if ([self saveProject]) self.logView.text=L(@"Project settings saved.");
+    if ([self currentAppSettings][@"icons"]) [menu addAction:[UIAlertAction actionWithTitle:L(@"Remove icon") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy]; [settings removeObjectForKey:@"icons"];
+        if ([self applyProjectSettings:settings]) self.logView.text=L(@"Project settings saved.");
         [self invalidateBuildExport];if(self.workspaceTab==1)[self reloadNavigator];
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -4965,9 +4989,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSData *png=UIImagePNGRepresentation(icon); if (!png) { self.logView.text=L(@"Invalid image"); return; }
         icons[name]=[png base64EncodedStringWithOptions:0];
     }
-    NSMutableDictionary *settings=[self.projectSettings mutableCopy]; settings[@"icons"]=icons;
+    NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy]; settings[@"icons"]=icons;
     if (!ProjectSettingsValid(settings)) { self.logView.text=L(@"Invalid image"); return; }
-    self.projectSettings=settings; if ([self saveProject]) self.logView.text=L(@"Icon saved");
+    if ([self applyProjectSettings:settings]) self.logView.text=L(@"Icon saved");
     [self invalidateBuildExport]; if(self.workspaceTab==3) [self reloadPreferences];
 }
 - (NSURL *)historyRoot {
