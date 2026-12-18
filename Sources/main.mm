@@ -26,6 +26,7 @@ extern BOOL ValidateSigningP12(NSData *,NSString *,NSString **);
 extern NSDictionary *SigningProfileInfo(NSData *,NSString **);
 extern NSString *SignGeneratedIPA(NSURL *,NSURL *,NSData *,NSData *,NSString *,NSString *);
 extern NSString *CompileSource(NSString *, NSURL *, NSInteger, NSString *);
+extern NSString *CompileProjectUnit(NSString *,NSURL *,NSString *,NSURL *,BOOL,BOOL,NSDictionary *,NSMutableArray *,NSMutableArray *,NSDictionary *,NSMutableArray *);
 extern NSString *GenerateLinked(NSString *, NSString *, NSURL *);
 extern NSString *BuildUIKitIPA(NSString *, NSURL *, NSURL *);
 extern NSDictionary *AnalyzeObjectiveCProject(NSDictionary<NSString *,NSString *> *,NSDictionary *,NSURL *,NSDictionary *);
@@ -58,7 +59,7 @@ static BOOL SwiftSDKReady(NSURL *sdk) {
     return SDKIsValid(sdk) && [NSFileManager.defaultManager fileExistsAtPath:[sdk.path stringByAppendingPathComponent:@"usr/lib/swift/Swift.swiftmodule"]];
 }
 static BOOL SwiftFilenameValid(NSString *name) {
-    return [name isKindOfClass:NSString.class] && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location!=NSNotFound;
+    return [name isKindOfClass:NSString.class] && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|h)$" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
 static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
@@ -83,21 +84,27 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     if(!resources || ![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:nullptr] ||
         ![fm createDirectoryAtURL:inputDir withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift sources or resources.";
     NSMutableArray<NSString *> *args=[NSMutableArray arrayWithArray:@[checkOnly?@"-typecheck":@"-emit-object",@"-parse-as-library",@"-module-name",@"Demo",@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",cache.path,[settings[@"configuration"] isEqual:@"Release"]?@"-O":@"-Onone",@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
-    NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;
+    NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0,swiftCount=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSData *bytes=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
         if(!SwiftFilenameValid(name) || [seen containsObject:name.lowercaseString] || !bytes || bytes.length>2*1024*1024 || total+bytes.length>8*1024*1024)return @"FAIL: Invalid, duplicate or oversized Swift source.";
         [seen addObject:name.lowercaseString];total+=bytes.length;
         NSURL *input=[inputDir URLByAppendingPathComponent:name];
         if(![bytes writeToURL:input atomically:YES])return @"FAIL: Cannot stage Swift source.";
-        [args addObject:input.path];
+        if([name.pathExtension isEqual:@"swift"]){[args addObject:input.path];swiftCount++;}
     }
+    if(!swiftCount)return @"FAIL: No Swift source files.";
+    if(sources[@"Bridging.h"])[args addObjectsFromArray:@[@"-import-objc-header",[inputDir URLByAppendingPathComponent:@"Bridging.h"].path,@"-Xcc",@"-I",@"-Xcc",inputDir.path]];
     if(!checkOnly)[args addObjectsFromArray:@[@"-o",out.path]];
-    const char *argv[64]={};if(args.count>64)return @"FAIL: Too many Swift arguments.";
+    const char *argv[96]={};if(args.count>96)return @"FAIL: Too many Swift arguments.";
     for(NSUInteger i=0;i<args.count;i++)argv[i]=[args[i] UTF8String];
     int rc=frontend((int)args.count,argv,log.fileSystemRepresentation);
     NSString *diagnostics=[NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:nullptr] ?: @"";
-    if(checkOnly)return [NSString stringWithFormat:rc==0?@"PASS: Swift type checking.\n%@":@"FAIL: Swift type checking.\n%@",diagnostics];
+    if(checkOnly){
+        NSMutableString *checks=[NSMutableString stringWithString:diagnostics];BOOL ok=rc==0;
+        for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)])if([name.pathExtension isEqual:@"m"]){NSString *one=CompileProjectUnit(sources[name],inputDir,name,sdk,NO,YES,settings[@"objcOptions"],nil,nil,nil,nil);[checks appendFormat:@"\n%@",one];if(![one hasPrefix:@"PASS:"])ok=NO;}
+        return [NSString stringWithFormat:ok?@"PASS: Swift type checking.\n%@":@"FAIL: Swift type checking.\n%@",checks];
+    }
     NSData *data=rc==0 ? [NSData dataWithContentsOfURL:out] : nil;
     struct mach_header_64 h={};
     if (data.length>=sizeof(h)) [data getBytes:&h length:sizeof(h)];
@@ -118,7 +125,15 @@ static NSString *BuildSwiftWorkspace(NSDictionary *sources,NSDictionary *setting
     [fm removeItemAtURL:work error:nullptr];
     NSURL *app=[work URLByAppendingPathComponent:@"Payload/Demo.app" isDirectory:YES];
     if(![fm createDirectoryAtURL:app withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage Swift application.";
-    NSString *linked=LinkSwiftObjects(@[[dir URLByAppendingPathComponent:@"output-swift.o"]],[app URLByAppendingPathComponent:@"Demo"],sdk,settings[@"frameworks"] ?: @[]);
+    NSMutableArray *objects=[NSMutableArray arrayWithObject:[dir URLByAppendingPathComponent:@"output-swift.o"]];
+    NSURL *sourceDir=[dir URLByAppendingPathComponent:@"SwiftSources" isDirectory:YES];NSMutableString *all=[compiled mutableCopy];
+    for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)])if([name.pathExtension isEqual:@"m"]){
+        NSString *one=CompileProjectUnit(sources[name],sourceDir,name,sdk,[settings[@"configuration"] isEqual:@"Release"],NO,settings[@"objcOptions"],nil,nil,nil,nil);
+        [all appendFormat:@"\n%@",one];if(![one hasPrefix:@"PASS:"])return [@"FAIL: Mixed-language compilation stopped.\n" stringByAppendingString:all];
+        [objects addObject:[sourceDir URLByAppendingPathComponent:[name.stringByDeletingPathExtension stringByAppendingPathExtension:@"o"]]];
+    }
+    compiled=all;
+    NSString *linked=LinkSwiftObjects(objects,[app URLByAppendingPathComponent:@"Demo"],sdk,settings[@"frameworks"] ?: @[]);
     if(![linked hasPrefix:@"PASS:"])return [NSString stringWithFormat:@"%@\n%@",linked,compiled];
     return PackageSwiftIPA(output,app,settings,compiled,linked);
 }
@@ -4127,6 +4142,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)formatCode {
     if(self.activeMode>=6){
         UITextView *view=[self focusedCode];NSString *source=view.text ?: @"";
+        if(![self.swiftFile.pathExtension isEqual:@"swift"]){NSString *formatted=FormatNativeSource(source,YES);if(formatted && ![formatted isEqual:source])[self replaceEditorRange:NSMakeRange(0,source.length) withText:formatted view:view];return;}
         if([source containsString:@"\"\"\""] || [source containsString:@"/*"] || [source containsString:@"#/"] || [source containsString:@"#\""] || [source containsString:@"\\("]){[self fileNotice:AIText(@"Форматирование пропущено: сложные литералы или комментарии.",@"Indentation skipped: complex literals or comments.")];return;}
         NSMutableArray *lines=[NSMutableArray array];NSInteger depth=0;
         NSRegularExpression *tokens=[NSRegularExpression regularExpressionWithPattern:@"//[^\\r\\n]*|\"(?:\\\\.|[^\"\\\\])*\"|[{}]" options:0 error:nullptr];
@@ -4547,11 +4563,12 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             NSString *name=form.textFields.firstObject.text;NSMutableDictionary *files=[self swiftFiles];BOOL duplicate=NO;
             for(NSString *old in files)if([old caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
             if(!SwiftFilenameValid(name) || duplicate || files.count>=32){[self fileNotice:L(@"Invalid or duplicate file")];return;}
-            files[name]=@"import Foundation\n";[self showSwiftFile:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
+            files[name]=[name.pathExtension isEqual:@"swift"]?@"import Foundation\n":@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
         }]];[self presentViewController:form animated:YES completion:nil];
     }]];
+    if(![self swiftFiles][@"Bridging.h"])[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Создать Bridging.h",@"Create Bridging.h") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){if([self swiftFiles].count>=32)return;[self swiftFiles][@"Bridging.h"]=@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:@"Bridging.h"];[self persistSwiftWorkspace];[self invalidateBuildExport];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSwiftProjects];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать Swift-файлы",@"Import Swift files") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать исходники Swift / Objective-C",@"Import Swift / Objective-C sources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
     if(![self.swiftFile isEqual:@"App.swift"] && self.swiftFile.length)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить текущий файл",@"Delete current file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
         NSString *name=[self.swiftFile copy];UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Delete") message:name preferredStyle:UIAlertControllerStyleAlert];
         [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];

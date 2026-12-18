@@ -441,15 +441,16 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
         NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;BOOL valid=YES;
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             NSString *name=file.lastPathComponent;
-            if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"Package.swift"])continue;
+            if(![@[@"swift",@"m",@"h"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
             NSString *relative=[file.path substringFromIndex:stage.path.length];
             if([relative containsString:@"/Tests/"] || [relative containsString:@"/UITests/"])continue;
             NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-            if(!regular.boolValue || !size || size.unsignedLongLongValue>2*1024*1024 || sources.count>=31 || total+size.unsignedLongLongValue>8*1024*1024 || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
+            if(!regular.boolValue || !size || size.unsignedLongLongValue>2*1024*1024 || sources.count>=31 || total+size.unsignedLongLongValue>8*1024*1024 || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|h)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
             NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){valid=NO;break;}
             sources[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
         }
-        if(valid && sources.count){
+        BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
+        if(valid && hasSwift){
             if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
             NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
             id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;

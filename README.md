@@ -67,3 +67,6 @@ In Finder, compress the entire project folder (including the .xcodeproj package 
 ## 0.4.4 — Swift project UI and source import
 - Separate named Swift/SwiftUI projects with per-project compiler settings, draft switching, source ZIP export and bounded source-only ZIP import (including simple Xcode and package source archives). Import flattens unique Swift filenames, ignores Package.swift and Tests, never executes build phases or resolves dependencies. This is not full Xcode or SwiftPM support.
 - Swift navigator, conservative brace indentation (not swift-format), and a literal SwiftUI static preview (Text, Button, TextField, Toggle, Label, Image; no source execution or layout fidelity). Native SourceKit, mixed language build and full SwiftPM remain unimplemented. Device validation pending.
+
+## 0.4.5 — experimental mixed Swift / Objective-C compilation
+Swift workspaces accept flat .swift, .m and .h files, including a manually managed Bridging.h for importing Objective-C declarations into Swift. Type checking checks Swift and each Objective-C unit; IPA builds combine native Swift and Clang objects via LLD. This is a one-way bridge (no generated Swift-to-Objective-C header), not arbitrary mixed Xcode target compatibility. Object-only builds still produce the Swift object only. Device verification pending.
