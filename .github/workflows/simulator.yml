@@ -1,0 +1,30 @@
+name: ipmlxd Simulator diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Trusted self-contained source ZIP in Diagnostics/ or sample
+        required: true
+        default: sample
+        type: string
+permissions:
+  contents: read
+jobs:
+  diagnostics:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 Tests/test_simulator.py
+      - name: Build and profile
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: python3 Scripts/simulator.py "$PROJECT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-diagnostics
+          path: diagnostic-results/
+          retention-days: 3

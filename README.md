@@ -93,3 +93,10 @@ Use Objective-C message syntax for the pathExtension getter on an id-typed impor
 
 ## 0.4.11 — experimental private ChatGPT MCP bridge
 Settings > ChatGPT / MCP opens a foreground-only, explicitly authorized local project session. See [MCP setup](MCP/README.md). Relay and device code are included; the owner must run the relay, configure a private Secure MCP Tunnel and install the plugin. No public endpoint or arbitrary device control. Native tools are reused from pinned Build 43 instead of rebuilding Swift/LLVM.
+
+## 0.5.0 · build 45 · development
+Preview widths in points and light/dark controls, Release build with optional
+password-confirmed signing, one-hour rolling CPU and resident memory samples
+for the IDE process (CSV), and local Swift module usage checks before deletion.
+Release changes the saved configuration. Recording starts a fresh session.
+[Simulator diagnostics](Diagnostics/README.md) runs separately on macOS.

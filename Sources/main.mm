@@ -1193,6 +1193,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic) BOOL previewDark;
 @property (nonatomic) BOOL previewExpanded;
 @property (nonatomic) BOOL signingBusy;
+@property (nonatomic,strong) NSMutableArray<NSString *> *processSamples;
+@property (nonatomic) NSInteger previewWidth;
+- (void)run:(UIButton *)sender signAfter:(BOOL)sign;
 @property (nonatomic,strong) NSURL *signedIPA;
 @property (nonatomic,copy) NSDictionary *signedMetadata;
 @property (nonatomic,strong) UIStackView *navigatorPanel;
@@ -2107,12 +2110,32 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     UIView *content=self.activeMode==7?CreateSwiftSourcePreview(previewSource,self.previewDark,RussianUI()):CreateSourcePreview(previewSource,self.previewDark,RussianUI());
     content.layer.cornerRadius=0;content.translatesAutoresizingMaskIntoConstraints=NO;[self.previewHost addSubview:content];
+    if(self.previewWidth){
+        UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;
+        [self.previewHost addSubview:scroll];[scroll addSubview:content];
+        [NSLayoutConstraint activateConstraints:@[
+            [scroll.topAnchor constraintEqualToAnchor:self.previewHost.topAnchor],
+            [scroll.bottomAnchor constraintEqualToAnchor:self.previewHost.bottomAnchor],
+            [scroll.leadingAnchor constraintEqualToAnchor:self.previewHost.leadingAnchor],
+            [scroll.trailingAnchor constraintEqualToAnchor:self.previewHost.trailingAnchor],
+            [content.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+            [content.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+            [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+            [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+            [content.widthAnchor constraintEqualToConstant:self.previewWidth],
+            [content.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor]
+        ]];return;
+    }
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:self.previewHost.topAnchor],
         [content.bottomAnchor constraintEqualToAnchor:self.previewHost.bottomAnchor],
         [content.leadingAnchor constraintEqualToAnchor:self.previewHost.leadingAnchor],
         [content.trailingAnchor constraintEqualToAnchor:self.previewHost.trailingAnchor]
     ]];
+}
+- (void)changePreviewWidth:(UISegmentedControl *)control {
+    self.previewWidth=[control titleForSegmentAtIndex:control.selectedSegmentIndex].integerValue;
+    [self reloadSourcePreview];
 }
 - (void)previewRefresh:(UIButton *)sender { [self reloadSourcePreview]; }
 - (void)previewThemeTapped:(UIButton *)sender { self.previewDark=!self.previewDark;[self reloadSourcePreview]; }
@@ -2526,6 +2549,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
+#include "ReleaseTools.h"
 - (void)signCurrentBuild {
     if(self.sdkInstalling || !self.editor.editable)return;
     NSURL *input=[self unsignedBuildIPA];
@@ -2762,6 +2786,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendPreference:AIText(@"Параметры Objective-C",@"Objective-C options") value:nil icon:@"gearshape" enabled:project action:^(UIButton *b){[weak showObjectiveCOptions];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
     }
+    [self releaseRows:ready];
     [self appendPreferenceSection:@"Signing"];
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
     [self appendPreference:@"Import certificate (.p12)" value:L(p12 ? @"Installed" : @"Not installed") icon:@"key" enabled:ready action:^(UIButton *b){[weak pickMoreFiles:7];}];
@@ -3257,7 +3282,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [closePreview addTarget:self action:@selector(previewExpandTapped:) forControlEvents:UIControlEventTouchUpInside];
     [closePreview.widthAnchor constraintEqualToConstant:44].active=YES;
     [closePreview.heightAnchor constraintEqualToConstant:44].active=YES;
-    UIStackView *previewHeader=[[UIStackView alloc] initWithArrangedSubviews:@[[UIView new],closePreview]];
+    UISegmentedControl *sizes=[[UISegmentedControl alloc] initWithItems:@[AIText(@"Авто",@"Auto"),@"320",@"390",@"430",@"768"]];
+    sizes.selectedSegmentIndex=0;
+    [sizes addTarget:self action:@selector(changePreviewWidth:) forControlEvents:UIControlEventValueChanged];
+    UIButton *theme=[UIButton buttonWithType:UIButtonTypeSystem];
+    [theme setImage:[UIImage systemImageNamed:@"circle.lefthalf.filled"] forState:UIControlStateNormal];
+    theme.accessibilityLabel=AIText(@"Сменить тему",@"Toggle theme");
+    [theme addTarget:self action:@selector(previewThemeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [theme.widthAnchor constraintEqualToConstant:40].active=YES;
+    UIStackView *previewHeader=[[UIStackView alloc] initWithArrangedSubviews:@[sizes,theme,closePreview]];
     previewHeader.axis=UILayoutConstraintAxisHorizontal;
     [previewHeader.heightAnchor constraintEqualToConstant:44].active=YES;
     self.previewHost=[UIView new];
@@ -3406,7 +3439,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self refreshModeMenu]; [self updateProjectLabel]; [self refreshUndo];
     if(self.workspaceTab==3) [self reloadPreferences];
 }
-- (void)run:(UIButton *)sender {
+- (void)run:(UIButton *)sender { [self run:sender signAfter:NO]; }
+- (void)run:(UIButton *)sender signAfter:(BOOL)signAfter {
     if (!self.runButton.enabled || !self.editor.editable || self.sdkInstalling) return;
     sender=self.runButton;
     if(self.activeMode==5){[self captureProjectEdit];if(![self saveProject])return;}
@@ -3461,6 +3495,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = [self buildProducts].count > 0;
                 [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
+                if(signAfter && [result hasPrefix:@"PASS:"] && [self unsignedBuildIPA] &&
+                   mode==self.activeMode && [settings isEqual:[self currentAppSettings]] &&
+                   [sources isEqual:(mode>=6?[self swiftFiles]:self.projectSources)]) [self signCurrentBuild];
                 if(self.mcpBuildCompletion){MCPDone complete=self.mcpBuildCompletion;self.mcpBuildCompletion=nil;self.mcpLastLog=result;
                     complete([self mcpReply:[result hasPrefix:@"PASS:"] summary:@"Local build finished" data:@{@"log":[self mcpTail:result],@"ipa_ready":@([self unsignedBuildIPA]!=nil)}]);}
                 if(self.aiBuildCompletion){void(^complete)(NSDictionary *)=self.aiBuildCompletion;self.aiBuildCompletion=nil;
@@ -4837,8 +4874,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
     for(NSString *name in packages){
         [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
-            EditorFlatMenu *detail=[EditorFlatMenu alertControllerWithTitle:name message:[NSString stringWithFormat:AIText(@"Файлы: %lu\nimport %@",@"Files: %lu\nimport %@"),(unsigned long)[packages[name] count],name] preferredStyle:UIAlertControllerStyleAlert];
-            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;[self applyProjectSettings:settings];}]];
+            NSArray *users=[self consumersOfPackage:name];
+            NSString *dependencies=[[[SwiftPackageImports(packages[name],packages,name) allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "];
+            EditorFlatMenu *detail=[EditorFlatMenu alertControllerWithTitle:name message:[NSString stringWithFormat:AIText(@"Файлы: %lu\nimport %@\nЗависит от: %@\nИспользуют: %@",@"Files: %lu\nimport %@\nDepends on: %@\nUsed by: %@"),(unsigned long)[packages[name] count],name,dependencies.length?dependencies:@"—",users.count?[users componentsJoinedByString:@", "]:@"—"] preferredStyle:UIAlertControllerStyleAlert];
+            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){if(users.count){[self fileNotice:AIText(@"Сначала удалите import из зависимых модулей",@"Remove dependent imports first")];return;}NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;[self applyProjectSettings:settings];}]];
             [detail addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:detail animated:YES completion:nil];
         }]];
     }
@@ -5026,15 +5065,18 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSTimeInterval cpu=usage.ru_utime.tv_sec+usage.ru_utime.tv_usec/1e6+usage.ru_stime.tv_sec+usage.ru_stime.tv_usec/1e6;
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     double percent=self.previousSample>0 && now>self.previousSample ? 100*(cpu-self.previousCPU)/(now-self.previousSample) : 0;
+    if(self.previousSample>0 && self.processSamples.count>=3600)[self.processSamples removeObjectAtIndex:0];
+    BOOL measured=self.previousSample>0;
     self.previousCPU=cpu; self.previousSample=now;
     mach_task_basic_info_data_t info={}; mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
     kern_return_t status=task_info(mach_task_self(),MACH_TASK_BASIC_INFO,(task_info_t)&info,&count);
     NSString *ram=status==KERN_SUCCESS ? [NSString stringWithFormat:@"%.1f MB",info.resident_size/1048576.0] : @"—";
+    if(measured && status==KERN_SUCCESS)[self.processSamples addObject:[NSString stringWithFormat:@"%.3f,%.2f,%llu",now,MAX(0,percent),(unsigned long long)info.resident_size]];
     self.monitorLabel.text=[NSString stringWithFormat:@"CPU %.0f%% (1 core = 100%%)  •  RAM %@",MAX(0,percent),ram];
 }
 - (void)toggleMonitor {
     if(self.monitorTimer){[self.monitorTimer invalidate];self.monitorTimer=nil;self.monitorLabel.hidden=YES;return;}
-    self.previousSample=0; self.monitorLabel.hidden=NO; [self sampleProcess];
+    self.processSamples=[NSMutableArray array];self.previousSample=0; self.monitorLabel.hidden=NO; [self sampleProcess];
     __weak Lab *weak=self;
     self.monitorTimer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer){Lab *strong=weak;if(strong)[strong sampleProcess];else [timer invalidate];}];
 }
