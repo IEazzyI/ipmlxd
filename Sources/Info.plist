@@ -18,8 +18,8 @@
 </dict>
 </dict>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>45</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>46</string>
+<key>CFBundleShortVersionString</key><string>0.6.0</string>
 <key>MinimumOSVersion</key><string>16.0</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to your private ChatGPT MCP relay on your local network.</string>

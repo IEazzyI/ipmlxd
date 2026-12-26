@@ -100,3 +100,8 @@ password-confirmed signing, one-hour rolling CPU and resident memory samples
 for the IDE process (CSV), and local Swift module usage checks before deletion.
 Release changes the saved configuration. Recording starts a fresh session.
 [Simulator diagnostics](Diagnostics/README.md) runs separately on macOS.
+
+## 0.6.0 · build 46 · development
+Swift settings now import public GitHub branches into a separate project.
+The read-only AI integration can inspect the current Swift workspace when
+project access is enabled. Package source bodies are omitted from metadata.

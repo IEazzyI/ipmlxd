@@ -1799,6 +1799,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return @{@"ok":@(ok),@"summary":summary ?: @"", @"data":data ?: @{}};
 }
 - (NSString *)aiProjectID {
+    if(self.activeMode>=6)return [NSString stringWithFormat:@"@swift/%ld/%@",(long)self.activeMode,[self swiftProjectName] ?: @"Draft"];
     if(self.activeMode!=5)return @"";
     return self.projectURL?[NSString stringWithFormat:@"%@/%@",self.projectURL.URLByDeletingLastPathComponent.lastPathComponent,self.projectURL.lastPathComponent]:@"@draft";
 }
@@ -1820,10 +1821,18 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     // overwrite the project snapshot from a detached text view.
     NSString *pid=[self aiProjectID];
     NSDictionary *fingerprint=@{@"project":pid,@"mode":@(self.activeMode),
-        @"sources":self.activeMode==5?([self.projectSources copy] ?: @{}):@{},
-        @"settings":self.activeMode==5?(self.projectSettings ?: @{}):@{}};
+        @"sources":self.activeMode>=6?[[self swiftFiles] copy]:self.activeMode==5?([self.projectSources copy] ?: @{}):@{},
+        @"settings":self.activeMode>=6?[self swiftSettings]:self.activeMode==5?(self.projectSettings ?: @{}):@{}};
     if(![fingerprint isEqualToDictionary:self.aiFingerprint] || !self.aiRevision.length){self.aiFingerprint=fingerprint;self.aiRevision=NSUUID.UUID.UUIDString;}
     NSMutableDictionary *meta=[NSMutableDictionary dictionary];
+    if(self.activeMode>=6){
+        NSDictionary *settings=[self swiftSettings];
+        for(NSString *key in @[@"name",@"identifier",@"configuration",@"language"])
+            if(settings[key])meta[key]=settings[key];
+        meta[@"modules"]=[[[settings[@"swiftPackages"] allKeys] sortedArrayUsingSelector:@selector(compare:)] copy] ?: @[];
+        meta[@"files"]=[[[self swiftFiles] allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        meta[@"active_file"]=self.swiftFile ?: @"App.swift";
+    }
     if(self.activeMode==5){
         for(NSString *key in @[@"name",@"identifier",@"version",@"build",@"configuration",@"frameworks"]){if(self.projectSettings[key])meta[key]=self.projectSettings[key];}
         meta[@"files"]=[[self.projectSources allKeys] sortedArrayUsingSelector:@selector(compare:)];
@@ -1843,6 +1852,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [url getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nullptr] && !link.boolValue;
 }
 - (NSDictionary *)aiReadSources:(NSString *)pid {
+    if(self.activeMode>=6 && [pid isEqual:[self aiProjectID]])return [[self swiftFiles] copy];
     if([pid isEqual:[self aiProjectID]] && self.activeMode==5)return [self.projectSources copy];
     NSURL *folder=[self aiProjectFolders][pid];if(!folder)return nil;
     return [self aiReadFolderSources:folder];
@@ -1950,7 +1960,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     NSString *active=[self aiProjectID],*pid=AIString(action[@"project"]);
     if(!pid.length || [pid isEqual:@"@current"] || [pid.lowercaseString isEqual:@"current"] || [pid isEqual:active])pid=active;
-    else if(active.length && ([pid isEqual:self.projectURL.lastPathComponent] || [pid isEqual:self.projectSettings[@"name"]]))pid=active;
+    else if(self.activeMode==5 && active.length && ([pid isEqual:self.projectURL.lastPathComponent] || [pid isEqual:self.projectSettings[@"name"]]))pid=active;
     else if(![self aiProjectFolders][pid]){
         NSString *match=nil;BOOL ambiguous=NO;
         for(NSString *key in [self aiProjectFolders]){
@@ -1967,7 +1977,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSDictionary *files=[self aiReadSources:pid];
         if(!files){done([self aiResult:NO summary:@"Project not found or unreadable; use @current or an exact saved project ID" data:@{@"active":active,@"requested":pid ?: @"",@"projects":[[[self aiProjectFolders] allKeys] sortedArrayUsingSelector:@selector(compare:)]}]);return;}
         if([op isEqual:@"list_files"]){done([self aiResult:YES summary:@"Source list read" data:@{@"project":pid,@"files":[[files allKeys] sortedArrayUsingSelector:@selector(compare:)]}]);return;}
-        NSString *file=AIString(action[@"file"]),*source=ProjectFileNameValid(file)?files[file]:nil;
+        NSString *file=AIString(action[@"file"]),*source=(self.activeMode>=6 && [pid isEqual:active]?SwiftFilenameValid(file):ProjectFileNameValid(file))?files[file]:nil;
         id raw=action[@"offset"];NSInteger offset=[raw isKindOfClass:NSNumber.class]?[raw integerValue]:0;
         if(!source || offset<0 || (NSUInteger)offset>source.length){done([self aiResult:NO summary:@"Invalid source or offset" data:nil]);return;}
         NSUInteger count=MIN((NSUInteger)16000,source.length-(NSUInteger)offset);
@@ -2786,6 +2796,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendPreference:AIText(@"Параметры Objective-C",@"Objective-C options") value:nil icon:@"gearshape" enabled:project action:^(UIButton *b){[weak showObjectiveCOptions];}];
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
     }
+    if(self.activeMode>=6)[self appendPreference:AIText(@"Импорт Swift из GitHub",@"Import Swift from GitHub") value:nil icon:@"arrow.down.circle" enabled:ready action:^(UIButton *b){[weak githubImport];}];
     [self releaseRows:ready];
     [self appendPreferenceSection:@"Signing"];
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
@@ -5326,13 +5337,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:prompt animated:YES completion:nil];
 }
 - (void)githubImport {
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:@"Public Objective-C repository, one .xcodeproj" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:(self.activeMode>=6?AIText(@"Публичный репозиторий Swift с исходниками или одним .xcodeproj",@"Public Swift sources or one .xcodeproj"):AIText(@"Публичный репозиторий Objective-C с одним .xcodeproj",@"Public Objective-C repository, one .xcodeproj")) preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Repository (owner/name)");f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Branch");f.text=@"main";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         NSString *repo=prompt.textFields[0].text,*branch=prompt.textFields[1].text;
         if(repo.length>180 || branch.length>100 || !repo.length || !branch.length || [repo rangeOfString:@"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location==NSNotFound || [branch rangeOfString:@"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" options:NSRegularExpressionSearch].location==NSNotFound || [repo.lastPathComponent isEqual:@"."] || [repo.lastPathComponent isEqual:@".."]) {self.logView.text=L(@"Repository download failed");return;}
-        [self captureProjectEdit];if(![self saveProject])return;
+        NSInteger importMode=self.activeMode;
+        if(importMode>=6)[self persistSwiftWorkspace];
+        else {[self captureProjectEdit];if(![self saveProject])return;}
         NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:@"https://codeload.github.com/%@/zip/refs/heads/%@",repo,branch]];
         if(!url)return;
         [self setSDKBusy:YES]; self.logView.text=L(@"Downloading public repository...");
@@ -5346,7 +5359,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             BOOL ok=!error && [(NSHTTPURLResponse *)response statusCode]==200 && size && size.unsignedLongLongValue<=32*1024*1024 && [fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr] && [fm copyItemAtURL:location toURL:copy error:nullptr];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setSDKBusy:NO];
-                if(ok)[self importProjectZIP:copy fromXcode:YES];else self.logView.text=L(@"Repository download failed");
+                if(ok && self.activeMode==importMode){
+                    if(importMode>=6)[self importSwiftArchive:copy];
+                    else [self importProjectZIP:copy fromXcode:YES];
+                }else self.logView.text=L(@"Repository download failed");
                 [fm removeItemAtURL:stage error:nullptr];
             });
             [session finishTasksAndInvalidate];
