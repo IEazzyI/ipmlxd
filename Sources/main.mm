@@ -1322,6 +1322,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 
 @end
 
+#include "DeviceTests.h"
 @implementation Lab
 - (UITextView *)codeEditor {
     NSTextStorage *storage=[NSTextStorage new];
@@ -2777,6 +2778,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self presentViewController:form animated:YES completion:nil];
 }
 
+#include "DeviceTestMenu.h"
 - (void)reloadPreferences {
     if(!self.preferencesRows)return;
     [self clearWorkspaceRows:self.preferencesRows];__weak Lab *weak=self;
@@ -2797,6 +2799,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self appendPreference:@"Frameworks" value:[NSString stringWithFormat:@"%lu",(unsigned long)[self.projectSettings[@"frameworks"] count]] icon:@"square.stack.3d.up" enabled:project action:^(UIButton *b){[weak showFrameworks];}];
     }
     if(self.activeMode>=6)[self appendPreference:AIText(@"Импорт Swift из GitHub",@"Import Swift from GitHub") value:nil icon:@"arrow.down.circle" enabled:ready action:^(UIButton *b){[weak githubImport];}];
+    [self deviceTestRows:ready];
     [self releaseRows:ready];
     [self appendPreferenceSection:@"Signing"];
     NSData *p12=SigningData(@"p12"),*profile=SigningData(@"profile");
@@ -3014,6 +3017,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
+    // Remove only this runner's staging files after an interrupted process.
+    static dispatch_once_t cleanTests;
+    dispatch_once(&cleanTests,^{
+        [NSFileManager.defaultManager removeItemAtURL:DTFile(@"Scratch") error:nullptr];
+        NSMutableDictionary *last=[DTLast() mutableCopy];
+        if([last[@"state"] isEqual:@"running"]){last[@"state"]=@"interrupted";DTSave(last);}
+    });
     self.view.backgroundColor = [self workspaceColor:0];
     self.view.tintColor=[self workspaceColor:2];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;

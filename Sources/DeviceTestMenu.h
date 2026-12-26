@@ -1,0 +1,87 @@
+// Included inside Lab. Test mode never loads a user project or changes its build output.
+- (BOOL)canStartDeviceTests {
+    return self.editor.editable && self.runButton.enabled && !self.sdkInstalling &&
+        !self.signingBusy && !self.objectiveCChecking && !self.liveObjectiveCChecking &&
+        !self.sdkTask && !self.mcpSession && !self.aiBuildCompletion && !self.mcpBuildCompletion;
+}
+- (void)beginDeviceTests:(NSString *)password {
+    if(self.presentedViewController){
+        __weak Lab *owner=self;
+        id<UIViewControllerTransitionCoordinator> transition=self.presentedViewController.transitionCoordinator;
+        if(transition && [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
+            if(!ctx.isCancelled && !owner.presentedViewController)[owner beginDeviceTests:password];
+        }])return;
+        dispatch_async(dispatch_get_main_queue(),^{if(!owner.presentedViewController)[owner beginDeviceTests:password];});
+        return;
+    }
+    if(![self canStartDeviceTests]){[self fileNotice:AIText(@"IDE занята",@"IDE busy")];return;}
+    DeviceTests *tests=[DeviceTests new];
+    tests.modalPresentationStyle=UIModalPresentationFullScreen;
+    tests.sdk=self.sdkURL;tests.swiftSDK=[self activeSwiftSDK];
+    NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy];
+    settings[@"configuration"]=@"Release";
+    if(password){
+        NSDictionary *profile=SigningProfileInfo(SigningData(@"profile"),nullptr);
+        id pattern=profile[@"Entitlements"][@"application-identifier"];
+        if([pattern isKindOfClass:NSString.class]){
+            NSString *identifier=pattern;
+            NSRange dot=[identifier rangeOfString:@"."];
+            if(dot.location!=NSNotFound){
+                identifier=[identifier substringFromIndex:NSMaxRange(dot)];
+                if([identifier hasSuffix:@".*"])identifier=[[identifier substringToIndex:identifier.length-1] stringByAppendingString:@"ipmlxdtest"];
+                if(![identifier isEqual:@"*"]){
+                    NSMutableDictionary *candidate=[settings mutableCopy];candidate[@"identifier"]=identifier;
+                    if(ProjectSettingsValid(candidate))settings=candidate;
+                }
+            }
+        }
+    }
+    tests.password=password;tests.settings=[settings copy];
+    __weak Lab *weak=self;
+    tests.makeEditor=^CodeView *{
+        __attribute__((objc_precise_lifetime)) Lab *probe=[Lab new];probe.activeMode=1;probe.syntaxHighlighting=YES;
+        CodeView *editor=(CodeView *)[probe codeEditor];probe.editor=editor;
+        editor.frame=CGRectMake(0,0,350,300);editor.text=@"";
+        UIButton *key=(UIButton *)DTFind(editor.toolPanel,@"(");
+        if(![key isKindOfClass:UIButton.class])return (CodeView *)nil;
+        [key sendActionsForControlEvents:UIControlEventTouchUpInside];
+        if(![editor.text isEqual:@"()"] || editor.selectedRange.location!=1)return (CodeView *)nil;
+        editor.delegate=nil;return editor;
+    };
+    tests.finished=^{[weak setSDKBusy:NO];};
+    [self.view endEditing:YES];[self setSDKBusy:YES];
+    [self presentViewController:tests animated:YES completion:^{[tests startChecks];}];
+}
+- (void)confirmDeviceTests {
+    if(![self canStartDeviceTests]){
+        [self fileNotice:AIText(@"Завершите текущую операцию и отключите MCP.",@"Finish other operations and disconnect MCP.")];return;
+    }
+    BOOL signing=SigningData(@"p12").length && SigningData(@"profile").length && SDKIsValid(self.sdkURL);
+    NSString *message=AIText(@"Временный проект. Оставьте приложение открытым. Предыдущий отчёт будет заменён. ZIP содержит логи и снимки тестовых экранов. Ничего не отправляется автоматически.",
+        @"Keep the app open. A temporary project will replace the previous test report. The ZIP contains logs and test previews. Nothing is sent automatically.");
+    if(signing)message=[message stringByAppendingString:AIText(@"\nПодпись использует ваш профиль только для временного IPA. Без установки.",
+        @"\nOptional signing uses your profile for a temporary IPA. Nothing is installed.")];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:AIText(@"Полное тестирование",@"Full self-test") message:message preferredStyle:UIAlertControllerStyleAlert];
+    __weak Lab *weak=self;
+    [alert addAction:[UIAlertAction actionWithTitle:signing?AIText(@"Без подписи",@"Skip signing"):AIText(@"Начать",@"Start") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        [weak beginDeviceTests:nil];
+    }]];
+    if(signing)[alert addAction:[UIAlertAction actionWithTitle:AIText(@"С подписью",@"Include signing") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        [weak askSigningPassword:^(NSString *password){[weak beginDeviceTests:password];}];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)deviceTestRows:(BOOL)ready {
+    __weak Lab *weak=self;
+    [self appendPreferenceSection:AIText(@"Диагностика",@"Diagnostics")];
+    [self appendPreference:AIText(@"Полное тестирование",@"Full self-test") value:nil icon:@"checklist" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests];}];
+    NSDictionary *last=DTLast();if(!last)return;
+    NSString *title=[last[@"current"] length]?AIText(@"Прерванный тест",@"Interrupted test"):AIText(@"Последний отчёт",@"Last report");
+    [self appendPreference:title value:[last[@"current"] length]?last[@"current"]:@"ZIP" icon:@"square.and.arrow.up" enabled:ready action:^(UIButton *b){
+        NSURL *archive=DTArchive();if(!archive){[weak fileNotice:L(@"ZIP export failed")];return;}
+        UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[archive] applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView=b;sheet.popoverPresentationController.sourceRect=b.bounds;
+        [weak presentViewController:sheet animated:YES completion:nil];
+    }];
+}

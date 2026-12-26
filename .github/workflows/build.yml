@@ -22,6 +22,8 @@ jobs:
       BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@v4
+      - name: Check device test fixtures and simulator input handling
+        run: python3 -B -m unittest discover -s Tests -v
       - name: Test SDK archive extraction on macOS
         timeout-minutes: 5
         shell: bash
