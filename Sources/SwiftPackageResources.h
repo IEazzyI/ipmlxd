@@ -19,13 +19,13 @@ static BOOL XcodeAssetsValid(NSDictionary *settings){
     if(![files isKindOfClass:NSDictionary.class] || files.count>2048)return NO;
     NSMutableSet *seen=[NSMutableSet set];
     NSUInteger total=0;
-    for(NSString *file in files){
+    for(NSString *file in files) @autoreleasepool {
         if(!XcodeAssetPath(file) || [seen containsObject:file.lowercaseString])return NO;
         [seen addObject:file.lowercaseString];
         NSString *encoded=files[file];
         if(![encoded isKindOfClass:NSString.class] || encoded.length>12*1024*1024)return NO;
         NSData *body=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
-        if(!body || body.length>8*1024*1024 || (total+=body.length)>24*1024*1024)return NO;
+        if(!body || body.length>8*1024*1024 || (total+=body.length)>42*1024*1024)return NO;
     }
     if([settings[@"resources"] isKindOfClass:NSDictionary.class])
         for(id key in settings[@"resources"])if(![key isKindOfClass:NSString.class] || [seen containsObject:[key lowercaseString]])return NO;

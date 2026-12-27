@@ -56,6 +56,7 @@ static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources
     NSURL *resources=[NSBundle.mainBundle URLForResource:@"SwiftResources" withExtension:nil];
     if(!resources || ![fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nullptr])return nil;
     NSMutableArray *args=[NSMutableArray arrayWithArray:@[@"-parse-as-library",@"-module-name",@"Demo",@"-target",@"arm64-apple-ios17.0",@"-sdk",sdk.path,@"-resource-dir",resources.path,@"-I",[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"],@"-module-cache-path",[dir URLByAppendingPathComponent:@"cache"].path,@"-swift-version",[settings[@"language"] isEqual:@"6"]?@"6":@"5"]];
+    AppendXcodeConditions(args,settings);
     if(sources[@"main.swift"])[args removeObject:@"-parse-as-library"];
     if(modules){
         [args addObjectsFromArray:@[@"-I",modules.path]];
@@ -65,7 +66,7 @@ static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources
                 [args addObjectsFromArray:@[@"-I",[modules URLByAppendingPathComponent:name].path]];
         }
     }
-    BOOL valid=sources.count && sources.count<=32 && sources[file]!=nil;NSUInteger total=0;
+    BOOL valid=sources.count && sources.count<=256 && sources[file]!=nil;NSUInteger total=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSData *data=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
         if(!SwiftFilenameValid(name) || !data || data.length>2*1024*1024 || (total+=data.length)>8*1024*1024){valid=NO;break;}

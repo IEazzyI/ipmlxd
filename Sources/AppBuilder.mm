@@ -195,7 +195,7 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     }
     // Settings also travel in project ZIP; keep their serialized size within the importer limit.
     NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nullptr];
-    return encoded && encoded.length<=(settings[@"swiftPackages"]?40:4)*1024*1024;
+    return encoded && encoded.length<=(settings[@"xcodeAssets"]?64:settings[@"swiftPackages"]?40:4)*1024*1024;
 }
 BOOL ProjectFileNameValid(NSString *name) {
     if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
