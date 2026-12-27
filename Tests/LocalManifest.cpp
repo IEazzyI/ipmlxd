@@ -60,4 +60,71 @@ int main(){
     assert(!(Requirement{"a/b","revision","abc"}.valid()));
     assert(!(Requirement{"a/b","open","2.0.0:1.0.0"}.valid()));
     assert(!Reader().parse(R"(Package(dependencies:[.package(url:"https://gitlab.com.bad/a/x",from:"1.0.0")],targets:[.target(name:"X")]))",items));
+    items.clear();
+    assert(Reader().parse(R"(import PackageDescription
+        let path = "Vendor/" + "Answer.xcframework"
+        let native: [Target] = [.binaryTarget(name: "Answer", path: path)]
+        #if os(iOS)
+        let wrappers: [Target] = [.target(name: "Bridge", dependencies: ["Answer"], swiftSettings: [.define("LOCAL_TEST")])]
+        #else
+        let wrappers: [Target] = []
+        #endif
+        let package = Package(name: "Sample", targets: native + wrappers))",items));
+    assert(items.size()==2 && items[0].binary && items[0].path=="Vendor/Answer.xcframework" && items[1].defines[0]=="LOCAL_TEST");
+    assert(!Reader().parse(R"(Package(targets:[.binaryTarget(name:"Bad",path:"../bad.xcframework")]))",items));
+    assert(!Reader().parse(R"(Package(targets:[.target(name:"T",swiftSettings:[.unsafeFlags(["-foo"])])]))",items));
+    items.clear();
+    Str manifest="Package(targets:[";
+    for(int j=0;j<48;j++)manifest+=".target(name:\"M"+std::to_string(j)+"\"),";
+    assert(Reader().parse(manifest+"])",items) && items.size()==48);
+    CopyCommand command;
+    string tool=R"PM(import Foundation
+import PackagePlugin
+@main struct Generate: BuildToolPlugin {
+    func createBuildCommands(context: PluginContext, target: Target) async throws -> [Command] {
+        let input = context.package.directoryURL.appending(path: "Templates/Value.txt")
+        let output = context.pluginWorkDirectoryURL.appending(path: "Generated.swift")
+        return [.buildCommand(executable: URL(fileURLWithPath: "/bin/cp"),
+            arguments: [input.path, output.path], inputFiles: [input], outputFiles: [output])]
+    }
+}
+)PM";
+    assert(CopyPlugin().run(tool,command) && command.output=="Generated.swift");
+    auto other=tool;other.replace(other.find("/bin/cp"),7,"/bin/sh");
+    assert(!CopyPlugin().run(other,command));
+    tool.replace(tool.find("Templates/"),10,"../");
+    assert(!CopyPlugin().run(tool,command));
+    Reader plugins;items.clear();
+    assert(plugins.parse(R"(Package(targets:[.target(name:"Module",plugins:[.plugin(name:"Generate")]),.plugin(name:"Generate",capability:.buildTool())]))",items));
+    assert(items.size()==1 && plugins.tools.at(items[0].plugins[0])=="Plugins/Generate");
+    Reader macros;items.clear();
+    assert(macros.parse(R"PM(// swift-tools-version: 6.0
+import PackageDescription
+import CompilerPluginSupport
+let package = Package(name: "Tools", products: [.library(name: "Library", targets: ["Library"])],
+    dependencies: [.package(url: "https://github.com/swiftlang/swift-syntax.git", from: "600.0.0")],
+    targets: [
+        .macro(name: "Host", dependencies: [.product(name: "SwiftSyntaxMacros", package: "swift-syntax"),.product(name: "SwiftCompilerPlugin", package: "swift-syntax")]),
+        .plugin(name: "Generate", capability: .buildTool()),
+        .target(name: "Library", dependencies: ["Host"], plugins: [.plugin(name: "Generate")])
+    ])
+)PM",items));
+    assert(items.size()==1 && macros.macroHosts.at("Host")=="Sources/Host");
+    MacroBinding macro;string value;
+    assert(macro.declaration(R"PM(@freestanding(expression) public macro answer() -> Int = #externalMacro(module: "Host", type: "AnswerMacro"))PM"));
+    assert(macro.expansion(R"PM(import SwiftCompilerPlugin
+import SwiftSyntax
+import SwiftSyntaxMacros
+public struct AnswerMacro: ExpressionMacro {
+    public static func expansion(of node: some FreestandingMacroExpansionSyntax, in context: some MacroExpansionContext) throws -> ExprSyntax {
+        return "42"
+    }
+}
+@main struct Host: CompilerPlugin {
+    let providingMacros: [Macro.Type] = [AnswerMacro.self]
+}
+)PM",value) && value=="42");
+    assert(!macro.expansion("struct AnswerMacro: ExpressionMacro { static func expansion() -> ExprSyntax { return foo() } }",value));
+    assert(expandCalls(R"PM(#answer() + /* #answer() */ #answer() + "#answer()" // #answer())PM",{{"answer","42"}})==R"PM(42 + /* #answer() */ 42 + "#answer()" // #answer())PM");
+    assert(expandCalls("let x = #other()",{{"answer","42"}})=="let x = #other()");
 }

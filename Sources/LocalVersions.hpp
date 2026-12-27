@@ -96,7 +96,7 @@ bool solve(const Needs &needs,Picks &chosen,int &budget,Tags &tags,Load &load){
         else if(!r.accepts(it->second))return false;
     }
     if(next.empty())return true;
-    if(chosen.size()>=7 || budget<=0)return false;
+    if(budget<=0)return false;
     auto options=tags(*std::find_if(needs.begin(),needs.end(),[&](auto &r){return r.repo==next;}));
     std::stable_sort(options.begin(),options.end(),[](auto &a,auto &b){return a.v>b.v;});
     for(auto &c:options){

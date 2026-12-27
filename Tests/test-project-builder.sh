@@ -57,8 +57,14 @@ with zipfile.ZipFile(root/'mixed.zip','w') as z:
 PY
 xcrun --sdk macosx clang++ -std=c++17 -fno-exceptions Tests/LocalManifest.cpp -o "$TMP/test-manifest"
 "$TMP/test-manifest"
+bash Tests/make-xcfixture.sh "$TMP/StaticTest.zip"
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
+# Link a real arm64 iOS client against the slice staged by the importer.
+printf '%s\n' 'import Answer' 'print(ipm_answer())' > "$TMP/client.swift"
+xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -target arm64-apple-ios17.0 -I "$TMP/Answer" "$TMP/client.swift" "$TMP/Answer.a" -o "$TMP/ios-client"
+xcrun lipo "$TMP/ios-client" -verify_arch arm64
 python3 - "$TMP" <<'PY'
 import sys, zipfile, plistlib, pathlib, json, base64
 root=pathlib.Path(sys.argv[1])

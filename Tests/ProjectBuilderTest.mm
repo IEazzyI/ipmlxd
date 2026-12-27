@@ -1,3 +1,4 @@
+#include "../Sources/SwiftExtras.h"
 #import <Foundation/Foundation.h>
 extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
@@ -75,6 +76,16 @@ int main(int argc,char **argv) {
         NSDictionary *pkg=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"modules.zip"],&reason);
         if([pkg[@"modules"] count]!=2 || ![pkg[@"modules"][@"Second"][@"B.swift"] isEqual:@"import First"])return 60;
         if(![pkg[@"assets"][@"First"][@"en.lproj/Localizable.strings"] isEqual:@"aGk="])return 63;
+        NSDictionary *tools=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"ToolsTest.zip"],&reason);
+        if(!tools || [tools[@"needs"] count] || ![tools[@"extras"][@"Library"][@"macros"][@"answer"] isEqual:@"42"] ||
+           ![tools[@"modules"][@"Library"][@"Generated.swift"] containsString:@"#answer()"])return 84;
+        NSDictionary *xc=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"StaticTest.zip"],&reason);
+        if(!xc || ![xc[@"extras"][@"Bridge"][@"defines"] isEqual:@[@"LOCAL_TEST"]])return 80;
+        NSDictionary *xcSettings=@{@"swiftPackages":xc[@"modules"],@"swiftExtras":xc[@"extras"]};
+        if(!PMExtrasValid(xcSettings))return 81;
+        NSMutableArray *archives=[NSMutableArray array];
+        if(!PMStageBinary(xc[@"extras"][@"Answer"],@"Answer",dir,archives) || archives.count!=1)return 82;
+        if(![NSFileManager.defaultManager fileExistsAtPath:[dir.path stringByAppendingPathComponent:@"Answer/include/Answer.h"]])return 83;
         NSString *revision=@"1111111111111111111111111111111111111111";
         NSDictionary *pin=@{@"location":@"https://gitlab.com/group/demo.git",@"state":@{@"revision":revision,@"version":@"1.1.0-beta.5"}};
         NSData *lock=[NSJSONSerialization dataWithJSONObject:@{@"version":@3,@"pins":@[pin]} options:0 error:nullptr];

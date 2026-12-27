@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions",@"Swift lockfile"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions",@"Swift lockfile",@"Static XCFramework",@"Swift macro and plugin",@"Swift large package"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -236,6 +236,48 @@ static NSArray *DTStages(void){
         NSURL *signedIPA=[dir URLByAppendingPathComponent:@"signed.ipa"];
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
+    }
+    if([name isEqual:@"Swift large package"]){
+        NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+        NSMutableArray *targets=[NSMutableArray array];
+        for(int i=0;i<10;i++){
+            [targets addObject:[NSString stringWithFormat:@".target(name: \"Module%d\")",i]];
+            for(int j=0;j<40;j++)entries[[NSString stringWithFormat:@"Sources/Module%d/Value%d.swift",i,j]]=[[NSString stringWithFormat:@"public let value%d = %d",j,j] dataUsingEncoding:NSUTF8StringEncoding];
+        }
+        entries[@"Package.swift"]=[[NSString stringWithFormat:@"let package = Package(name: \"Many\", targets: [%@])",[targets componentsJoinedByString:@","]] dataUsingEncoding:NSUTF8StringEncoding];
+        NSURL *zip=[dir URLByAppendingPathComponent:@"Many.zip"];
+        if(!WriteProjectZIP(zip,entries,nullptr))return DTCheck(NO,@"Large ZIP");
+        NSDictionary *pkg=ReadSwiftPackageZIP(zip,&reason);
+        return DTCheck([pkg[@"modules"] count]==10 && [pkg[@"modules"][@"Module9"] count]==40 && SwiftPackagesValid(pkg[@"modules"]),reason ?: @"400 files");
+    }
+    if([name isEqual:@"Swift macro and plugin"]){
+        if(!SwiftCompilerPresent() || !SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift compiler or SDK";
+        NSURL *zip=[NSBundle.mainBundle URLForResource:@"ToolsTest" withExtension:@"zip"];
+        if(!zip)return DTCheck(NO,@"Missing ToolsTest.zip");
+        NSDictionary *pkg=ReadSwiftPackageZIP(zip,&reason);
+        if(!pkg[@"modules"][@"Library"][@"Generated.swift"] || [pkg[@"needs"] count] ||
+            ![pkg[@"extras"][@"Library"][@"macros"][@"answer"] isEqual:@"42"])return DTCheck(NO,reason ?: @"Macro/plugin import");
+        NSMutableDictionary *settings=[self.settings mutableCopy];
+        settings[@"swiftPackages"]=pkg[@"modules"];settings[@"swiftExtras"]=pkg[@"extras"];
+        NSURL *sandbox=[dir URLByAppendingPathComponent:@"ToolsTest" isDirectory:YES];
+        if(![fm createDirectoryAtURL:sandbox withIntermediateDirectories:YES attributes:nil error:nullptr])return DTCheck(NO,@"Cannot create test folder");
+        NSString *log=BuildSwiftWorkspace(@{@"main.swift":@"import Library\nprint(generated(), #answer())"},settings,sandbox,self.swiftSDK,YES);
+        if(![log hasPrefix:@"PASS:"])return log;
+        return DTInspect([sandbox URLByAppendingPathComponent:@"Demo-unsigned.ipa"],sandbox,bundle,NO);
+    }
+    if([name isEqual:@"Static XCFramework"]){
+        if(!SwiftCompilerPresent() || !SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift compiler or SDK";
+        NSURL *zip=[NSBundle.mainBundle URLForResource:@"StaticTest" withExtension:@"zip"];
+        if(!zip)return DTCheck(NO,@"Missing StaticTest.zip");
+        NSDictionary *pkg=ReadSwiftPackageZIP(zip,&reason);
+        if(!pkg[@"extras"][@"Answer"][@"archive"])return DTCheck(NO,reason ?: @"Missing static slice");
+        NSMutableDictionary *settings=[self.settings mutableCopy];
+        settings[@"swiftPackages"]=pkg[@"modules"];settings[@"swiftExtras"]=pkg[@"extras"];
+        NSURL *sandbox=[dir URLByAppendingPathComponent:@"StaticTest" isDirectory:YES];
+        if(![fm createDirectoryAtURL:sandbox withIntermediateDirectories:YES attributes:nil error:nullptr])return DTCheck(NO,@"Cannot create test folder");
+        NSString *log=BuildSwiftWorkspace(@{@"main.swift":@"import Bridge\nprint(result())"},settings,sandbox,self.swiftSDK,YES);
+        if(![log hasPrefix:@"PASS:"])return log;
+        return DTInspect([sandbox URLByAppendingPathComponent:@"Demo-unsigned.ipa"],sandbox,bundle,NO);
     }
     if([name isEqual:@"Swift lockfile"]){
         NSString *sha=@"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

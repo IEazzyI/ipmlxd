@@ -62,7 +62,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
     NSString *issue=nil;
     NSUInteger remaining=64*1024*1024;
     NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+150;
-    int requests=24;
+    int requests=96;
     auto get=[&](NSString *url,NSUInteger limit)->NSData *{
         if(--requests<0 || !remaining || NSProcessInfo.processInfo.systemUptime>deadline)return nil;
         NSData *data=fetch(url,MIN(limit,remaining));
@@ -125,7 +125,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             NSString *path=[name hasPrefix:@"gitlab.com:"]?
                 [NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository/archive.zip?sha=%@",[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"],sha]:
                 [NSString stringWithFormat:@"https://codeload.github.com/%@/zip/%@",name,sha];
-            NSData *zip=get(path,32*1024*1024);
+            NSData *zip=get(path,64*1024*1024);
             NSURL *temp=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
             NSString *why=nil;
             if(zip && [zip writeToURL:temp atomically:YES])pkg=ReadSwiftPackageZIP(temp,&why);
@@ -136,11 +136,12 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         return PMNeeds(pkg,needs)==YES;
     };
     localpm::Needs needs;if(!PMNeeds(root,needs)){*error=@"Invalid dependency requirements";return nil;}
-    localpm::Picks picks;int budget=16;
+    localpm::Picks picks;int budget=64;
     if(!localpm::solve(needs,picks,budget,tags,load)){
         *error=issue ?: @"Не найден совместимый набор версий. Проверьте ограничения и число зависимостей.";return nil;
     }
     NSMutableDictionary *modules=[root[@"modules"] mutableCopy],*assets=[root[@"assets"] mutableCopy];
+    NSMutableDictionary *extras=[root[@"extras"] mutableCopy] ?: [NSMutableDictionary dictionary];
     NSMutableArray *versions=[NSMutableArray array];
     NSMutableArray *pins=[NSMutableArray array],*owned=[NSMutableArray array];
     NSMutableSet *identities=[NSMutableSet set];
@@ -158,10 +159,11 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             if(modules[module]){*error=[NSString stringWithFormat:@"Повтор модуля %@",module];return nil;}
             modules[module]=pkg[@"modules"][module];[owned addObject:module];
         }
+        if(pkg[@"extras"])[extras addEntriesFromDictionary:pkg[@"extras"]];
         [assets addEntriesFromDictionary:pkg[@"assets"]];
         [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),@(entry.second.tag.c_str())]];
     }
-    return @{@"modules":modules,@"assets":assets,@"versions":versions,@"graph":@{@"needs":root[@"needs"],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
+    return @{@"modules":modules,@"assets":assets,@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
 }
 
 static NSDictionary *PMGraph(NSDictionary *settings){

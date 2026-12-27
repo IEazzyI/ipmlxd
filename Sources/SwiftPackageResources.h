@@ -12,7 +12,7 @@ static BOOL PackageAssetPath(NSString *path){
 static BOOL PackageAssetsValid(NSDictionary *settings){
     NSDictionary *groups=settings[@"swiftAssets"],*modules=settings[@"swiftPackages"];
     if(!groups)return YES;
-    if(![groups isKindOfClass:NSDictionary.class] || groups.count>8 || ![modules isKindOfClass:NSDictionary.class])return NO;
+    if(![groups isKindOfClass:NSDictionary.class] || ![modules isKindOfClass:NSDictionary.class])return NO;
     NSUInteger total=0,count=0;
     NSMutableSet *seen=[NSMutableSet set];
     for(NSString *name in groups){
@@ -21,14 +21,14 @@ static BOOL PackageAssetsValid(NSDictionary *settings){
         NSDictionary *files=groups[name];
         if(![files isKindOfClass:NSDictionary.class] || !files.count)return NO;
         for(NSString *file in files){
-            if(!PackageAssetPath(file) || ++count>48)return NO;
+            if(!PackageAssetPath(file) || ++count>8192)return NO;
             NSString *key=[[name stringByAppendingPathComponent:file] lowercaseString];
             if([seen containsObject:key])return NO;
             [seen addObject:key];
             NSString *encoded=files[file];
-            if(![encoded isKindOfClass:NSString.class] || encoded.length>1400000)return NO;
+            if(![encoded isKindOfClass:NSString.class] || encoded.length>12*1024*1024)return NO;
             NSData *data=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
-            if(!data || data.length>1024*1024 || (total+=data.length)>2*1024*1024)return NO;
+            if(!data || data.length>8*1024*1024 || (total+=data.length)>24*1024*1024)return NO;
         }
     }
     return YES;

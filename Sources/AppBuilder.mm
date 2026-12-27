@@ -1,3 +1,4 @@
+#include "SwiftExtras.h"
 #include "SwiftPackageResources.h"
 #import <Foundation/Foundation.h>
 #include <zlib.h>
@@ -39,7 +40,7 @@ static void U32(NSMutableData *d, uint32_t n) {
 }
 // ZIP32 stored entries, UTF-8 paths and Unix file permissions.
 BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSError **error) {
-    if (!entries.count || entries.count>110) return NO;
+    if (!entries.count || entries.count>=65535) return NO;
     NSMutableData *zip = [NSMutableData data], *central = [NSMutableData data];
     for (NSString *name in [[entries allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
         NSData *body = entries[name];
@@ -110,7 +111,7 @@ NSDictionary *DefaultProjectSettings(void) {
 }
 BOOL ProjectFileNameValid(NSString *name);
 BOOL ProjectSettingsValid(NSDictionary *settings) {
-    if (![settings isKindOfClass:NSDictionary.class] || !PackageAssetsValid(settings)) return NO;
+    if (![settings isKindOfClass:NSDictionary.class] || !PackageAssetsValid(settings) || !PMExtrasValid(settings)) return NO;
     for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
         id v=settings[key]; if (![v isKindOfClass:NSString.class] || ![v length] || [v length]>120) return NO;
     }
@@ -186,7 +187,7 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     }
     // Settings also travel in project ZIP; keep their serialized size within the importer limit.
     NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nullptr];
-    return encoded && encoded.length<=4*1024*1024;
+    return encoded && encoded.length<=(settings[@"swiftPackages"]?40:4)*1024*1024;
 }
 BOOL ProjectFileNameValid(NSString *name) {
     if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;

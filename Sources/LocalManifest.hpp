@@ -11,6 +11,8 @@ using std::string;
 using Words = std::vector<string>;
 struct Target {
     string name,path;
+    bool binary=false;
+    Words defines,plugins;
     Words exclude,sources;
     static bool matches(const string &file,const Words &paths){
         for(auto &p:paths) if(file==p || file.find(p+"/")==0)return true;
@@ -57,6 +59,211 @@ inline bool lex(const string &s,Words &w){
     }
     return true;
 }
+// Evaluate a bounded subset of manifest expressions without running a host executable.
+inline bool evaluate(Words &tokens){
+    Words active;
+    struct Condition {bool parent,matched,otherwise;};
+    std::vector<Condition> conditions;
+    bool enabled=true;
+    for(size_t i=0;i<tokens.size();){
+        const auto &t=tokens[i++];
+        if(t!="#"){if(enabled)active.push_back(t);continue;}
+        if(i==tokens.size())return false;
+        auto op=tokens[i++];
+        if(op=="endif"){
+            if(conditions.empty())return false;
+            enabled=conditions.back().parent;conditions.pop_back();continue;
+        }
+        if(op=="else"){
+            if(conditions.empty() || conditions.back().otherwise)return false;
+            auto &c=conditions.back();enabled=c.parent && !c.matched;c.otherwise=true;continue;
+        }
+        if(op!="if" && op!="elseif")return false;
+        bool negate=i<tokens.size() && tokens[i]=="!";
+        if(negate)++i;
+        if(i+3>=tokens.size() || tokens[i+1]!="(" || tokens[i+3]!=")")return false;
+        auto kind=tokens[i],value=tokens[i+2];i+=4;
+        if(kind!="os" && kind!="arch")return false;
+        bool match=(kind=="os"?value=="iOS":value=="arm64")!=negate;
+        if(op=="if")conditions.push_back({enabled,false,false});
+        if(conditions.empty() || conditions.back().otherwise)return false;
+        auto &c=conditions.back();enabled=c.parent && !c.matched && match;c.matched|=match;
+    }
+    if(!conditions.empty())return false;
+    std::map<string,Words> bindings;
+    Words result;
+    size_t bytes=0;
+    auto expand=[&](size_t a,size_t b,Words &dest){
+        for(size_t j=a;j<b;j++){
+            auto &word=active[j];
+            auto it=bindings.find(word);
+            bool replace=it!=bindings.end() && (j==a || active[j-1]!=".") && (j+1==b || active[j+1]!=":");
+            if(replace){
+                for(auto &v:it->second){
+                    if((bytes+=v.size()+1)>1048576)return false;
+                    dest.push_back(v);
+                }
+            }else{
+                if((bytes+=word.size()+1)>1048576)return false;
+                dest.push_back(word);
+            }
+        }
+        return true;
+    };
+    size_t i=0;
+    while(i<active.size()){
+        if(active[i]=="import" && i+1<active.size()){i+=2;continue;}
+        if(active[i]==";"){++i;continue;}
+        if(active[i]=="Package")break;
+        if((active[i]!="let" && active[i]!="var") || i+2>=active.size())return false;
+        auto key=active[i+1];i+=2;
+        while(i<active.size() && active[i]!="=")++i;
+        if(++i>=active.size())return false;
+        if(active[i]=="Package")break;
+        size_t begin=i;int depth=0;
+        for(;i<active.size();i++){
+            auto &t=active[i];
+            if(!depth && (t=="let" || t=="var" || t==";" || t=="import"))break;
+            if(t=="(" || t=="[")++depth;
+            if(t==")" || t=="]")--depth;
+            if(depth<0 || t=="{" || t=="}")return false;
+        }
+        Words expression;
+        if(depth || i==begin || bindings.count(key) || !expand(begin,i,expression))return false;
+        bindings.emplace(key,std::move(expression));
+    }
+    if(!expand(i,active.size(),result))return false;
+    tokens.clear();
+    for(size_t j=0;j<result.size();++j){
+        auto &word=result[j];
+        if(word=="{" || word=="}")return false;
+        if(word=="+" && !tokens.empty() && j+1<result.size()){
+            if(tokens.back()=="]" && result[j+1]=="["){
+                tokens.pop_back();++j;
+                if(!tokens.empty() && tokens.back()!="[" && tokens.back()!="," && j+1<result.size() && result[j+1]!="]")tokens.push_back(",");
+                continue;
+            }
+            if(tokens.back()[0]=='"' && result[j+1][0]=='"'){
+                tokens.back().pop_back();tokens.back()+=result[++j].substr(1);continue;
+            }
+        }
+        tokens.push_back(word);
+    }
+    if(!tokens.empty() && tokens.back()==";")tokens.pop_back();
+    return !tokens.empty();
+}
+// Interpret copy-only BuildToolPlugin commands as data. No process launch or shell.
+struct CopyCommand {string input,output;};
+struct CopyPlugin{
+    Words tokens;
+    size_t pos=0;
+    bool accept(const char *s){if(pos==tokens.size() || tokens[pos]!=s)return false;++pos;return true;}
+    bool sequence(std::initializer_list<const char *> words){
+        for(auto token:words)if(!accept(token))return false;
+        return true;
+    }
+    bool quote(string &path){
+        if(pos>=tokens.size() || tokens[pos][0]!='"')return false;
+        path=tokens[pos].substr(1,tokens[pos].size()-2);++pos;
+        return safe(path);
+    }
+    bool run(const string &body,CopyCommand &out){
+        if(!lex(body,tokens))return false;
+        while(accept("import")){if(pos>=tokens.size())return false;++pos;}
+        if(!sequence({"@","main","struct"}) || pos>=tokens.size())return false;
+        ++pos;
+        if(!sequence({":","BuildToolPlugin","{","func","createBuildCommands","(","context",":","PluginContext",",","target",":"}))return false;
+        accept("any");
+        if(!sequence({"Target",")"}))return false;
+        accept("async");accept("throws");
+        if(!sequence({"-",">","[","Command","]","{"}))return false;
+        if(!sequence({"let","input","=","context",".","package",".","directoryURL",".","appending","(","path",":"}) ||
+           !quote(out.input) || !accept(")"))return false;
+        if(!sequence({"let","output","=","context",".","pluginWorkDirectoryURL",".","appending","(","path",":"}) ||
+           !quote(out.output) || !accept(")"))return false;
+        if(out.output.find('/')!=string::npos || out.output.size()<7 || out.output.substr(out.output.size()-6)!=".swift")return false;
+        if(!sequence({"return","[",".","buildCommand","("}))return false;
+        if(accept("displayName")){
+            string display;
+            if(!accept(":") || !quote(display) || !accept(","))return false;
+        }
+        return sequence({"executable",":","URL","(","fileURLWithPath",":","\"/bin/cp\"",")",",",
+            "arguments",":","[","input",".","path",",","output",".","path","]",",",
+            "inputFiles",":","[","input","]",",","outputFiles",":","[","output","]",")","]","}","}"}) && pos==tokens.size();
+    }
+};
+struct MacroBinding {
+    string name,host,type,result;
+    bool declaration(const string &source){
+        Words w;
+        if(!lex(source,w) || w.size()!=25)return false;
+        name=w[7];result=w[12];
+        if((result!="Bool" && result!="Int") || w[19].size()<3 || w[23].size()<3 ||
+           w[19][0]!='"' || w[23][0]!='"')return false;
+        host=w[19].substr(1,w[19].size()-2);type=w[23].substr(1,w[23].size()-2);
+        return w==Words{"@","freestanding","(","expression",")","public","macro",name,"(",")","-",">",result,
+            "=","#","externalMacro","(","module",":",w[19],",","type",":",w[23],")"};
+    }
+    bool expansion(const string &source,string &value)const{
+        Words w;
+        if(!lex(source,w))return false;
+        auto start=std::find(w.begin(),w.end(),type);
+        if(start==w.end() || start==w.begin() || *(start-1)!="struct")return false;
+        auto it=start+1;
+        auto eat=[&](const char *word){if(it==w.end() || *it!=word)return false;++it;return true;};
+        if(!eat(":") || !eat("ExpressionMacro") || !eat("{"))return false;
+        eat("public");
+        if(!eat("static") || !eat("func") || !eat("expansion") || !eat("("))return false;
+        while(it!=w.end() && *it!=")" && *it!="{")++it;
+        if(!eat(")"))return false;
+        eat("throws");
+        if(!eat("-") || !eat(">") || !eat("ExprSyntax") || !eat("{"))return false;
+        eat("return");
+        if(it==w.end() || it->size()<3 || it->front()!='"')return false;
+        value=it->substr(1,it->size()-2);++it;
+        if(!eat("}") || !eat("}"))return false;
+        return result=="Bool"?(value=="true" || value=="false"):numeric(value);
+    }
+};
+// Only rewrite complete calls in code; preserve nested comments, strings and raw literals.
+inline string expandCalls(const string &src,const std::map<string,string> &macros){
+    string out;size_t start=0;
+    for(size_t i=0;i<src.size();){
+        if(src.compare(i,2,"//")==0){i=src.find('\n',i);continue;}
+        if(src.compare(i,2,"/*")==0){
+            size_t depth=1;i+=2;
+            while(i<src.size() && depth){
+                if(src.compare(i,2,"/*")==0){++depth;i+=2;}
+                else if(src.compare(i,2,"*/")==0){--depth;i+=2;}
+                else ++i;
+            }
+            continue;
+        }
+        if(src[i]!='"' && src[i]!='#'){++i;continue;}
+        size_t j=i;while(j<src.size() && src[j]=='#')++j;
+        if(j<src.size() && src[j]=='"'){
+            size_t n=src.compare(j,3,"\"\"\"")==0?3:1;
+            auto end=string(n,'"')+string(j-i,'#');
+            i=j+n;
+            while(i<src.size()){
+                if(src.compare(i,end.size(),end)==0){i+=end.size();break;}
+                if(src[i]=='\\')++i;
+                ++i;
+            }
+            continue;
+        }
+        if(j==i+1){
+            size_t a=j;
+            while(j<src.size() && (isalnum((unsigned char)src[j]) || src[j]=='_'))++j;
+            auto found=macros.find(src.substr(a,j-a));
+            if(found!=macros.end() && src.compare(j,2,"()")==0){
+                out.append(src,start,i-start);out+=found->second;start=j+2;i=start;continue;
+            }
+        }
+        i=j;
+    }
+    out.append(src,start,string::npos);return out;
+}
 struct Reader {
     Words w;
     size_t pos=0;
@@ -90,6 +297,7 @@ struct Reader {
         return stack.empty() && pos>start;
     }
     Needs needs;
+    std::map<string,string> tools,macroHosts;
     bool dependencies(){
         if(!take("["))return false;
         while(!take("]")){
@@ -131,7 +339,7 @@ struct Reader {
             }
             if(!Requirement{repo,kind,value}.valid())return false;
             take(",");
-            if(!take(")") || needs.size()>=16)return false;
+            if(!take(")") || needs.size()>=64)return false;
             needs.push_back({repo,kind,value});
             if(!take(","))return take("]");
         }
@@ -151,15 +359,47 @@ struct Reader {
                     if(!take("."))return false;
                     if(take("testTarget")){
                         if(!skip())return false;
+                    }else if(take("macro")){
+                        Target host;
+                        if(!take("(") || !args(&host,out) || host.name.empty() || macroHosts.count(host.name))return false;
+                        macroHosts[host.name]=host.path.empty()?"Sources/"+host.name:host.path;
+                    }else if(take("plugin")){
+                        string name,path;
+                        if(!take("(") || !take("name") || !take(":") || !literal(name) || !take(",") || !take("capability") ||
+                           !take(":") || !take(".") || !take("buildTool") || !take("(") || !take(")"))return false;
+                        if(take(",")){if(!take("path") || !take(":") || !literal(path))return false;}
+                        if(!take(")") || tools.count(name))return false;
+                        tools[name]=path.empty()?"Plugins/"+name:path;
                     }else{
                         Target item;
-                        if(!take("target") || !take("(") || !args(&item,out) || item.name.empty() || out.size()>=8)return false;
+                        item.binary=take("binaryTarget");
+                        if((!item.binary && !take("target")) || !take("(") || !args(&item,out) || item.name.empty())return false;
+                        if(item.binary && (item.path.empty() || !item.defines.empty()))return false;
                         if(item.path.empty())item.path="Sources/"+item.name;
                         out.push_back(item);
                     }
                     if(!take(",")){if(!take("]"))return false;break;}
                 }
             }else if(t && key=="name"){if(!literal(t->name))return false;}
+            else if(t && key=="plugins"){
+                if(!take("["))return false;
+                while(!take("]")){
+                    string name;
+                    if(!take(".") || !take("plugin") || !take("(") || !take("name") || !take(":") || !literal(name) || !take(")"))return false;
+                    t->plugins.push_back(name);
+                    if(!take(",")){if(!take("]"))return false;break;}
+                }
+            }
+            else if(t && key=="swiftSettings"){
+                if(!take("["))return false;
+                while(!take("]")){
+                    string flag;
+                    if(!take(".") || !take("define") || !take("(") || !literal(flag) || !take(")") ||
+                       flag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=string::npos)return false;
+                    t->defines.push_back(flag);
+                    if(!take(",")){if(!take("]"))return false;break;}
+                }
+            }
             else if(t && key=="path"){if(!literal(t->path))return false;}
             else if(t && key=="exclude"){if(!list(t->exclude))return false;}
             else if(t && key=="sources"){if(!list(t->sources)||t->sources.empty())return false;}
@@ -172,8 +412,7 @@ struct Reader {
     bool parse(const string &s,std::vector<Target> &out){
         if(!lex(s,w))return false;
         if(w.empty())return true; // old source-only exports
-        for(auto &v:w)if(v=="#" || v=="{" || v=="}")return false;
-        while(pos<w.size() && w[pos]!="Package")++pos;
+        if(!evaluate(w))return false;
         return take("Package") && take("(") && args(nullptr,out) && pos==w.size() && !out.empty();
     }
 };
