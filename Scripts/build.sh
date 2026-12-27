@@ -64,6 +64,7 @@ EOF
   xcrun --sdk iphoneos ld -arch arm64 -platform_version ios 17.0 "$(xcrun --sdk iphoneos --show-sdk-version)" \
     -syslibroot "$SDK" -e _main "$probe/check.o" "$BUILTINS" -lSystem -o "$probe/check"
 )
+cp Sources/History.txt "$APP/History.txt"
 cp Sources/Info.plist "$APP/"
 python3 Scripts/package-ai-chat.py "$APP"
 python3 Scripts/render-app-icon.py "$APP"

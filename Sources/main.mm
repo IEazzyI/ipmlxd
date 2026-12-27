@@ -1323,6 +1323,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @end
 
 #include "DeviceTests.h"
+#include "VersionHistory.h"
 @implementation Lab
 - (UITextView *)codeEditor {
     NSTextStorage *storage=[NSTextStorage new];
@@ -2828,6 +2829,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [info addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:info animated:YES completion:nil];
     }];
     [self sortPreferenceSections];
+    [self appendPreference:AIText(@"История версий",@"Version history") value:nil icon:@"clock.arrow.circlepath" enabled:YES action:^(UIButton *button){
+        IDEVersionHistory *history=[[IDEVersionHistory alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        [weak presentViewController:[[UINavigationController alloc] initWithRootViewController:history] animated:YES completion:nil];
+    }];
     UILabel *versionFooter=[UILabel new];
     versionFooter.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     versionFooter.adjustsFontForContentSizeCategory=YES;
