@@ -551,11 +551,14 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
                     {
                         NSMutableArray *needs=[NSMutableArray array];
                         for(auto &r:reader.needs)[needs addObject:@[@(r.repo.c_str()),@(r.kind.c_str()),@(r.value.c_str())]];
-                        result=@{@"modules":modules,@"assets":assets,@"needs":needs};
+                        NSMutableDictionary *payload=[@{@"modules":modules,@"assets":assets,@"needs":needs} mutableCopy];
+                        NSURL *lock=[root URLByAppendingPathComponent:@"Package.resolved"];
+                        if([fm fileExistsAtPath:lock.path])payload[@"lock"]=[NSData dataWithContentsOfURL:lock] ?: [NSData data];
+                        result=payload;
                     }
             }
         }
-        if(!result)Fail(reason,@"Local import requires one Package.swift with literal Swift library targets. Check paths, sources, resources and limits. Dependencies require GitHub HTTPS URLs with from or exact versions. Plugins and macros are unsupported.");
+        if(!result)Fail(reason,@"Local import requires one Package.swift with literal Swift library targets. Check paths, sources, resources and limits. Dependencies require GitHub or GitLab HTTPS URLs with literal requirements. Plugins and macros are unsupported.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }

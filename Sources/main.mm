@@ -19,6 +19,7 @@ extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
+#include "LocalManifest.hpp"
 #include "PackageResolver.h"
 extern UIViewController *CreateImportedAIChat(void);
 extern void UpdateImportedAIChat(UIViewController *,NSString *,NSString *);
@@ -1307,6 +1308,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftPackages;
 - (void)importSwiftPackage:(NSURL *)url;
 - (void)installResolvedPackage:(NSDictionary *)package;
+- (void)resolvePackage:(NSDictionary *)package updating:(BOOL)updating;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -4946,10 +4948,29 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     BOOL access=[url startAccessingSecurityScopedResource];NSString *error=nil;NSDictionary *package=ReadSwiftPackageZIP(url,&error);if(access)[url stopAccessingSecurityScopedResource];
     if(!package){[self fileNotice:error ?: L(@"Invalid or duplicate file")];return;}
     if(![package[@"needs"] count]){[self installResolvedPackage:package];return;}
+    [self resolvePackage:package updating:NO];
+}
+- (void)resolvePackage:(NSDictionary *)input updating:(BOOL)updating {
+    NSDictionary *before=[self swiftSettings],*prior=PMGraph(before);
+    NSMutableDictionary *package=[input mutableCopy];
+    if(!updating && prior){
+        package[@"needs"]=[prior[@"needs"] arrayByAddingObjectsFromArray:input[@"needs"]];
+        NSMutableDictionary *pins=[NSMutableDictionary dictionary];
+        for(NSDictionary *pin in prior[@"resolved"][@"pins"])pins[pin[@"location"]]=pin;
+        if(input[@"lock"]){
+            id lock=[NSJSONSerialization JSONObjectWithData:input[@"lock"] options:0 error:nullptr];
+            if(![lock isKindOfClass:NSDictionary.class] || ![lock[@"pins"] isKindOfClass:NSArray.class] || ![@[@2,@3] containsObject:lock[@"version"]]){[self fileNotice:@"Invalid Package.resolved"];return;}
+            for(id pin in lock[@"pins"]){
+                if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"])){[self fileNotice:@"Invalid Package.resolved"];return;}
+                pins[pin[@"location"]]=pin;
+            }
+        }
+        package[@"lock"]=[NSJSONSerialization dataWithJSONObject:@{@"version":@2,@"pins":pins.allValues} options:0 error:nullptr];
+    }
     NSString *key=[self swiftSettingsKey];
     NSMutableArray *lines=[NSMutableArray array];
     for(NSArray *row in package[@"needs"])[lines addObject:[row componentsJoinedByString:@" "]];
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:AIText(@"Загрузить зависимости?",@"Download dependencies?") message:[NSString stringWithFormat:@"%@\n\n%@",[lines componentsJoinedByString:@"\n"],AIText(@"Включая вложенные библиотеки из GitHub. После импорта сборка работает без сети.",@"Includes transitive GitHub libraries. Builds work offline after import.")] preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:(updating?AIText(@"Обновить без фиксации версий?",@"Re-resolve unlocked versions?"):AIText(@"Загрузить зависимости?",@"Download dependencies?")) message:[NSString stringWithFormat:@"%@\n\n%@",[lines componentsJoinedByString:@"\n"],AIText(@"Включая вложенные библиотеки GitHub и GitLab.com. После импорта сборка работает без сети.",@"Includes GitHub and GitLab.com dependencies. Builds work offline after import.")] preferredStyle:UIAlertControllerStyleAlert];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [prompt addAction:[UIAlertAction actionWithTitle:AIText(@"Загрузить",@"Download") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self setSDKBusy:YES];
@@ -4960,6 +4981,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             dispatch_async(dispatch_get_main_queue(),^{
                 [self setSDKBusy:NO];
                 if(![key isEqual:[self swiftSettingsKey]] || self.activeMode<6)return;
+                if(![before isEqual:[self swiftSettings]]){[self fileNotice:L(@"File operation failed")];return;}
                 if(!resolved){[self fileNotice:reason];return;}
                 [self installResolvedPackage:resolved];
             });
@@ -4971,15 +4993,43 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSDictionary *incoming=package[@"modules"];
     NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];
     NSMutableDictionary *packages=[settings[@"swiftPackages"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *assets=[settings[@"swiftAssets"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if(package[@"graph"]){
+        NSDictionary *old=PMGraph(settings);
+        for(NSString *name in old[@"owned"]){
+            if(!incoming[name] && [self consumersOfPackage:name].count){[self fileNotice:[NSString stringWithFormat:@"Module in use: %@",name]];return;}
+            [packages removeObjectForKey:name];[assets removeObjectForKey:name];
+        }
+        settings[@"swiftGraph"]=package[@"graph"];
+    }
+    if(package[@"graph"]){
+        NSArray *replacements=package[@"replace"];
+        NSMutableArray *conflicts=[NSMutableArray array];
+        for(NSString *name in incoming)if(packages[name]){
+            if([replacements containsObject:name]){[packages removeObjectForKey:name];[assets removeObjectForKey:name];}
+            else [conflicts addObject:name];
+        }
+        if(conflicts.count){
+            NSString *key=[self swiftSettingsKey];
+            NSDictionary *snapshot=[self swiftSettings];
+            UIAlertController *prompt=[UIAlertController alertControllerWithTitle:AIText(@"Заменить установленные модули?",@"Replace installed modules?") message:[conflicts componentsJoinedByString:@", "] preferredStyle:UIAlertControllerStyleAlert];
+            [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+            [prompt addAction:[UIAlertAction actionWithTitle:AIText(@"Заменить",@"Replace") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+                if(self.activeMode<6 || ![key isEqual:[self swiftSettingsKey]] || ![snapshot isEqual:[self swiftSettings]])return;
+                NSMutableDictionary *confirmed=[package mutableCopy];confirmed[@"replace"]=conflicts;
+                [self installResolvedPackage:confirmed];
+            }]];
+            [self presentViewController:prompt animated:YES completion:nil];return;
+        }
+    }
     for(NSString *name in incoming){
         for(NSString *old in packages)if([old caseInsensitiveCompare:name]==NSOrderedSame){
             [self fileNotice:[NSString stringWithFormat:AIText(@"Модуль %@ уже установлен. Импорт отменён.",@"Module %@ already installed. Import cancelled."),name]];return;
         }
     }
     [packages addEntriesFromDictionary:incoming];settings[@"swiftPackages"]=packages;
-    NSMutableDictionary *assets=[settings[@"swiftAssets"] mutableCopy] ?: [NSMutableDictionary dictionary];
     if(package[@"assets"])[assets addEntriesFromDictionary:package[@"assets"]];
-    if(assets.count)settings[@"swiftAssets"]=assets;
+    settings[@"swiftAssets"]=assets;
     if(!incoming.count || !SwiftPackagesValid(packages)){[self fileNotice:AIText(@"Проверьте имена модулей и лимиты пакетов.",@"Check module names and package limits.")];return;}
     NSString *cycle=SwiftPackageOrder(packages,nil);
     if(cycle){[self fileNotice:cycle];return;}
@@ -4991,9 +5041,44 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftPackages {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. GitHub-зависимости с from и exact загружаются при импорте.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. GitHub dependencies with from and exact are fetched during import.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. GitHub и GitLab.com. Удаление управляемого модуля отключает обновление группы.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. GitHub and GitLab.com. Removing a managed module detaches its group.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Пакет из GitHub",@"Package from GitHub") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImportPackage:YES];}]];
+    NSDictionary *graph=PMGraph([self swiftSettings]);
+    if(graph){
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Обновить зависимости",@"Update dependencies") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            [self resolvePackage:@{@"needs":graph[@"needs"],@"modules":@{},@"assets":@{}} updating:YES];
+        }]];
+        [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Экспорт Package.resolved",@"Export Package.resolved") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+            NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+            NSURL *file=[folder URLByAppendingPathComponent:@"Package.resolved"];
+            NSData *data=[NSJSONSerialization dataWithJSONObject:graph[@"resolved"] options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nullptr];
+            if(![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr] || ![data writeToURL:file atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
+            UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+            sheet.popoverPresentationController.sourceView=self.view;sheet.popoverPresentationController.sourceRect=self.view.bounds;
+            sheet.completionWithItemsHandler=^(UIActivityType type,BOOL done,NSArray *items,NSError *error){[NSFileManager.defaultManager removeItemAtURL:folder error:nullptr];};
+            [self presentViewController:sheet animated:YES completion:nil];
+        }]];
+    }
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Библиотека по URL",@"Library by URL") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        UIAlertController *form=[UIAlertController alertControllerWithTitle:@"GitHub / GitLab.com" message:AIText(@"HTTPS-ссылка и правило версии. Примеры — from 1.0.0, exact 2.0.0-beta.1, branch main, revision SHA.",@"HTTPS URL and requirement, e.g. from 1.0.0, exact 2.0.0-beta.1, branch main, revision SHA.") preferredStyle:UIAlertControllerStyleAlert];
+        [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"https://gitlab.com/group/repo";f.keyboardType=UIKeyboardTypeURL;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+        [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=@"branch main";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [form addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            NSString *url=form.textFields[0].text;
+            NSArray *spec=[form.textFields[1].text componentsSeparatedByString:@" "];
+            if(spec.count!=2 || ![@[@"from",@"exact",@"branch",@"revision"] containsObject:spec[0]] ||
+               [url rangeOfString:@"^https://(github|gitlab)[.]com/[a-zA-Z0-9_./-]+$" options:NSRegularExpressionSearch].location==NSNotFound ||
+               [spec[1] rangeOfString:@"^[A-Za-z0-9_./+-]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            NSString *literal=[NSString stringWithFormat:@"[.package(url: \"%@\", %@: \"%@\")]",url,spec[0],spec[1]];
+            localpm::Reader reader;
+            if(!localpm::lex(literal.UTF8String,reader.w) || !reader.dependencies() || reader.needs.size()!=1){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            auto &req=reader.needs.front();
+            [self resolvePackage:@{@"needs":@[@[@(req.repo.c_str()),spec[0],spec[1]]],@"modules":@{},@"assets":@{}} updating:NO];
+        }]];
+        [self presentViewController:form animated:YES completion:nil];
+    }]];
     for(NSString *name in packages){
         [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
             NSArray *users=[self consumersOfPackage:name];
@@ -5002,6 +5087,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){if(users.count){[self fileNotice:AIText(@"Сначала удалите import из зависимых модулей",@"Remove dependent imports first")];return;}NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;
                 NSMutableDictionary *assets=[settings[@"swiftAssets"] mutableCopy];
                 [assets removeObjectForKey:name];settings[@"swiftAssets"]=assets;
+                if([graph[@"owned"] containsObject:name])[settings removeObjectForKey:@"swiftGraph"];
                 [self applyProjectSettings:settings];}]];
             [detail addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:detail animated:YES completion:nil];
         }]];

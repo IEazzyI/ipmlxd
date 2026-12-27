@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions",@"Swift lockfile"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -236,6 +236,36 @@ static NSArray *DTStages(void){
         NSURL *signedIPA=[dir URLByAppendingPathComponent:@"signed.ipa"];
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
+    }
+    if([name isEqual:@"Swift lockfile"]){
+        NSString *sha=@"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        NSString *next=@"cccccccccccccccccccccccccccccccccccccccc";
+        NSURL *archive=[dir URLByAppendingPathComponent:@"GitLab.zip"];
+        if(!WriteProjectZIP(archive,@{@"Package.swift":[@"// local" dataUsingEncoding:NSUTF8StringEncoding],@"Sources/Lib/File.swift":[@"public let value = 2" dataUsingEncoding:NSUTF8StringEncoding]},nullptr))return DTCheck(NO,@"GitLab fixture");
+        NSMutableDictionary *input=[@{@"modules":@{},@"assets":@{},@"needs":@[@[@"gitlab.com:team/lib",@"branch",@"feature/test"]]} mutableCopy];
+        __block NSString *revision=sha;
+        __block int calls=0;
+        NSData *(^mock)(NSString *,NSUInteger)=^NSData *(NSString *url,NSUInteger limit){
+            if([url isEqual:@"https://gitlab.com/api/v4/projects/team%2Flib/repository/branches/feature%2Ftest"]){
+                ++calls;
+                return [NSJSONSerialization dataWithJSONObject:@{@"commit":@{@"id":revision}} options:0 error:nullptr];
+            }
+            if([url hasPrefix:@"https://gitlab.com/api/v4/projects/team%2Flib/repository/archive.zip?sha="] &&
+               ([url hasSuffix:sha] || [url hasSuffix:next]))return [NSData dataWithContentsOfURL:archive];
+            return nil;
+        };
+        NSDictionary *one=PMResolve(input,mock,&reason);
+        if(!one || calls!=1)return DTCheck(NO,reason ?: @"GitLab branch");
+        input[@"lock"]=[NSJSONSerialization dataWithJSONObject:one[@"graph"][@"resolved"] options:0 error:nullptr];
+        revision=next;
+        NSDictionary *pinned=PMResolve(input,mock,&reason);
+        if(![one isEqual:pinned] || calls!=1)return DTCheck(NO,@"Lock drift");
+        [input removeObjectForKey:@"lock"];
+        NSDictionary *fresh=PMResolve(input,mock,&reason);
+        if(calls!=2 || ![fresh[@"graph"][@"resolved"][@"pins"][0][@"state"][@"revision"] isEqual:next])return DTCheck(NO,@"Update");
+        input[@"needs"]=@[@[@"gitlab.com:team/lib",@"revision",sha]];
+        NSDictionary *fixed=PMResolve(input,mock,&reason);
+        return DTCheck(fixed[@"modules"][@"Lib"] && calls==2,@"Revision lookup");
     }
     if([name isEqual:@"Swift versions"]){
         NSURL *zip=[dir URLByAppendingPathComponent:@"VersionTest.zip"];

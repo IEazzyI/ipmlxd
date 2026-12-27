@@ -20,12 +20,44 @@ static NSData *PMFetch(NSString *url,NSUInteger limit){
     [session invalidateAndCancel];
     return timedOut?nil:data;
 }
-static void PMNeeds(NSDictionary *pkg,localpm::Needs &out){
-    for(NSArray *row in pkg[@"needs"])
-        out.push_back({[row[0] UTF8String],[row[1] UTF8String],[row[2] UTF8String]});
+static BOOL PMString(id obj){return [obj isKindOfClass:NSString.class] && [obj length]>0;}
+static BOOL PMSHA(id sha){
+    return PMString(sha) && [sha length]==40 && [sha rangeOfString:@"^[a-f0-9]{40}$" options:NSRegularExpressionSearch].location!=NSNotFound;
+}
+static BOOL PMNeeds(NSDictionary *pkg,localpm::Needs &out){
+    id rows=pkg[@"needs"];
+    if(![rows isKindOfClass:NSArray.class] || [rows count]>64)return NO;
+    for(NSArray *row in rows){
+        if(![row isKindOfClass:NSArray.class] || row.count!=3 || !PMString(row[0]) || !PMString(row[1]) || !PMString(row[2]))return NO;
+        NSString *repo=row[0];
+        if(repo.length>210 || [repo rangeOfString:@"^(gitlab[.]com:)?[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)+$" options:NSRegularExpressionSearch].location==NSNotFound ||
+           [repo containsString:@".."] || [repo containsString:@"/./"])return NO;
+        localpm::Requirement req{repo.UTF8String,[row[1] UTF8String],[row[2] UTF8String]};
+        if(!req.valid())return NO;
+        out.push_back(req);
+    }
+    return YES;
+}
+static NSString *PMURL(NSString *key){
+    return [key hasPrefix:@"gitlab.com:"]?[@"https://gitlab.com/" stringByAppendingString:[key substringFromIndex:11]]:[@"https://github.com/" stringByAppendingString:key];
 }
 static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NSUInteger),NSString **error){
-    NSMutableDictionary *cache=[NSMutableDictionary dictionary];
+    NSMutableDictionary *cache=[NSMutableDictionary dictionary],*locks=[NSMutableDictionary dictionary];
+    if(root[@"lock"]){
+        id json=[NSJSONSerialization JSONObjectWithData:root[@"lock"] options:0 error:nullptr];
+        if(![json isKindOfClass:NSDictionary.class] || ![@[@2,@3] containsObject:json[@"version"]] || ![json[@"pins"] isKindOfClass:NSArray.class]){
+            *error=@"Package.resolved — требуется формат v2 или v3";return nil;
+        }
+        for(id pin in json[@"pins"]){
+            if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"]) || ![pin[@"state"] isKindOfClass:NSDictionary.class] ||
+                !PMSHA(pin[@"state"][@"revision"])){*error=@"Invalid Package.resolved pin";return nil;}
+            NSString *url=pin[@"location"];
+            if([url hasSuffix:@".git"])url=[url substringToIndex:url.length-4];
+            if([url hasPrefix:@"https://github.com/"])url=url.lowercaseString;
+            if(locks[url]){*error=@"Duplicate Package.resolved pin";return nil;}
+            locks[url]=pin[@"state"];
+        }
+    }
     std::map<std::string,std::vector<localpm::Candidate>> known;
     NSString *issue=nil;
     NSUInteger remaining=64*1024*1024;
@@ -37,29 +69,63 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         if(data.length>remaining || data.length>limit)return nil;
         remaining-=data.length;return data;
     };
-    auto tags=[&](const std::string &repo){
-        if(known.count(repo))return known[repo];
-        auto &options=known[repo];
-        NSString *name=@(repo.c_str());
-        NSData *data=get([NSString stringWithFormat:@"https://api.github.com/repos/%@/tags?per_page=100",name],1024*1024);
-        id rows=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]:nil;
-        if([rows isKindOfClass:NSArray.class])for(id row in rows){
-            if(![row isKindOfClass:NSDictionary.class] || ![row[@"commit"] isKindOfClass:NSDictionary.class])continue;
-            NSString *tag=row[@"name"],*sha=row[@"commit"][@"sha"];
-            if(![tag isKindOfClass:NSString.class] || ![sha isKindOfClass:NSString.class] || sha.length!=40 ||
-               [sha rangeOfString:@"^[a-f0-9]{40}$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
-            NSString *number=[tag hasPrefix:@"v"]?[tag substringFromIndex:1]:tag;
+    auto tags=[&](const localpm::Requirement &req){
+        auto repo=req.repo;
+        bool ref=req.kind=="branch" || req.kind=="revision";
+        auto key=repo+(ref?"#"+req.kind+":"+req.value:"");
+        if(known.count(key))return known[key];
+        auto &options=known[key];
+        NSString *name=@(repo.c_str()),*value=@(req.value.c_str());
+        BOOL gl=[name hasPrefix:@"gitlab.com:"];
+        NSString *project=gl?[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"]:name;
+        NSString *api=gl?[NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository",project]:[@"https://api.github.com/repos/" stringByAppendingString:name];
+        NSDictionary *state=locks[PMURL(name)];
+        if(state){
+            NSString *sha=state[@"revision"],*ver=state[@"version"];
             localpm::Version v;
-            if(localpm::version(number.UTF8String,v))options.push_back({v,sha.UTF8String,tag.UTF8String});
+            if(ref && ((req.kind=="revision" && [value isEqual:sha]) || (req.kind=="branch" && [value isEqual:state[@"branch"]])))
+                options.push_back({{},sha.UTF8String,req.value,req.kind});
+            else if(!ref && PMString(ver) && localpm::version(ver.UTF8String,v))
+                options.push_back({v,sha.UTF8String,ver.UTF8String});
+            return options;
         }
-        if(options.empty())issue=[NSString stringWithFormat:@"Нет доступных тегов %@. Проверьте сеть и лимит GitHub.",name];
+        if(req.kind=="revision"){
+            options.push_back({{},req.value,req.value,req.kind});return options;
+        }
+        if(req.kind=="branch"){
+            NSString *encoded=[value stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"];
+            NSData *data=get([NSString stringWithFormat:@"%@/branches/%@",api,encoded],1024*1024);
+            id row=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]:nil;
+            if([row isKindOfClass:NSDictionary.class] && [row[@"commit"] isKindOfClass:NSDictionary.class]){
+                NSString *sha=row[@"commit"][gl?@"id":@"sha"];
+                if(PMSHA(sha))options.push_back({{},sha.UTF8String,req.value,req.kind});
+            }
+        }else for(int page=1;page<=3;page++){
+            NSString *path=page==1?@"/tags?per_page=100":[NSString stringWithFormat:@"/tags?per_page=100&page=%d",page];
+            NSData *data=get([api stringByAppendingString:path],1024*1024);
+            id rows=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]:nil;
+            if(![rows isKindOfClass:NSArray.class])break;
+            for(id row in rows){
+                if(![row isKindOfClass:NSDictionary.class] || ![row[@"commit"] isKindOfClass:NSDictionary.class])continue;
+                NSString *tag=row[@"name"],*sha=row[@"commit"][gl?@"id":@"sha"];
+                if(!PMString(tag) || !PMSHA(sha))continue;
+                NSString *number=[tag hasPrefix:@"v"]?[tag substringFromIndex:1]:tag;
+                localpm::Version v;
+                if(localpm::version(number.UTF8String,v))options.push_back({v,sha.UTF8String,tag.UTF8String});
+            }
+            if([rows count]<100)break;
+        }
+        if(options.empty())issue=[NSString stringWithFormat:@"Нет подходящих тегов или ветки %@. Проверьте сеть и лимиты API.",name];
         return options;
     };
     auto load=[&](const std::string &repo,const localpm::Candidate &c,localpm::Needs &needs){
         NSString *sha=@(c.sha.c_str()),*name=@(repo.c_str());
         NSDictionary *pkg=cache[sha];
         if(!pkg){
-            NSData *zip=get([NSString stringWithFormat:@"https://codeload.github.com/%@/zip/%@",name,sha],32*1024*1024);
+            NSString *path=[name hasPrefix:@"gitlab.com:"]?
+                [NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository/archive.zip?sha=%@",[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"],sha]:
+                [NSString stringWithFormat:@"https://codeload.github.com/%@/zip/%@",name,sha];
+            NSData *zip=get(path,32*1024*1024);
             NSURL *temp=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
             NSString *why=nil;
             if(zip && [zip writeToURL:temp atomically:YES])pkg=ReadSwiftPackageZIP(temp,&why);
@@ -67,23 +133,45 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             if(!pkg){issue=[NSString stringWithFormat:@"%@ %@ — %@",name,@(c.tag.c_str()),why ?: @"Ошибка загрузки или превышен лимит"];return false;}
             cache[sha]=pkg;
         }
-        PMNeeds(pkg,needs);return true;
+        return PMNeeds(pkg,needs)==YES;
     };
-    localpm::Needs needs;PMNeeds(root,needs);
+    localpm::Needs needs;if(!PMNeeds(root,needs)){*error=@"Invalid dependency requirements";return nil;}
     localpm::Picks picks;int budget=16;
     if(!localpm::solve(needs,picks,budget,tags,load)){
         *error=issue ?: @"Не найден совместимый набор версий. Проверьте ограничения и число зависимостей.";return nil;
     }
     NSMutableDictionary *modules=[root[@"modules"] mutableCopy],*assets=[root[@"assets"] mutableCopy];
     NSMutableArray *versions=[NSMutableArray array];
+    NSMutableArray *pins=[NSMutableArray array],*owned=[NSMutableArray array];
+    NSMutableSet *identities=[NSMutableSet set];
     for(auto &entry:picks){
+        NSString *url=PMURL(@(entry.first.c_str())),*tag=@(entry.second.tag.c_str());
+        NSString *identity=url.lastPathComponent.lowercaseString;
+        if([identities containsObject:identity]){*error=@"Duplicate package identity";return nil;}
+        [identities addObject:identity];
+        NSMutableDictionary *state=[@{@"revision":@(entry.second.sha.c_str())} mutableCopy];
+        if(entry.second.refKind=="branch")state[@"branch"]=tag;
+        if(entry.second.refKind.empty())state[@"version"]=[tag hasPrefix:@"v"]?[tag substringFromIndex:1]:tag;
+        [pins addObject:@{@"identity":identity,@"kind":@"remoteSourceControl",@"location":url,@"state":state}];
         NSDictionary *pkg=cache[@(entry.second.sha.c_str())];
         for(NSString *module in pkg[@"modules"]){
             if(modules[module]){*error=[NSString stringWithFormat:@"Повтор модуля %@",module];return nil;}
-            modules[module]=pkg[@"modules"][module];
+            modules[module]=pkg[@"modules"][module];[owned addObject:module];
         }
         [assets addEntriesFromDictionary:pkg[@"assets"]];
         [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),@(entry.second.tag.c_str())]];
     }
-    return @{@"modules":modules,@"assets":assets,@"versions":versions};
+    return @{@"modules":modules,@"assets":assets,@"versions":versions,@"graph":@{@"needs":root[@"needs"],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
+}
+
+static NSDictionary *PMGraph(NSDictionary *settings){
+    NSDictionary *g=settings[@"swiftGraph"];
+    if(![g isKindOfClass:NSDictionary.class] || ![g[@"owned"] isKindOfClass:NSArray.class] ||
+       ![g[@"resolved"] isKindOfClass:NSDictionary.class] || ![NSJSONSerialization isValidJSONObject:g[@"resolved"]])return nil;
+    if(![g[@"resolved"][@"pins"] isKindOfClass:NSArray.class])return nil;
+    for(id pin in g[@"resolved"][@"pins"])if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"]))return nil;
+    localpm::Needs needs;
+    if(!PMNeeds(g,needs) || needs.empty())return nil;
+    for(id module in g[@"owned"])if(!PMString(module) || !settings[@"swiftPackages"][module])return nil;
+    return g;
 }

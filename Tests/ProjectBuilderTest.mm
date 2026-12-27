@@ -29,6 +29,7 @@ NSString *CompileProjectUnit(NSString *source,NSURL *work,NSString *name,NSURL *
 }
 NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *frameworks,BOOL objcxx){return LinkUIKitWithFrameworks(objects,out,sdk,frameworks);}
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
+#include "../Sources/PackageResolver.h"
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 int main(int argc,char **argv) {
     @autoreleasepool {
@@ -74,6 +75,19 @@ int main(int argc,char **argv) {
         NSDictionary *pkg=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"modules.zip"],&reason);
         if([pkg[@"modules"] count]!=2 || ![pkg[@"modules"][@"Second"][@"B.swift"] isEqual:@"import First"])return 60;
         if(![pkg[@"assets"][@"First"][@"en.lproj/Localizable.strings"] isEqual:@"aGk="])return 63;
+        NSString *revision=@"1111111111111111111111111111111111111111";
+        NSDictionary *pin=@{@"location":@"https://gitlab.com/group/demo.git",@"state":@{@"revision":revision,@"version":@"1.1.0-beta.5"}};
+        NSData *lock=[NSJSONSerialization dataWithJSONObject:@{@"version":@3,@"pins":@[pin]} options:0 error:nullptr];
+        NSString *literal=@"let package = Package(dependencies: [.package(url: \"https://gitlab.com/group/demo.git\", \"1.1.0-beta.2\"..<\"1.1.0\")], targets: [.target(name: \"Client\")])";
+        NSURL *client=[dir URLByAppendingPathComponent:@"Client.zip"];
+        if(!WriteProjectZIP(client,@{@"Package.swift":[literal dataUsingEncoding:NSUTF8StringEncoding],@"Package.resolved":lock,@"Sources/Client/C.swift":[@"import Second" dataUsingEncoding:NSUTF8StringEncoding]},nullptr))return 71;
+        NSDictionary *request=ReadSwiftPackageZIP(client,&reason);
+        if(!request || ![request[@"lock"] isEqual:lock])return 72;
+        NSDictionary *resolved=PMResolve(request,^NSData *(NSString *url,NSUInteger limit){
+            if(![url isEqual:[@"https://gitlab.com/api/v4/projects/group%2Fdemo/repository/archive.zip?sha=" stringByAppendingString:revision]])return nil;
+            return [NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"modules.zip"]];
+        },&reason);
+        if([resolved[@"modules"] count]!=3 || ![resolved[@"graph"][@"resolved"][@"version"] isEqual:@2])return 73;
         NSMutableDictionary *assetSettings=[DefaultProjectSettings() mutableCopy];
         assetSettings[@"swiftPackages"]=pkg[@"modules"];
         assetSettings[@"swiftAssets"]=pkg[@"assets"];

@@ -95,17 +95,41 @@ struct Reader {
         while(!take("]")){
             if(!take(".") || !take("package") || !take("(") || !take("url") || !take(":") || pos>=w.size())return false;
             string url=w[pos++],prefix="\"https://github.com/";
+            bool gitlab=url.find("\"https://gitlab.com/")==0;
+            if(gitlab)prefix="\"https://gitlab.com/";
             if(url.find(prefix)!=0 || url.back()!='"' || url.size()>200)return false;
             string repo=url.substr(prefix.size(),url.size()-prefix.size()-1);
             if(repo.size()>4 && repo.substr(repo.size()-4)==".git")repo.resize(repo.size()-4);
-            if(!safe(repo) || std::count(repo.begin(),repo.end(),'/')!=1)return false;
+            if(!safe(repo) || repo.find('/')==string::npos || (!gitlab && std::count(repo.begin(),repo.end(),'/')!=1))return false;
             for(auto &c:repo){
                 if(!isalnum((unsigned char)c) && c!='-' && c!='_' && c!='.' && c!='/')return false;
-                c=tolower((unsigned char)c);
+                if(!gitlab)c=tolower((unsigned char)c);
             }
+            if(gitlab)repo="gitlab.com:"+repo;
             if(!take(",") || pos>=w.size())return false;
-            string kind=w[pos++],value;Version v;
-            if((kind!="from" && kind!="exact") || !take(":") || !literal(value) || !version(value,v))return false;
+            string kind,value;
+            if(take(".")){
+                if(pos>=w.size())return false;
+                kind=w[pos++];
+                if(!take("("))return false;
+                if(kind=="upToNextMinor" || kind=="upToNextMajor"){
+                    if(!take("from") || !take(":"))return false;
+                    kind=kind=="upToNextMinor"?"minor":"from";
+                }
+                if(!literal(value) || !take(")"))return false;
+            }else if(w[pos][0]=='"'){
+                string upper;
+                if(!literal(value) || !take(".") || !take("."))return false;
+                if(take("<"))kind="open";
+                else if(take("."))kind="closed";
+                else return false;
+                if(!literal(upper))return false;
+                value+=":"+upper;
+            }else{
+                kind=w[pos++];
+                if(!take(":") || !literal(value))return false;
+            }
+            if(!Requirement{repo,kind,value}.valid())return false;
             take(",");
             if(!take(")") || needs.size()>=16)return false;
             needs.push_back({repo,kind,value});
