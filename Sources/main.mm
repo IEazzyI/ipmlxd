@@ -4964,24 +4964,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftPackages {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"ZIP с Package.swift и папками Sources/ИмяМодуля. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. Внешние пакеты добавляйте отдельно.",@"ZIP with Package.swift and Sources/ModuleName folders. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. Add external packages separately.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. Внешние пакеты добавляйте отдельно.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. Add external packages separately.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Сборка SwiftPM в Xcode",@"Native SwiftPM build") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
-        UIAlertController *help=[UIAlertController alertControllerWithTitle:@"SwiftPM · Xcode" message:AIText(@"Run workflow открывает сборку на macOS. Для примера оставьте значения по умолчанию.\n\nios-app — приложение и библиотека.\nios-scheme — схема Xcode или пакета.\nmacos-test — тесты SwiftPM на Mac.\n\nУказывайте только доверенный репозиторий. Разрешайте макросы и плагины только после проверки их кода. Файлы с телефона не загружаются автоматически.",@"Run workflow builds on macOS. Keep defaults for the sample.\n\nios-app: app with library.\nios-scheme: Xcode or package scheme.\nmacos-test: host SwiftPM tests.\n\nOnly use trusted repositories and enable macros and plugins after code review. No phone files are uploaded automatically.") preferredStyle:UIAlertControllerStyleAlert];
-        [help addAction:[UIAlertAction actionWithTitle:@"GitHub Actions" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
-            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/IEazzyI/ipmlxd/actions/workflows/swiftpm-native.yml"] options:@{} completionHandler:nil];
-        }]];
-        [help addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:help animated:YES completion:nil];
-    }]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Экспорт исходников SwiftPM",@"SwiftPM source export") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
-        UIAlertController *help=[UIAlertController alertControllerWithTitle:@"SwiftPM" message:AIText(@"Запустите Run workflow для доверенной публичной библиотеки. Укажите owner/repo и ветку, тег или SHA. Скачайте артефакт ipmlxd-package и добавьте ZIP через меню пакетов. SwiftPM запускается на macOS. Проект с телефона не отправляется.",@"Run workflow for a trusted public library. Enter owner/repo and a branch, tag or SHA. Download the ipmlxd-package artifact and import the ZIP here. SwiftPM runs on macOS. Your phone project stays local.") preferredStyle:UIAlertControllerStyleAlert];
-        [help addAction:[UIAlertAction actionWithTitle:@"GitHub Actions" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
-            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/IEazzyI/ipmlxd/actions/workflows/swiftpm.yml"] options:@{} completionHandler:nil];
-        }]];
-        [help addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:help animated:YES completion:nil];
-    }]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Пакет из GitHub",@"Package from GitHub") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImportPackage:YES];}]];
     for(NSString *name in packages){
         [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){

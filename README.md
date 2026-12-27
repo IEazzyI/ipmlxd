@@ -82,7 +82,7 @@ Swift workspaces accept flat .swift, .m and .h files, including a manually manag
 
 ## 0.4.8 — local Swift package library modules
 - Add/remove up to eight local source ZIP libraries from Swift settings. Each archive must contain one Package.swift and one pure-Swift Sources/Module directory; the manifest is not executed. Local module names and source sizes are validated, module imports determine build order, cycles fail, each module is emitted separately and its object is linked into the app. Type checks build temporary dependency modules without generating native dependency objects. Package sources persist with settings and project ZIPs.
-- This is a bounded, manually managed Swift package importer/compiler, not full SwiftPM: remote version solving, Package.swift execution, multi-target packages, binary targets, resources and plugins are not implemented. SourceKit does not yet resolve these local dependency modules. Full native IDE framework build remains unconfirmed.
+- This is a bounded, manually managed Swift package importer/compiler, not full SwiftPM: remote version solving, Package.swift execution, binary targets, resource processing and plugins are not implemented. SourceKit does not yet resolve these local dependency modules. Full native IDE framework build remains unconfirmed.
 
 ## 0.4.9 — semantic navigation and stateful SwiftUI simulation
 - SourceKit requests compile local package modules first, pass their module search path, and support local declaration jumps using UTF-8 offsets (fallback: existing lexical navigation). SourceKit framework build remains pending.
@@ -142,53 +142,16 @@ PASS означает успех отдельной проверки, FAIL — �
 Ограничения на один проект — 8 библиотек, суммарно 2 МиБ, 32 файла на модуль.
 ZIP принимает до 120 записей. Имена файлов внутри модуля должны быть уникальными.
 
-Для библиотек с внешними зависимостями используйте «SwiftPM через GitHub Actions».
-Запускайте только для проверенного публичного кода. На macOS SwiftPM читает
-манифесты и разрешает зависимости. Скачайте артефакт ipmlxd-package и выберите
-«Добавить ZIP пакета». Архив содержит исходники для импорта и, если создан,
-Package.resolved для справки. На телефоне обновление выполняется вручную.
-Архив рассчитан на обычные библиотеки Swift без ресурсов, бинарных целей,
-нестандартных флагов, макросов и плагинов. Это ограниченный импорт исходников.
-Сборка сложных пакетов, зависящих от параметров Package.swift, может отличаться.
+## 0.7.8 · build 55
 
-Диагностика → Этапы 0–0.4.0 запускает 17 проверок, включая цикл, импорт и
-сборку модулей, смешанный проект и main.swift. Три новых сценария создают
-и проверяют временные IPA без подписи, установки и запуска.
-
-## 0.7.7 · build 54 · SwiftPM
-
-На iPhone в настройках Swift откройте «Локальные Swift-пакеты».
-
-- «Добавить ZIP пакета» и «Пакет из GitHub» используют встроенный компилятор.
-  Временная сборка генерирует Bundle.module для каждого модуля с ресурсами.
-  До 48 ресурсов суммарно, по 1 МиБ на файл и 2 МиБ на все ресурсы.
-  Поддерживаются обычные файлы данных и локализации .lproj. Остальные каталоги
-  сворачиваются, поэтому имена должны быть уникальны внутри модуля.
-  Прямой импорт читает Sources и не интерпретирует Package.swift.
-- «Экспорт исходников SwiftPM» разрешает зависимости на macOS и собирает ZIP
-  для импорта исходников и поддерживаемых ресурсов на телефон.
-- «Сборка SwiftPM в Xcode» открывает [GitHub Actions](https://github.com/IEazzyI/ipmlxd/actions/workflows/swiftpm-native.yml).
-  Выберите Run workflow. Без изменений параметров собирается тестовый проект
-  с локализованным ресурсом. Для своего проекта укажите проверенный публичный
-  репозиторий и ветку, тег или SHA. Пути задаются относительно корня репозитория.
-  Файлы и сертификаты с iPhone автоматически не передаются.
-
-| Режим | Параметры | Результат |
-|---|---|---|
-| ios-app | project — каталог с Package.swift, scheme — продукт библиотеки, app — каталог исходников или ZIP экспорта приложения в том же репозитории | XcodeGen создаёт проект iOS 17, Xcode собирает неподписанный IPA |
-| ios-scheme | project — путь к .xcodeproj, .xcworkspace или каталогу пакета, scheme — общая схема | Оригинальный проект со всеми зависимостями. IPA для схемы приложения, список продуктов для библиотеки |
-| macos-test | project — каталог пакета, остальные параметры можно оставить | swift test на macOS для совместимых пакетов |
-
-У сложных проектов с несколькими продуктами, настройками подписи, ресурсами
-и расширениями используйте ios-scheme. Для ios-app нужен один продукт библиотеки
-и плоский экспорт приложения без встроенных копий модулей. Сборка зависит от
-версии Xcode и поддержки iOS всеми зависимостями. Для публичного репозитория
-учитывайте доступность исходников, логов и артефактов. Не добавляйте секреты.
-Манифесты и скрипты сборки могут выполнять код на раннере. Параметр
-trusted_extensions отключает проверку доверия Xcode для макросов и плагинов
-в этом запуске. Оставляйте его выключенным для непроверенного кода.
-Логи, доступный Package.resolved и IPA сохраняются в native-swiftpm на сутки.
-Нативные плагины и макросы исполняются на macOS, не на iPhone.
-
-Диагностика → Этапы 0–0.4.0 теперь включает 18 проверок. Swift resources
-проверяет импорт, сборку Bundle.module и наличие локализации в распакованной IPA.
+Пользовательские проекты собираются на iPhone. GitHub нужен только для
+загрузки выбранных библиотек. ZIP можно импортировать без сети.
+Поддерживаются статические объявления Package(targets: [.target(...)])
+с path, sources, exclude. Тестовые цели пропускаются. Для старых архивов
+с пустым манифестом или комментариями сохраняется поиск по Sources.
+Ресурсы копируются с сохранением .lproj (до 48 файлов, всего 2 МиБ).
+Связи определяются по import. Внешние зависимости установите отдельно.
+Нет исполнения Package.swift, разрешения версий, макросов, плагинов,
+бинарных целей и полноценной обработки правил resources.
+Диагностика → Этапы 0–0.4.0 включает проверку нестандартного пути,
+фильтрации исходников и локализации в IPA.

@@ -247,9 +247,11 @@ static NSArray *DTStages(void){
         if(![fm createDirectoryAtURL:sandbox withIntermediateDirectories:NO attributes:nil error:nullptr])return DTCheck(NO,@"Staging");
         NSURL *archive=[sandbox URLByAppendingPathComponent:@"Example.zip"];
         NSData *asset=[@"\"hello\" = \"ipmlxd\";" dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *entries=@{@"Package.swift":[@"// resource test" dataUsingEncoding:NSUTF8StringEncoding],
-            @"Sources/LocalExample/Example.swift":[@"import Foundation\npublic func greeting() -> String { Bundle.module.localizedString(forKey: \"hello\", value: nil, table: nil) }" dataUsingEncoding:NSUTF8StringEncoding],
-            @"Sources/LocalExample/en.lproj/Localizable.strings":asset};
+        NSDictionary *entries=@{@"Package.swift":[@"let package = Package(name: \"Demo\", targets: [.target(name: \"LocalExample\", path: \"Code/Lib\", exclude: [\"Skip\"], sources: [\"Example.swift\"], resources: [.process(\"en.lproj\")])])" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Code/Lib/Skip/Bad.swift":[@"#error" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Code/Lib/Unused.swift":[@"#error" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Code/Lib/Example.swift":[@"import Foundation\npublic func greeting() -> String { Bundle.module.localizedString(forKey: \"hello\", value: nil, table: nil) }" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Code/Lib/en.lproj/Localizable.strings":asset};
         if(!WriteProjectZIP(archive,entries,nullptr))return DTCheck(NO,@"Resource ZIP");
         NSDictionary *pkg=ReadSwiftPackageZIP(archive,&reason);
         if(!pkg[@"assets"][@"LocalExample"])return DTCheck(NO,reason ?: @"Resource import");

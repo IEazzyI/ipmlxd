@@ -55,6 +55,8 @@ with zipfile.ZipFile(root/'mixed.zip','w') as z:
     for path in ['App.swift','Bridge.m','Bridge.mm','Bridge.hpp','Bridging.h']:
         z.writestr(path,'// source')
 PY
+xcrun --sdk macosx clang++ -std=c++17 -fno-exceptions Tests/LocalManifest.cpp -o "$TMP/test-manifest"
+"$TMP/test-manifest"
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
 python3 - "$TMP" <<'PY'

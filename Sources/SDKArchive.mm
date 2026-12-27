@@ -1,3 +1,4 @@
+#include "LocalManifest.hpp"
 #include "SwiftPackageResources.h"
 #import <Foundation/Foundation.h>
 #include <zlib.h>
@@ -494,15 +495,30 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
         }
         if(manifests.count==1){
             NSURL *root=[manifests.firstObject URLByDeletingLastPathComponent],*sourcesRoot=[root URLByAppendingPathComponent:@"Sources" isDirectory:YES];
-            NSArray *children=[fm contentsOfDirectoryAtURL:sourcesRoot includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
-            NSMutableArray<NSURL *> *targets=[NSMutableArray array];
-            for(NSURL *child in children){NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];if(directory.boolValue)[targets addObject:child];}
-            if(targets.count && targets.count<=8){
+            NSData *manifest=[NSData dataWithContentsOfURL:manifests.firstObject];
+            std::vector<localpm::Target> targets;
+            BOOL parsed=manifest && localpm::Reader().parse(std::string((const char *)manifest.bytes ?: "",manifest.length),targets);
+            if(parsed && targets.empty()){
+                for(NSURL *child in [fm contentsOfDirectoryAtURL:sourcesRoot includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
+                    NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];
+                    if(directory.boolValue){
+                        localpm::Target item;
+                        item.name=child.lastPathComponent.UTF8String;
+                        item.path="Sources/"+item.name;
+                        targets.push_back(item);
+                    }
+                }
+            }
+            if(parsed && !targets.empty() && targets.size()<=8){
                 NSMutableDictionary *modules=[NSMutableDictionary dictionary],*assets=[NSMutableDictionary dictionary];
                 NSMutableSet *moduleNames=[NSMutableSet set];
                 NSUInteger total=0;
-                for(NSURL *folder in targets){
-                    NSString *module=folder.lastPathComponent;
+                for(const auto &target:targets){
+                    NSString *module=[NSString stringWithUTF8String:target.name.c_str()];
+                    NSString *path=[NSString stringWithUTF8String:target.path.c_str()];
+                    if(!module || !path || !localpm::safe(target.path))break;
+                    NSURL *folder=[root URLByAppendingPathComponent:path isDirectory:YES];
+                    NSString *prefix=[folder.path stringByAppendingString:@"/"];
                     if([moduleNames containsObject:module.lowercaseString])break;
                     [moduleNames addObject:module.lowercaseString];
                     BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
@@ -510,6 +526,9 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
                     NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];
                     for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
                         NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
+                        if(![file.path hasPrefix:prefix]){ok=NO;break;}
+                        NSString *relative=[file.path substringFromIndex:prefix.length];
+                        if(!target.include(relative.UTF8String,[file.pathExtension isEqual:@"swift"]))continue;
                         NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
                         if(![file.pathExtension isEqual:@"swift"]){
                             NSString *parent=file.URLByDeletingLastPathComponent.lastPathComponent;
@@ -527,11 +546,11 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
                     modules[module]=files;
                     if(resources.count)assets[module]=resources;
                 }
-                if(modules.count==targets.count && PackageAssetsValid(@{@"swiftPackages":modules,@"swiftAssets":assets}))
+                if(modules.count==targets.size() && PackageAssetsValid(@{@"swiftPackages":modules,@"swiftAssets":assets}))
                     result=@{@"modules":modules,@"assets":assets};
             }
         }
-        if(!result)Fail(reason,@"Check module names, resources and limits. For complex packages use the Xcode workflow.");
+        if(!result)Fail(reason,@"Local import requires one Package.swift with literal Swift library targets. Check paths, sources, resources and limits. Plugins and macros are unsupported.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
