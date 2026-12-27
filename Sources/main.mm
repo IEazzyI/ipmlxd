@@ -19,6 +19,7 @@ extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
+#include "PackageResolver.h"
 extern UIViewController *CreateImportedAIChat(void);
 extern void UpdateImportedAIChat(UIViewController *,NSString *,NSString *);
 extern void SetImportedAIChatTools(UIViewController *,NSDictionary *(^)(void),void(^)(NSDictionary *,NSString *,void(^)(NSDictionary *)));
@@ -1305,6 +1306,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)searchCodeLexical:(BOOL)definition;
 - (void)showSwiftPackages;
 - (void)importSwiftPackage:(NSURL *)url;
+- (void)installResolvedPackage:(NSDictionary *)package;
 @property (nonatomic, strong) NSURLSession *sdkSession;
 @property (nonatomic, strong) NSURLSessionDownloadTask *sdkTask;
 @property (nonatomic) BOOL sdkDownloadRejected;
@@ -4943,6 +4945,29 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     BOOL access=[url startAccessingSecurityScopedResource];NSString *error=nil;NSDictionary *package=ReadSwiftPackageZIP(url,&error);if(access)[url stopAccessingSecurityScopedResource];
     if(!package){[self fileNotice:error ?: L(@"Invalid or duplicate file")];return;}
+    if(![package[@"needs"] count]){[self installResolvedPackage:package];return;}
+    NSString *key=[self swiftSettingsKey];
+    NSMutableArray *lines=[NSMutableArray array];
+    for(NSArray *row in package[@"needs"])[lines addObject:[row componentsJoinedByString:@" "]];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:AIText(@"Загрузить зависимости?",@"Download dependencies?") message:[NSString stringWithFormat:@"%@\n\n%@",[lines componentsJoinedByString:@"\n"],AIText(@"Включая вложенные библиотеки из GitHub. После импорта сборка работает без сети.",@"Includes transitive GitHub libraries. Builds work offline after import.")] preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[UIAlertAction actionWithTitle:AIText(@"Загрузить",@"Download") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [self setSDKBusy:YES];
+        self.logView.text=AIText(@"Подбор версий библиотек…",@"Resolving package versions…");
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            NSString *reason=nil;
+            NSDictionary *resolved=PMResolve(package,^NSData *(NSString *url,NSUInteger limit){return PMFetch(url,limit);},&reason);
+            dispatch_async(dispatch_get_main_queue(),^{
+                [self setSDKBusy:NO];
+                if(![key isEqual:[self swiftSettingsKey]] || self.activeMode<6)return;
+                if(!resolved){[self fileNotice:reason];return;}
+                [self installResolvedPackage:resolved];
+            });
+        });
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+- (void)installResolvedPackage:(NSDictionary *)package {
     NSDictionary *incoming=package[@"modules"];
     NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];
     NSMutableDictionary *packages=[settings[@"swiftPackages"] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -4959,12 +4984,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *cycle=SwiftPackageOrder(packages,nil);
     if(cycle){[self fileNotice:cycle];return;}
     if(![self applyProjectSettings:settings]){[self fileNotice:L(@"File operation failed")];return;}
-    [self fileNotice:[NSString stringWithFormat:AIText(@"Добавлены модули: %@",@"Added modules: %@"),[[incoming.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]]];
+    NSString *names=[[incoming.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "];
+    if([package[@"versions"] count])names=[names stringByAppendingFormat:@"\n%@",[package[@"versions"] componentsJoinedByString:@"\n"]];
+    [self fileNotice:[NSString stringWithFormat:AIText(@"Добавлены модули: %@",@"Added modules: %@"),names]];
 }
 - (void)showSwiftPackages {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. Внешние пакеты добавляйте отдельно.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. Add external packages separately.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. GitHub-зависимости с from и exact загружаются при импорте.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. GitHub dependencies with from and exact are fetched during import.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Пакет из GitHub",@"Package from GitHub") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImportPackage:YES];}]];
     for(NSString *name in packages){
@@ -5428,7 +5455,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:(self.activeMode>=6?AIText(@"Публичный репозиторий Swift с исходниками или одним .xcodeproj",@"Public Swift sources or one .xcodeproj"):AIText(@"Публичный репозиторий Objective-C с одним .xcodeproj",@"Public Objective-C repository, one .xcodeproj")) preferredStyle:UIAlertControllerStyleAlert];
     if(package){
         prompt.title=AIText(@"Пакет из GitHub",@"Package from GitHub");
-        prompt.message=AIText(@"Укажите публичный репозиторий и ветку, тег или SHA коммита. Загрузятся только исходники библиотек из Sources.",@"Enter a public repository and branch, tag or commit SHA. Imports library sources under Sources only.");
+        prompt.message=AIText(@"Укажите публичный репозиторий и ветку, тег или SHA коммита. Зависимости можно загрузить при импорте.",@"Enter a public repository and branch, tag or commit SHA. Dependencies can be downloaded during import.");
     }
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Repository (owner/name)");f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=package?AIText(@"Ветка, тег или SHA",@"Branch, tag or SHA"):L(@"Branch");f.text=@"main";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];

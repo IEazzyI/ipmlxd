@@ -1,4 +1,5 @@
 #pragma once
+#include "LocalVersions.hpp"
 #include <string>
 #include <vector>
 #include <map>
@@ -88,6 +89,30 @@ struct Reader {
         }
         return stack.empty() && pos>start;
     }
+    Needs needs;
+    bool dependencies(){
+        if(!take("["))return false;
+        while(!take("]")){
+            if(!take(".") || !take("package") || !take("(") || !take("url") || !take(":") || pos>=w.size())return false;
+            string url=w[pos++],prefix="\"https://github.com/";
+            if(url.find(prefix)!=0 || url.back()!='"' || url.size()>200)return false;
+            string repo=url.substr(prefix.size(),url.size()-prefix.size()-1);
+            if(repo.size()>4 && repo.substr(repo.size()-4)==".git")repo.resize(repo.size()-4);
+            if(!safe(repo) || std::count(repo.begin(),repo.end(),'/')!=1)return false;
+            for(auto &c:repo){
+                if(!isalnum((unsigned char)c) && c!='-' && c!='_' && c!='.' && c!='/')return false;
+                c=tolower((unsigned char)c);
+            }
+            if(!take(",") || pos>=w.size())return false;
+            string kind=w[pos++],value;Version v;
+            if((kind!="from" && kind!="exact") || !take(":") || !literal(value) || !version(value,v))return false;
+            take(",");
+            if(!take(")") || needs.size()>=16)return false;
+            needs.push_back({repo,kind,value});
+            if(!take(","))return take("]");
+        }
+        return true;
+    }
     bool args(Target *t,std::vector<Target> &out){
         std::map<string,bool> seen;
         while(pos<w.size()){
@@ -95,7 +120,8 @@ struct Reader {
             auto key=w[pos++];
             if(seen[key] || !take(":"))return false;
             seen[key]=true;
-            if(!t && key=="targets"){
+            if(!t && key=="dependencies"){if(!dependencies())return false;}
+            else if(!t && key=="targets"){
                 if(!take("["))return false;
                 while(!take("]")){
                     if(!take("."))return false;

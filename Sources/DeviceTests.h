@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -236,6 +236,27 @@ static NSArray *DTStages(void){
         NSURL *signedIPA=[dir URLByAppendingPathComponent:@"signed.ipa"];
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
+    }
+    if([name isEqual:@"Swift versions"]){
+        NSURL *zip=[dir URLByAppendingPathComponent:@"VersionTest.zip"];
+        NSString *manifest=@"let package = Package(name: \"Root\", dependencies: [.package(url: \"https://github.com/example/base.git\", from: \"1.1.0\")], targets: [.target(name: \"Root\")])";
+        if(!WriteProjectZIP(zip,@{@"Package.swift":[manifest dataUsingEncoding:NSUTF8StringEncoding],@"Sources/Root/R.swift":[@"import Base" dataUsingEncoding:NSUTF8StringEncoding]},nullptr))return DTCheck(NO,@"Root ZIP");
+        NSDictionary *root=ReadSwiftPackageZIP(zip,&reason);
+        if([root[@"needs"] count]!=1)return DTCheck(NO,reason ?: @"Manifest dependencies");
+        NSURL *lib=[dir URLByAppendingPathComponent:@"BaseTest.zip"];
+        if(!WriteProjectZIP(lib,@{@"Package.swift":[@"// fixture" dataUsingEncoding:NSUTF8StringEncoding],@"Sources/Base/B.swift":[@"public let n = 1" dataUsingEncoding:NSUTF8StringEncoding]},nullptr))return DTCheck(NO,@"Library ZIP");
+        NSString *sha=@"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        NSData *tags=[NSJSONSerialization dataWithJSONObject:@[@{@"name":@"2.0.0",@"commit":@{@"sha":sha}},@{@"name":@"v1.2.0",@"commit":@{@"sha":sha}}] options:0 error:nullptr];
+        NSData *(^fixture)(NSString *,NSUInteger)=^NSData *(NSString *url,NSUInteger limit){
+            if([url isEqual:@"https://api.github.com/repos/example/base/tags?per_page=100"])return tags;
+            if([url isEqual:[@"https://codeload.github.com/example/base/zip/" stringByAppendingString:sha]])return [NSData dataWithContentsOfURL:lib];
+            return nil;
+        };
+        NSDictionary *resolved=PMResolve(root,fixture,&reason);
+        if(!resolved[@"modules"][@"Base"] || ![resolved[@"versions"] isEqual:@[@"example/base v1.2.0"]])return DTCheck(NO,reason ?: @"Version selection");
+        NSMutableDictionary *bad=[root mutableCopy];
+        bad[@"needs"]=@[root[@"needs"][0],@[@"example/base",@"exact",@"2.0.0"]];
+        return DTCheck(!PMResolve(bad,fixture,&reason),@"Accepted incompatible versions");
     }
     if([name isEqual:@"Swift cycle"]){
         NSDictionary *loop=@{@"Left":@{@"L.swift":@"import Right"},@"Right":@{@"R.swift":@"import Left"}};

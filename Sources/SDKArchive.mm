@@ -497,7 +497,8 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
             NSURL *root=[manifests.firstObject URLByDeletingLastPathComponent],*sourcesRoot=[root URLByAppendingPathComponent:@"Sources" isDirectory:YES];
             NSData *manifest=[NSData dataWithContentsOfURL:manifests.firstObject];
             std::vector<localpm::Target> targets;
-            BOOL parsed=manifest && localpm::Reader().parse(std::string((const char *)manifest.bytes ?: "",manifest.length),targets);
+            localpm::Reader reader;
+            BOOL parsed=manifest && reader.parse(std::string((const char *)manifest.bytes ?: "",manifest.length),targets);
             if(parsed && targets.empty()){
                 for(NSURL *child in [fm contentsOfDirectoryAtURL:sourcesRoot includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
                     NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];
@@ -547,10 +548,14 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
                     if(resources.count)assets[module]=resources;
                 }
                 if(modules.count==targets.size() && PackageAssetsValid(@{@"swiftPackages":modules,@"swiftAssets":assets}))
-                    result=@{@"modules":modules,@"assets":assets};
+                    {
+                        NSMutableArray *needs=[NSMutableArray array];
+                        for(auto &r:reader.needs)[needs addObject:@[@(r.repo.c_str()),@(r.kind.c_str()),@(r.value.c_str())]];
+                        result=@{@"modules":modules,@"assets":assets,@"needs":needs};
+                    }
             }
         }
-        if(!result)Fail(reason,@"Local import requires one Package.swift with literal Swift library targets. Check paths, sources, resources and limits. Plugins and macros are unsupported.");
+        if(!result)Fail(reason,@"Local import requires one Package.swift with literal Swift library targets. Check paths, sources, resources and limits. Dependencies require GitHub HTTPS URLs with from or exact versions. Plugins and macros are unsupported.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
