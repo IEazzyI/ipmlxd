@@ -18,6 +18,7 @@
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
+extern BOOL ArchiveProjectFolder(NSURL *,NSURL *,NSString **);
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 #include "LocalManifest.hpp"
@@ -676,7 +677,7 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"Rename does not update imports automatically.": @"Импорты нужно обновить вручную.",
             @"Delete this source file?": @"Удалить этот исходный файл?",
             @"Import ZIP": @"Импорт ZIP",
-            @"Import Xcode ZIP": @"Импорт проекта Xcode",
+            @"Import Xcode ZIP": @"Импорт Xcode (папка или ZIP)",
             @"Xcode source project imported": @"Исходники проекта Xcode импортированы",
             @"Export ZIP": @"Экспорт ZIP",
             @"App icon": @"Иконка приложения",
@@ -1426,7 +1427,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSString *)swiftSettingsKey;
 - (void)showSwiftProjects;
 - (void)exportSwiftProject;
-- (void)importSwiftArchive:(NSURL *)url;
+- (void)readProjectURL:(NSURL *)url cleanup:(NSURL *)cleanup;
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
 - (void)swiftSemanticRequest:(NSInteger)kind;
@@ -2383,6 +2384,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)fileNotice:(NSString *)message {
     self.logView.text=message;
+    UIViewController *modal=self.presentedViewController;
+    if(modal.isBeingDismissed && [modal.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){[self fileNotice:message];}])return;
+    if([modal isKindOfClass:UIAlertController.class] && !modal.isBeingDismissed){
+        [modal dismissViewControllerAnimated:YES completion:^{[self fileNotice:message];}];return;
+    }
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:AIText(@"Файлы и проекты",@"Files and projects") message:message preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
@@ -3896,15 +3902,22 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
-    if (!url || self.sdkInstalling) return;
+    if (!url)return;
+    if(self.sdkInstalling){[self fileNotice:AIText(@"Дождитесь завершения текущей операции.",@"Wait for the active operation to finish.")];return;}
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
-    if (purpose==1 || purpose==3) { [self importProjectZIP:url fromXcode:purpose==3]; return; }
+    if(purpose==1 || purpose==3 || purpose==10){
+        void (^open)(void)=^{[self readProjectURL:url cleanup:nil];};
+        if(controller.isBeingDismissed && [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){open();}])return;
+        if(self.presentedViewController==controller)[controller dismissViewControllerAnimated:YES completion:open];
+        else open();
+        return;
+    }
     if (purpose==2) { [self importAppIcon:url]; return; }
     if (purpose==5) { [self importResource:url]; return; }
     if (purpose==6) { NSString *group=self.sourceImportGroup ?: @"";self.sourceImportGroup=nil;[self importLocalSources:urls inGroup:group]; return; }
     if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
     if(purpose==9){[self importSwiftFiles:urls];return;}
-    if(purpose==10){[self importSwiftArchive:url];return;}
+
     if(purpose==11){[self importSwiftPackage:url];return;}
     BOOL swift=purpose==4;
     [self setSDKBusy:YES];
@@ -4946,6 +4959,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(![url.pathExtension isEqual:@"json"] || !name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
         [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self activateSwiftProject:name];}]];
     }
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Import GitHub Xcode ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImport];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:3];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импорт ZIP с исходниками",@"Import source ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:10];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self exportSwiftProject];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
@@ -4961,21 +4976,33 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[archive] applicationActivities:nil];share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=self.view.bounds;
     share.completionWithItemsHandler=^(UIActivityType type,BOOL done,NSArray *items,NSError *error){[fm removeItemAtURL:folder error:nullptr];};[self presentViewController:share animated:YES completion:nil];
 }
-- (void)importSwiftArchive:(NSURL *)url {
-    if(self.activeMode<6 || !self.editor.editable)return;
-    BOOL access=[url startAccessingSecurityScopedResource];NSString *reason=nil;NSDictionary *project=ReadSwiftSourceZIP(url,&reason);if(access)[url stopAccessingSecurityScopedResource];
-    if(!project){[self fileNotice:reason ?: L(@"Invalid or duplicate file")];return;}
+- (void)offerSwiftImport:(NSDictionary *)project stem:(NSString *)stem {
+    NSInteger mode=self.activeMode>=6?self.activeMode:7;
+    for(NSString *file in project[@"sources"])
+        if([project[@"sources"][file] containsString:@"import SwiftUI"]){mode=7;break;}
+    NSString *entry=nil;
+    for(NSString *file in [project[@"sources"] allKeys])
+        if([file.pathExtension isEqual:@"swift"] && [project[@"sources"][file] containsString:@"@main"]){entry=file;break;}
+    if(!entry && project[@"sources"][@"ContentView.swift"])entry=@"ContentView.swift";
+    if(!entry)for(NSString *name in [[project[@"sources"] allKeys] sortedArrayUsingSelector:@selector(compare:)])
+        if([name.pathExtension isEqual:@"swift"] && ![name isEqual:@"App.swift"]){entry=name;break;}
+    NSString *suggestion=[stem stringByReplacingOccurrencesOfString:@"[^A-Za-z0-9_ -]" withString:@"_" options:NSRegularExpressionSearch range:NSMakeRange(0,stem.length)];
+    if(!suggestion.length || suggestion.length>60)suggestion=@"ImportedSwift";
     UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Импорт Swift",@"Import Swift") message:project[@"notes"] ?: AIText(@"Создать отдельный проект из исходников. Скрипты Xcode/SwiftPM не выполняются.",@"Create a separate source project. Xcode/SwiftPM scripts are not executed.") preferredStyle:UIAlertControllerStyleAlert];
-    [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=@"ImportedSwift";}];
+    [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=suggestion;}];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [form addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
         NSString *name=form.textFields.firstObject.text;
         if(!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+        if(self.activeMode!=mode){
+            self.mode.selectedSegmentIndex=mode;[self performModeChange:self.mode];
+            if(self.activeMode!=mode){[self fileNotice:L(@"File operation failed")];return;}
+        }
         NSURL *dest=[[self swiftProjectsRoot] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"json"]];
         if([NSFileManager.defaultManager fileExistsAtPath:dest.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}
         NSData *data=[NSJSONSerialization dataWithJSONObject:project[@"sources"] options:0 error:nullptr];
         if(![data writeToURL:dest atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
-        [self activateSwiftProject:name];if(ProjectSettingsValid(project[@"settings"]) && SwiftPackagesValid(project[@"settings"][@"swiftPackages"],project[@"settings"][@"swiftExtras"])){if(!PMSaveSettings([self swiftSettingsKey],project[@"settings"])){[self fileNotice:L(@"File operation failed")];return;}[self updateProjectLabel];}
+        [self activateSwiftProject:name];if(entry)[self showSwiftFile:entry];if(ProjectSettingsValid(project[@"settings"]) && SwiftPackagesValid(project[@"settings"][@"swiftPackages"],project[@"settings"][@"swiftExtras"])){if(!PMSaveSettings([self swiftSettingsKey],project[@"settings"])){[self fileNotice:L(@"File operation failed")];return;}[self updateProjectLabel];}
     }]];[self presentViewController:form animated:YES completion:nil];
 }
 - (void)reloadSwiftNavigator {
@@ -5678,21 +5705,39 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)githubImport { [self githubImportPackage:NO]; }
 - (void)githubImportPackage:(BOOL)package {
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:(self.activeMode>=6?AIText(@"Публичный репозиторий Swift с исходниками или одним .xcodeproj",@"Public Swift sources or one .xcodeproj"):AIText(@"Публичный репозиторий Objective-C с одним .xcodeproj",@"Public Objective-C repository, one .xcodeproj")) preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:L(@"Import GitHub Xcode ZIP") message:AIText(@"Вставьте ссылку GitHub или владелец/репозиторий. Оставьте ветку пустой для основной ветки.",@"Paste a GitHub URL or owner/repository. Leave branch empty for the default branch.") preferredStyle:UIAlertControllerStyleAlert];
     if(package){
         prompt.title=AIText(@"Пакет из GitHub",@"Package from GitHub");
         prompt.message=AIText(@"Укажите публичный репозиторий и ветку, тег или SHA коммита. Зависимости можно загрузить при импорте.",@"Enter a public repository and branch, tag or commit SHA. Dependencies can be downloaded during import.");
     }
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=L(@"Repository (owner/name)");f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
-    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=package?AIText(@"Ветка, тег или SHA",@"Branch, tag or SHA"):L(@"Branch");f.text=@"main";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=package?AIText(@"Ветка, тег или SHA",@"Branch, tag or SHA"):L(@"Branch");f.text=package?@"main":@"";f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.autocorrectionType=UITextAutocorrectionTypeNo;}];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Import") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        NSString *repo=prompt.textFields[0].text,*branch=prompt.textFields[1].text;
-        if(repo.length>180 || branch.length>100 || !repo.length || !branch.length || [repo rangeOfString:@"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location==NSNotFound || [branch rangeOfString:@"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" options:NSRegularExpressionSearch].location==NSNotFound || [repo.lastPathComponent isEqual:@"."] || [repo.lastPathComponent isEqual:@".."]) {self.logView.text=L(@"Repository download failed");return;}
+        NSCharacterSet *spaces=NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSString *repo=[prompt.textFields[0].text stringByTrimmingCharactersInSet:spaces];
+        NSString *branch=[prompt.textFields[1].text stringByTrimmingCharactersInSet:spaces];
+        if([repo.lowercaseString hasPrefix:@"github.com/"])repo=[@"https://" stringByAppendingString:repo];
+        if([repo containsString:@"://"]){
+            NSURL *link=[NSURL URLWithString:repo];
+            NSArray<NSString *> *parts=link.pathComponents;
+            if(![@[@"github.com",@"www.github.com"] containsObject:link.host.lowercaseString] || parts.count<3)repo=@"";
+            else {
+                repo=[NSString stringWithFormat:@"%@/%@",parts[1],parts[2]];
+                if(parts.count==5 && [parts[3] isEqual:@"tree"])branch=parts[4];
+                else if(parts.count==7 && [parts[3] isEqual:@"archive"] && [parts[4] isEqual:@"refs"] && [parts[5] isEqual:@"heads"] && [parts[6] hasSuffix:@".zip"])branch=parts[6].stringByDeletingPathExtension;
+                else if(parts.count!=3)repo=@"";
+            }
+        }
+        if([repo hasSuffix:@".git"])repo=repo.stringByDeletingPathExtension;
+        if(!branch.length)branch=@"HEAD";
+        if(repo.length>180 || branch.length>100 || !repo.length || [repo rangeOfString:@"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location==NSNotFound || [branch rangeOfString:@"^[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location==NSNotFound || [@[@".",@".."] containsObject:repo.lastPathComponent] || [@[@".",@".."] containsObject:branch]){
+            [self fileNotice:AIText(@"Проверьте ссылку GitHub и название ветки.",@"Check GitHub URL and branch.")];return;
+        }
         NSInteger importMode=self.activeMode;
         if(importMode>=6)[self persistSwiftWorkspace];
         else {[self captureProjectEdit];if(![self saveProject])return;}
         NSString *key=package?[self swiftSettingsKey]:nil;
-        NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:package?@"https://codeload.github.com/%@/zip/%@":@"https://codeload.github.com/%@/zip/refs/heads/%@",repo,branch]];
+        NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:(package || [branch isEqual:@"HEAD"])?@"https://codeload.github.com/%@/zip/%@":@"https://codeload.github.com/%@/zip/refs/heads/%@",repo,branch]];
         if(!url)return;
         [self setSDKBusy:YES]; self.logView.text=L(@"Downloading public repository...");
         NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration; cfg.timeoutIntervalForRequest=45;cfg.timeoutIntervalForResource=120;
@@ -5707,9 +5752,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 [self setSDKBusy:NO];
                 if(ok && self.activeMode==importMode && (!package || [key isEqual:[self swiftSettingsKey]])){
                     if(package)[self importSwiftPackage:copy];
-                    else if(importMode>=6)[self importSwiftArchive:copy];
-                    else [self importProjectZIP:copy fromXcode:YES];
-                }else {self.logView.text=L(@"Repository download failed");if(package)[self fileNotice:self.logView.text];}
+                    else {[self readProjectURL:copy cleanup:stage];return;}
+                }else {
+                    NSString *why=error.localizedDescription;
+                    NSInteger status=[(NSHTTPURLResponse *)response statusCode];
+                    if(!why && status!=200)why=[NSString stringWithFormat:@"HTTP %ld · %@",(long)status,repo];
+                    if(!why && size.unsignedLongLongValue>(package?64:32)*1024*1024)why=AIText(@"Архив слишком большой",@"Archive too large");
+                    [self fileNotice:[NSString stringWithFormat:@"%@\n%@",L(@"Repository download failed"),why ?: L(@"File operation failed")]];
+                }
                 [fm removeItemAtURL:stage error:nullptr];
             });
             [session finishTasksAndInvalidate];
@@ -5760,7 +5810,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
     NSArray *types=(purpose==1 || purpose==3 || purpose==10 || purpose==11) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
-    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    if(purpose==3)types=@[UTTypeFolder,UTTypeZIP];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:purpose!=3];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
     [self presentViewController:picker animated:YES completion:nil];
 }
@@ -5787,19 +5838,55 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
     [self presentViewController:share animated:YES completion:nil];
 }
-- (void)importProjectZIP:(NSURL *)url fromXcode:(BOOL)xcode {
-    [self captureProjectEdit]; if (![self saveProject]) return;
-    BOOL access=[url startAccessingSecurityScopedResource];
-    NSString *reason=nil; NSDictionary *project=xcode ? ReadXcodeZIP(url,&reason) : ReadProjectZIP(url,&reason);
-    if (access) [url stopAccessingSecurityScopedResource];
-    if (!project) { self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"Import project failed"),reason ?: @"ZIP"]; return; }
-    NSString *stem=url.lastPathComponent.stringByDeletingPathExtension;
+- (void)readProjectURL:(NSURL *)original cleanup:(NSURL *)cleanup {
+    if(!self.editor.editable || self.sdkInstalling){
+        if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
+        [self fileNotice:L(@"File operation failed")];return;
+    }
+    BOOL access=[original startAccessingSecurityScopedResource];
+    [self setSDKBusy:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        NSURL *url=original;
+        NSNumber *directory=nil;
+        [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];
+        NSString *stem=directory.boolValue?url.lastPathComponent:url.lastPathComponent.stringByDeletingPathExtension;
+        NSString *reason=nil,*nativeError=nil;
+        NSURL *temporary=nil;
+        if(directory.boolValue){
+            temporary=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"zip"]]];
+            url=ArchiveProjectFolder(url,temporary,&reason)?temporary:nil;
+        }
+        NSDictionary *project=url?ReadSwiftSourceZIP(url,&reason):nil;
+        BOOL swift=project!=nil,xcode=NO;
+        if(!project && url){
+            project=ReadProjectZIP(url,&nativeError);
+            if(!project){project=ReadXcodeZIP(url,&nativeError);xcode=YES;}
+            else xcode=NO;
+        }
+        if(temporary)[NSFileManager.defaultManager removeItemAtURL:temporary error:nullptr];
+        if(access)[original stopAccessingSecurityScopedResource];
+        if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setSDKBusy:NO];
+            [self finishProjectImport:project stem:stem swift:swift xcode:xcode reason:reason nativeError:nativeError];
+        });
+    });
+}
+- (void)finishProjectImport:(NSDictionary *)project stem:(NSString *)stem swift:(BOOL)swift xcode:(BOOL)xcode reason:(NSString *)reason nativeError:(NSString *)nativeError {
+    if(!project){
+        if([reason containsString:@"no Swift files"] || [reason hasPrefix:@"Expected Swift source"])reason=nativeError ?: reason;
+        [self fileNotice:[NSString stringWithFormat:@"%@\n%@",L(@"Import project failed"),reason ?: @"ZIP"]];return;
+    }
+    if(swift){[self offerSwiftImport:project stem:stem];return;}
+    if(self.activeMode!=5){self.mode.selectedSegmentIndex=5;[self performModeChange:self.mode];}
+    if(self.activeMode!=5)return;
+    [self captureProjectEdit];if(![self saveProject]){[self fileNotice:L(@"File operation failed")];return;}
     if (!stem.length || stem.length>45 || [stem rangeOfString:@"^[A-Za-z0-9_-]+$" options:NSRegularExpressionSearch].location==NSNotFound) stem=@"Imported";
     NSURL *root=[self projectRoot]; NSFileManager *fm=NSFileManager.defaultManager;
-    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr]) { self.logView.text=L(@"Import project failed"); return; }
+    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr]) { [self fileNotice:L(@"Import project failed")]; return; }
     NSURL *folder=[root URLByAppendingPathComponent:stem isDirectory:YES];
     if ([fm fileExistsAtPath:folder.path]) folder=[root URLByAppendingPathComponent:[stem stringByAppendingFormat:@"-%@",[NSUUID.UUID.UUIDString substringToIndex:8]] isDirectory:YES];
-    if (![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { self.logView.text=L(@"Import project failed"); return; }
+    if (![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { [self fileNotice:L(@"Import project failed")]; return; }
     NSURL *previous=self.projectURL; NSMutableDictionary *oldSources=self.projectSources; NSDictionary *oldSettings=self.projectSettings; NSString *oldFile=self.currentFile;
     self.buildIssues=nil;
     self.projectURL=folder; self.projectSources=[project[@"sources"] mutableCopy]; self.projectSettings=project[@"settings"]; self.currentFile=@"main.m";

@@ -722,3 +722,39 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
+
+// Snapshot only importable files while the selected folder's security scope is open.
+extern BOOL WriteProjectZIP(NSURL *,NSDictionary<NSString *,NSData *> *,NSError **);
+BOOL ArchiveProjectFolder(NSURL *folder,NSURL *archive,NSString **reason){
+    NSString *root=RealPath(folder.path);
+    if(!root || [folder.pathExtension isEqual:@"xcodeproj"])
+        return Fail(reason,@"Выберите родительскую папку с .xcodeproj и исходниками.");
+    __block NSError *issue=nil;
+    NSArray *keys=@[NSURLIsSymbolicLinkKey,NSURLIsRegularFileKey,NSURLFileSizeKey];
+    NSDirectoryEnumerator *scan=[NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:^BOOL(NSURL *file,NSError *error){issue=error;return NO;}];
+    NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+    NSUInteger total=0,count=0;
+    for(NSURL *file in scan){
+        if(++count>20000)return Fail(reason,@"Выберите папку одного проекта.");
+        NSDictionary *meta=[file resourceValuesForKeys:keys error:nullptr];
+        if(!meta || [meta[NSURLIsSymbolicLinkKey] boolValue])return Fail(reason,@"Недоступный файл или символическая ссылка.");
+        if(![meta[NSURLIsRegularFileKey] boolValue]){
+            if([@[@"DerivedData",@"build",@"xcuserdata"] containsObject:file.lastPathComponent])[scan skipDescendants];
+            continue;
+        }
+        if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
+           ![file.lastPathComponent isEqual:@"project.json"])continue;
+        NSString *path=RealPath(file.path);
+        if(!path || !Inside(path,root) || path.length<=root.length+1)return Fail(reason,@"Invalid project path.");
+        NSString *relative=[path substringFromIndex:root.length+1];
+        if(!SafePath(relative) || entries.count>=120 || !meta[NSURLFileSizeKey] || [meta[NSURLFileSizeKey] unsignedLongLongValue]>4*1024*1024)
+            return Fail(reason,@"Лимит папки — 120 файлов, до 4 МБ на файл.");
+        NSData *data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nullptr];
+        if(!data || (total+=data.length)>31*1024*1024)return Fail(reason,@"Файл недоступен или папка превышает 31 МБ.");
+        entries[relative]=data;
+    }
+    if(issue || !entries.count)return Fail(reason,issue.localizedDescription ?: @"В папке нет исходников.");
+    NSError *error=nil;
+    if(!WriteProjectZIP(archive,entries,&error))return Fail(reason,error.localizedDescription ?: @"Cannot stage project.");
+    return YES;
+}
