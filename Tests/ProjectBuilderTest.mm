@@ -76,6 +76,17 @@ int main(int argc,char **argv) {
         NSDictionary *pkg=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"modules.zip"],&reason);
         if([pkg[@"modules"] count]!=2 || ![pkg[@"modules"][@"Second"][@"B.swift"] isEqual:@"import First"])return 60;
         if(![pkg[@"assets"][@"First"][@"en.lproj/Localizable.strings"] isEqual:@"aGk="])return 63;
+        NSDictionary *tree=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"LocalTree.zip"],&reason);
+        if([tree[@"modules"] count]!=3 || !tree[@"remote"][@"LiveAnswer"])return 85;
+        NSData *release=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"DynamicTest.zip"]];
+        NSDictionary *live=PMResolve(tree,^NSData *(NSString *url,NSUInteger limit){return release;},&reason);
+        if(!live || PMResolve(tree,^NSData *(NSString *url,NSUInteger limit){return [NSData data];},&reason))return 86;
+        NSDictionary *liveSettings=@{@"swiftPackages":live[@"modules"],@"swiftExtras":live[@"extras"]};
+        NSMutableDictionary *embedded=[NSMutableDictionary dictionary];
+        if(!PMExtrasValid(liveSettings) || !PMEmbedFrameworks(embedded,liveSettings) || embedded.count!=3)return 87;
+        if(!PMStageBinary(live[@"extras"][@"LiveAnswer"],@"LiveAnswer",dir,[NSMutableArray array]))return 88;
+        if(!WriteProjectZIP([dir URLByAppendingPathComponent:@"Embedded.zip"],embedded,nullptr))return 89;
+        reason=nil;
         NSDictionary *tools=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"ToolsTest.zip"],&reason);
         if(!tools || [tools[@"needs"] count] || ![tools[@"extras"][@"Library"][@"macros"][@"answer"] isEqual:@"42"] ||
            ![tools[@"modules"][@"Library"][@"Generated.swift"] containsString:@"#answer()"])return 84;

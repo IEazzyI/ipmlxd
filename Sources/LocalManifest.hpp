@@ -10,7 +10,7 @@ namespace localpm {
 using std::string;
 using Words = std::vector<string>;
 struct Target {
-    string name,path;
+    string name,path,url,checksum;
     bool binary=false;
     Words defines,plugins;
     Words exclude,sources;
@@ -297,11 +297,23 @@ struct Reader {
         return stack.empty() && pos>start;
     }
     Needs needs;
+    Words local;
     std::map<string,string> tools,macroHosts;
     bool dependencies(){
         if(!take("["))return false;
         while(!take("]")){
-            if(!take(".") || !take("package") || !take("(") || !take("url") || !take(":") || pos>=w.size())return false;
+            if(!take(".") || !take("package") || !take("("))return false;
+            if(take("name")){
+                string alias;if(!take(":") || !literal(alias) || !take(","))return false;
+            }
+            if(take("path")){
+                string dir;
+                if(!take(":") || !literal(dir) || !take(")"))return false;
+                local.push_back(dir);
+                if(!take(","))return take("]");
+                continue;
+            }
+            if(!take("url") || !take(":") || pos>=w.size())return false;
             string url=w[pos++],prefix="\"https://github.com/";
             bool gitlab=url.find("\"https://gitlab.com/")==0;
             if(gitlab)prefix="\"https://gitlab.com/";
@@ -374,13 +386,27 @@ struct Reader {
                         Target item;
                         item.binary=take("binaryTarget");
                         if((!item.binary && !take("target")) || !take("(") || !args(&item,out) || item.name.empty())return false;
-                        if(item.binary && (item.path.empty() || !item.defines.empty()))return false;
+                        if(item.binary){
+                            if(item.path.empty()==item.url.empty() || !item.defines.empty() || !item.plugins.empty())return false;
+                            if(item.url.empty()!=item.checksum.empty())return false;
+                        }
                         if(item.path.empty())item.path="Sources/"+item.name;
                         out.push_back(item);
                     }
                     if(!take(",")){if(!take("]"))return false;break;}
                 }
             }else if(t && key=="name"){if(!literal(t->name))return false;}
+            else if(t && t->binary && key=="url"){
+                if(pos>=w.size() || w[pos][0]!='"')return false;
+                auto url=w[pos++];url=url.substr(1,url.size()-2);
+                if(url.size()>1024 || (url.find("https://github.com/")!=0 && url.find("https://gitlab.com/")!=0) ||
+                   url.size()<5 || url.substr(url.size()-4)!=".zip" || url.find("..")!=string::npos ||
+                   url.find_first_of(" ?#@")!=string::npos)return false;
+                t->url=url;
+            }
+            else if(t && t->binary && key=="checksum"){
+                if(!literal(t->checksum) || t->checksum.size()!=64 || t->checksum.find_first_not_of("0123456789abcdef")!=string::npos)return false;
+            }
             else if(t && key=="plugins"){
                 if(!take("["))return false;
                 while(!take("]")){

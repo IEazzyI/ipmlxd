@@ -14,15 +14,15 @@ class DeviceFixtures(unittest.TestCase):
     def test_step_coverage(self):
         groups = re.findall(r'@\[@"([0-9.]+)",@\[([^\]]+)\]\]', CODE)
         steps = [name for _,items in groups for name in re.findall(r'@"([^"]+)"',items)]
-        self.assertEqual(len(steps),29)
+        self.assertEqual(len(steps),31)
         self.assertEqual(len(set(steps)),len(steps))
         for step in steps:
             self.assertIn('[name isEqual:@"'+step+'"]',CODE)
         self.assertEqual(steps[steps.index('Signing')-1],'UIKit IPA')
         self.assertEqual([v for v,_ in groups[:5]],['0','0.1.0','0.2.0','0.3.0','0.4.0'])
         early = [name for _,items in groups[:5] for name in re.findall(r'@"([^"]+)"',items)]
-        self.assertEqual(len(early),23)
-        self.assertEqual(early[-12:],['Swift','SwiftUI compile','Swift cycle','Swift modules','Swift resources','Swift mixed','Swift main.swift','Swift versions','Swift lockfile','Static XCFramework','Swift macro and plugin','Swift large package'])
+        self.assertEqual(len(early),25)
+        self.assertEqual(early[-14:],['Swift','SwiftUI compile','Swift cycle','Swift modules','Swift resources','Swift mixed','Swift main.swift','Swift versions','Swift lockfile','Static XCFramework','Swift macro and plugin','Swift large package','Dynamic XCFramework','Binary checksum'])
         self.assertFalse(set(early) & {'Signing','UIKit IPA','SwiftUI IPA','UIKit','SwiftUI','Project ZIP'})
         self.assertIn('if(!self.fullSuite && [group[0] isEqual:@"0.4.0"])break;',CODE)
 

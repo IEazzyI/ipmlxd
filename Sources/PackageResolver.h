@@ -1,4 +1,13 @@
 #pragma once
+#import <CommonCrypto/CommonDigest.h>
+extern NSDictionary *ReadBinaryZIP(NSData *,NSString *,NSString **);
+static NSString *PMDigest(NSData *data){
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes,(CC_LONG)data.length,hash);
+    NSMutableString *hex=[NSMutableString string];
+    for(unsigned char byte:hash)[hex appendFormat:@"%02x",byte];
+    return hex;
+}
 #include "LocalVersions.hpp"
 
 // Called only on a background queue. Download to disk before reading a bounded response.
@@ -41,12 +50,26 @@ static BOOL PMNeeds(NSDictionary *pkg,localpm::Needs &out){
 static NSString *PMURL(NSString *key){
     return [key hasPrefix:@"gitlab.com:"]?[@"https://gitlab.com/" stringByAppendingString:[key substringFromIndex:11]]:[@"https://github.com/" stringByAppendingString:key];
 }
+static NSDictionary *PMLock(NSData *data){
+    id json=[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+    if(![json isKindOfClass:NSDictionary.class])return nil;
+    if([json[@"version"] isEqual:@1]){
+        if(![json[@"object"] isKindOfClass:NSDictionary.class] || ![json[@"object"][@"pins"] isKindOfClass:NSArray.class])return nil;
+        NSMutableArray *pins=[NSMutableArray array];
+        for(id pin in json[@"object"][@"pins"]){
+            if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"repositoryURL"]) || ![pin[@"state"] isKindOfClass:NSDictionary.class])return nil;
+            [pins addObject:@{@"location":pin[@"repositoryURL"],@"state":pin[@"state"]}];
+        }
+        return @{@"version":@2,@"pins":pins};
+    }
+    return [@[@2,@3] containsObject:json[@"version"]] && [json[@"pins"] isKindOfClass:NSArray.class]?json:nil;
+}
 static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NSUInteger),NSString **error){
     NSMutableDictionary *cache=[NSMutableDictionary dictionary],*locks=[NSMutableDictionary dictionary];
     if(root[@"lock"]){
-        id json=[NSJSONSerialization JSONObjectWithData:root[@"lock"] options:0 error:nullptr];
+        id json=PMLock(root[@"lock"]);
         if(![json isKindOfClass:NSDictionary.class] || ![@[@2,@3] containsObject:json[@"version"]] || ![json[@"pins"] isKindOfClass:NSArray.class]){
-            *error=@"Package.resolved — требуется формат v2 или v3";return nil;
+            *error=@"Package.resolved — требуется формат v1, v2 или v3";return nil;
         }
         for(id pin in json[@"pins"]){
             if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"]) || ![pin[@"state"] isKindOfClass:NSDictionary.class] ||
@@ -142,6 +165,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
     }
     NSMutableDictionary *modules=[root[@"modules"] mutableCopy],*assets=[root[@"assets"] mutableCopy];
     NSMutableDictionary *extras=[root[@"extras"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *remote=[root[@"remote"] mutableCopy] ?: [NSMutableDictionary dictionary];
     NSMutableArray *versions=[NSMutableArray array];
     NSMutableArray *pins=[NSMutableArray array],*owned=[NSMutableArray array];
     NSMutableSet *identities=[NSMutableSet set];
@@ -159,9 +183,23 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             if(modules[module]){*error=[NSString stringWithFormat:@"Повтор модуля %@",module];return nil;}
             modules[module]=pkg[@"modules"][module];[owned addObject:module];
         }
+        if(pkg[@"remote"])[remote addEntriesFromDictionary:pkg[@"remote"]];
         if(pkg[@"extras"])[extras addEntriesFromDictionary:pkg[@"extras"]];
         [assets addEntriesFromDictionary:pkg[@"assets"]];
         [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),@(entry.second.tag.c_str())]];
+    }
+    for(NSString *module in remote){
+        NSArray *spec=remote[module];
+        NSString *url=spec[0];
+        if(![url hasPrefix:@"https://github.com/"] && ![url hasPrefix:@"https://gitlab.com/"]){*error=@"Invalid binary source";return nil;}
+        NSData *bytes=get(url,64*1024*1024);
+        if(!bytes.length || ![PMDigest(bytes) isEqual:spec[1]]){
+            *error=[NSString stringWithFormat:@"%@ — %@",module,bytes.length?@"SHA-256 mismatch":@"Download failed"];return nil;
+        }
+        NSString *failure=nil;
+        NSDictionary *slice=ReadBinaryZIP(bytes,module,&failure);
+        if(!slice){*error=failure ?: @"Invalid XCFramework ZIP";return nil;}
+        extras[module]=slice;
     }
     return @{@"modules":modules,@"assets":assets,@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
 }

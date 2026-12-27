@@ -65,6 +65,18 @@ printf '%s\n' 'import Answer' 'print(ipm_answer())' > "$TMP/client.swift"
 xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     -target arm64-apple-ios17.0 -I "$TMP/Answer" "$TMP/client.swift" "$TMP/Answer.a" -o "$TMP/ios-client"
 xcrun lipo "$TMP/ios-client" -verify_arch arm64
+printf '%s\n' 'import LiveAnswer' 'print(ipm_answer())' > "$TMP/dynamic.swift"
+xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -target arm64-apple-ios17.0 -I "$TMP/LiveAnswer" "$TMP/dynamic.swift" "$TMP/LiveAnswer.dylib" \
+    -Xlinker -rpath -Xlinker '@executable_path/Frameworks' -o "$TMP/dynamic-client"
+xcrun otool -L "$TMP/dynamic-client" | grep '@rpath/LiveAnswer.framework/LiveAnswer'
+python3 - "$TMP/Embedded.zip" <<'CHECK'
+import zipfile,sys
+with zipfile.ZipFile(sys.argv[1]) as z:
+    prefix="Payload/Demo.app/Frameworks/LiveAnswer.framework/"
+    assert set(z.namelist())=={prefix+x for x in ["LiveAnswer","Info.plist","en.lproj/Test.strings"]}
+    assert z.getinfo(prefix+"LiveAnswer").external_attr>>16 & 0o111
+CHECK
 python3 - "$TMP" <<'PY'
 import sys, zipfile, plistlib, pathlib, json, base64
 root=pathlib.Path(sys.argv[1])

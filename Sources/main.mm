@@ -264,11 +264,11 @@ static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL
     if(!PMExtrasValid(settings))return @"FAIL: Invalid module metadata.";
     for(NSString *name in order){
         NSDictionary *extra=settings[@"swiftExtras"][name];
-        if(extra[@"archive"] && !PMStageBinary(extra,name,modules,checkOnly?nil:objects))return @"FAIL: Cannot prepare static XCFramework.";
+        if(extra[@"archive"] && !PMStageBinary(extra,name,modules,checkOnly?nil:objects))return @"FAIL: Cannot prepare XCFramework.";
     }
     for(NSString *name in order){
         if([fm fileExistsAtPath:[sdk.path stringByAppendingPathComponent:[NSString stringWithFormat:@"usr/lib/swift/%@.swiftmodule",name]]] || [fm fileExistsAtPath:[sdk.path stringByAppendingPathComponent:[NSString stringWithFormat:@"System/Library/Frameworks/%@.framework",name]]])return @"FAIL: Package name conflicts with SDK module.";
-        if(settings[@"swiftExtras"][name][@"archive"]){[log appendFormat:@"\nStatic XCFramework %@ (iOS arm64)\n",name];continue;}
+        if(settings[@"swiftExtras"][name][@"archive"]){[log appendFormat:@"\n%@ XCFramework %@ (iOS arm64)\n",settings[@"swiftExtras"][name][@"frameworkFiles"]?@"Dynamic":@"Static",name];continue;}
         NSURL *work=[root URLByAppendingPathComponent:name isDirectory:YES];
         if(![fm createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:nullptr])return @"FAIL: Cannot stage package.";
         NSString *one=CompileSwiftSources(packages[name],work,sdk,checkOnly,settings,name,modules,YES);
@@ -3623,7 +3623,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 NSURL *sourceDir=[dir URLByAppendingPathComponent:@"SwiftSources"];
                 for(NSString *name in sources)if(SwiftNativeUnit(name))[files addObject:[sourceDir URLByAppendingPathComponent:SwiftNativeObject(name)]];
                 for(NSString *name in [settings[@"swiftPackages"] allKeys]){
-                    NSURL *obj=[dir URLByAppendingPathComponent:[NSString stringWithFormat:settings[@"swiftExtras"][name][@"archive"]?@"SwiftPackagesBuild/Modules/%@.a":@"SwiftPackagesBuild/%@/output-swift.o",name]];
+                    NSURL *obj=[dir URLByAppendingPathComponent:[NSString stringWithFormat:settings[@"swiftExtras"][name][@"frameworkFiles"]?@"SwiftPackagesBuild/Modules/%@.dylib":settings[@"swiftExtras"][name][@"archive"]?@"SwiftPackagesBuild/Modules/%@.a":@"SwiftPackagesBuild/%@/output-swift.o",name]];
                     if([NSFileManager.defaultManager fileExistsAtPath:obj.path])[files addObject:obj];
                 }
             }
@@ -5007,7 +5007,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     BOOL access=[url startAccessingSecurityScopedResource];NSString *error=nil;NSDictionary *package=ReadSwiftPackageZIP(url,&error);if(access)[url stopAccessingSecurityScopedResource];
     if(!package){[self fileNotice:error ?: L(@"Invalid or duplicate file")];return;}
-    if(![package[@"needs"] count]){[self installResolvedPackage:package];return;}
+    if(![package[@"needs"] count] && ![package[@"remote"] count]){[self installResolvedPackage:package];return;}
     [self resolvePackage:package updating:NO];
 }
 - (void)resolvePackage:(NSDictionary *)input updating:(BOOL)updating {
@@ -5018,7 +5018,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSMutableDictionary *pins=[NSMutableDictionary dictionary];
         for(NSDictionary *pin in prior[@"resolved"][@"pins"])pins[pin[@"location"]]=pin;
         if(input[@"lock"]){
-            id lock=[NSJSONSerialization JSONObjectWithData:input[@"lock"] options:0 error:nullptr];
+            id lock=PMLock(input[@"lock"]);
             if(![lock isKindOfClass:NSDictionary.class] || ![lock[@"pins"] isKindOfClass:NSArray.class] || ![@[@2,@3] containsObject:lock[@"version"]]){[self fileNotice:@"Invalid Package.resolved"];return;}
             for(id pin in lock[@"pins"]){
                 if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"])){[self fileNotice:@"Invalid Package.resolved"];return;}
@@ -5029,8 +5029,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     NSString *key=[self swiftSettingsKey];
     NSMutableArray *lines=[NSMutableArray array];
+    for(NSString *name in package[@"remote"])[lines addObject:package[@"remote"][name][0]];
     for(NSArray *row in package[@"needs"])[lines addObject:[row componentsJoinedByString:@" "]];
-    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:(updating?AIText(@"Обновить без фиксации версий?",@"Re-resolve unlocked versions?"):AIText(@"Загрузить зависимости?",@"Download dependencies?")) message:[NSString stringWithFormat:@"%@\n\n%@",[lines componentsJoinedByString:@"\n"],AIText(@"Включая вложенные библиотеки GitHub и GitLab.com. После импорта сборка работает без сети.",@"Includes GitHub and GitLab.com dependencies. Builds work offline after import.")] preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *prompt=[UIAlertController alertControllerWithTitle:(updating?AIText(@"Обновить без фиксации версий?",@"Re-resolve unlocked versions?"):AIText(@"Загрузить зависимости?",@"Download dependencies?")) message:[NSString stringWithFormat:@"%@\n\n%@",[lines componentsJoinedByString:@"\n"],AIText(@"Включая вложенные библиотеки и бинарные архивы GitHub и GitLab.com. После импорта сборка работает без сети.",@"Includes nested dependencies and binaries from GitHub and GitLab.com. Builds work offline after import.")] preferredStyle:UIAlertControllerStyleAlert];
     [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [prompt addAction:[UIAlertAction actionWithTitle:AIText(@"Загрузить",@"Download") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self setSDKBusy:YES];
@@ -5104,7 +5105,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftPackages {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. Статические XCFramework для iOS arm64. Связи определяются по import. GitHub и GitLab.com. Удаление управляемого модуля отключает обновление группы.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Static iOS arm64 XCFrameworks. Dependencies inferred from imports. GitHub and GitLab.com. Removing a managed module detaches its group.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"Сборка на iPhone. ZIP с Package.swift. Поддерживаются .target, path, sources и exclude. Статические и динамические XCFramework для iOS arm64. Связи определяются по import. GitHub и GitLab.com. Удаление управляемого модуля отключает обновление группы.",@"On-device build. Package.swift ZIP with .target, path, sources and exclude. Static and dynamic iOS arm64 XCFrameworks. Dependencies inferred from imports. GitHub and GitLab.com. Removing a managed module detaches its group.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Пакет из GitHub",@"Package from GitHub") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImportPackage:YES];}]];
     NSDictionary *graph=PMGraph([self swiftSettings]);

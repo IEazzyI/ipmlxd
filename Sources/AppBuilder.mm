@@ -58,7 +58,10 @@ BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSE
         U32(central, crc); U32(central, size); U32(central, size);
         U16(central, (uint16_t)path.length); U16(central, 0); U16(central, 0);
         U16(central, 0); U16(central, 0);
-        U32(central, (uint32_t)([name isEqualToString:@"Payload/Demo.app/Demo"] ? 0100755 : 0100644) << 16);
+        BOOL executable=[name isEqual:@"Payload/Demo.app/Demo"] ||
+            ([name hasPrefix:@"Payload/Demo.app/Frameworks/"] && name.pathComponents.count==5 &&
+             [name.stringByDeletingLastPathComponent.lastPathComponent isEqual:[name.lastPathComponent stringByAppendingString:@".framework"]]);
+        U32(central, (uint32_t)(executable ? 0100755 : 0100644) << 16);
         U32(central, offset); [central appendData:path];
     }
     uint32_t offset = (uint32_t)zip.length, size = (uint32_t)central.length;
@@ -93,7 +96,7 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
         if (!data) return NO;
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
-    if(!PackageAssetsValid(settings))return NO;
+    if(!PackageAssetsValid(settings) || !PMExtrasValid(settings) || !PMEmbedFrameworks(entries,settings))return NO;
     for(NSString *module in settings[@"swiftAssets"]){
         NSString *prefix=[NSString stringWithFormat:@"Payload/Demo.app/%@.bundle/",module];
         NSDictionary *info=@{@"CFBundleIdentifier":[@"dev.ipmlxd.assets." stringByAppendingString:[module stringByReplacingOccurrencesOfString:@"_" withString:@"-"]],

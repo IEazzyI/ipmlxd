@@ -67,3 +67,36 @@ import PackagePlugin
     z.writestr("Templates/Value.txt", "public func generated() -> Int { #answer() }")
     z.writestr("Sources/Library/Macro.swift", '@freestanding(expression) public macro answer() -> Int = #externalMacro(module: "Host", type: "AnswerMacro")')
 PYTHON
+# A real iPhone dylib and an offline release archive for the device tests.
+xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -dynamiclib "$temp/answer.o" \
+    -install_name '@rpath/LiveAnswer.framework/LiveAnswer' -o "$temp/LiveAnswer"
+python3 - "$temp/LiveAnswer" "$1" <<'PY'
+import hashlib,pathlib,plistlib,sys,zipfile
+out=pathlib.Path(sys.argv[2]).parent
+xc='LiveAnswer.xcframework/'
+fw=xc+'ios-arm64/LiveAnswer.framework/'
+with zipfile.ZipFile(out/'DynamicTest.zip','w') as z:
+    entry=dict(LibraryIdentifier='ios-arm64',SupportedPlatform='ios',SupportedArchitectures=['arm64'],LibraryPath='LiveAnswer.framework')
+    z.writestr(xc+'Info.plist',plistlib.dumps(dict(XCFrameworkFormatVersion='1.0',AvailableLibraries=[entry])))
+    z.writestr(fw+'Info.plist',plistlib.dumps(dict(CFBundleName='LiveAnswer',CFBundleExecutable='LiveAnswer',CFBundleIdentifier='dev.ipmlxd.LiveAnswer',CFBundlePackageType='FMWK',CFBundleVersion='1',CFBundleShortVersionString='1.0',MinimumOSVersion='17.0')))
+    z.write(sys.argv[1],fw+'LiveAnswer')
+    z.writestr(fw+'Headers/LiveAnswer.h','int ipm_answer(void);')
+    z.writestr(fw+'en.lproj/Test.strings','"live" = "ok";')
+    z.writestr(fw+'_CodeSignature/CodeResources','stale')
+digest=hashlib.sha256((out/'DynamicTest.zip').read_bytes()).hexdigest()
+with zipfile.ZipFile(out/'LocalTree.zip','w') as z:
+    z.writestr('Package.swift','''// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(name: "Client", dependencies: [.package(path: "Vendor/Bridge")],
+  targets: [.target(name: "Client", dependencies: [.product(name: "Bridge", package: "Bridge")])])
+''')
+    z.writestr('Sources/Client/Client.swift','import Bridge\npublic func readAnswer() -> Int32 { liveAnswer() }')
+    z.writestr('Vendor/Bridge/Package.swift','''// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(name: "Bridge",products: [.library(name: "Bridge",targets: ["Bridge"])], targets: [
+.binaryTarget(name: "LiveAnswer", url: "https://github.com/example/fixture/releases/download/1.0/LiveAnswer.zip", checksum: "%s"),
+.target(name: "Bridge", dependencies: ["LiveAnswer"])])
+'''%digest)
+    z.writestr('Vendor/Bridge/Sources/Bridge/Bridge.swift','import LiveAnswer\npublic func liveAnswer() -> Int32 { ipm_answer() }')
+    z.writestr('Examples/Package.swift','// ignore unreferenced example')
+PY

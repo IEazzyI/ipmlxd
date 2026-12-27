@@ -72,7 +72,12 @@ static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, N
     const char *libraries[] = {"-F", frameworks.fileSystemRepresentation, "-L", libs.fileSystemRepresentation,
         "-framework", "UIKit", "-framework", "Foundation", "-lobjc", "-lSystem"};
     llvm::SmallVector<const char *, 32> allArgs(std::begin(args), std::end(args));
-    for (NSURL *object in objects) allArgs.push_back(object.fileSystemRepresentation);
+    bool embedded=false;
+    for (NSURL *object in objects){
+        if([object.pathExtension isEqual:@"dylib"])embedded=true;
+        allArgs.push_back(object.fileSystemRepresentation);
+    }
+    if(embedded){allArgs.push_back("-rpath");allArgs.push_back("@executable_path/Frameworks");}
     // Resolve availability checks and other compiler-generated references on demand.
     NSString *builtins=[NSBundle.mainBundle pathForResource:@"libclang_rt.ios" ofType:@"a" inDirectory:@"ClangResources"];
     if(builtins.length)allArgs.push_back(builtins.fileSystemRepresentation);

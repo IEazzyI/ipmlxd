@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions",@"Swift lockfile",@"Static XCFramework",@"Swift macro and plugin",@"Swift large package"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift",@"Swift versions",@"Swift lockfile",@"Static XCFramework",@"Swift macro and plugin",@"Swift large package",@"Dynamic XCFramework",@"Binary checksum"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -236,6 +236,41 @@ static NSArray *DTStages(void){
         NSURL *signedIPA=[dir URLByAppendingPathComponent:@"signed.ipa"];
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
+    }
+    if([name isEqual:@"Dynamic XCFramework"] || [name isEqual:@"Binary checksum"]){
+        NSURL *url=[NSBundle.mainBundle URLForResource:@"LocalTree" withExtension:@"zip"];
+        NSURL *binary=[NSBundle.mainBundle URLForResource:@"DynamicTest" withExtension:@"zip"];
+        if(!url || !binary)return DTCheck(NO,@"Missing dynamic fixtures");
+        NSDictionary *tree=ReadSwiftPackageZIP(url,&reason);
+        if([tree[@"modules"] count]!=3 || !tree[@"remote"][@"LiveAnswer"])return DTCheck(NO,reason ?: @"Local dependency graph");
+        NSData *bytes=[NSData dataWithContentsOfURL:binary];
+        if([name isEqual:@"Binary checksum"]){
+            NSMutableData *changed=[bytes mutableCopy];[changed appendBytes:"x" length:1];
+            NSDictionary *bad=PMResolve(tree,^NSData *(NSString *path,NSUInteger limit){return changed;},&reason);
+            return DTCheck(!bad && [reason containsString:@"SHA-256"],@"Modified release was not rejected by checksum");
+        }
+        if(!SwiftCompilerPresent() || !SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift compiler or SDK";
+        NSDictionary *live=PMResolve(tree,^NSData *(NSString *path,NSUInteger limit){return bytes;},&reason);
+        if(!live)return DTCheck(NO,reason ?: @"Binary ZIP");
+        NSMutableDictionary *options=[self.settings mutableCopy];
+        options[@"swiftPackages"]=live[@"modules"];options[@"swiftExtras"]=live[@"extras"];
+        NSURL *work=[dir URLByAppendingPathComponent:@"DynamicBuild" isDirectory:YES];
+        if(![fm createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:nullptr])return DTCheck(NO,@"Build directory");
+        NSString *log=BuildSwiftWorkspace(@{@"main.swift":@"import Client\nprint(readAnswer())"},options,work,self.swiftSDK,YES);
+        if(![log hasPrefix:@"PASS:"])return log;
+        NSURL *check=[work URLByAppendingPathComponent:@"Check" isDirectory:YES];
+        if(![fm createDirectoryAtURL:check withIntermediateDirectories:YES attributes:nil error:nullptr] ||
+           !ExtractGeneratedIPA([work URLByAppendingPathComponent:@"Demo-unsigned.ipa"],check,&reason))return DTCheck(NO,reason ?: @"Dynamic IPA");
+        NSURL *folder=[check URLByAppendingPathComponent:@"Payload/Demo.app/Frameworks/LiveAnswer.framework"];
+        NSData *exe=[NSData dataWithContentsOfURL:[check URLByAppendingPathComponent:@"Payload/Demo.app/Demo"]];
+        NSData *idBytes=[@"@rpath/LiveAnswer.framework/LiveAnswer" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *pathBytes=[@"@executable_path/Frameworks" dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL valid=exe.length && [exe rangeOfData:idBytes options:0 range:NSMakeRange(0,exe.length)].location!=NSNotFound &&
+            [exe rangeOfData:pathBytes options:0 range:NSMakeRange(0,exe.length)].location!=NSNotFound &&
+            DTMach([folder URLByAppendingPathComponent:@"LiveAnswer"],MH_DYLIB) &&
+            [fm fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"en.lproj/Test.strings"]] &&
+            ![fm fileExistsAtPath:[folder.path stringByAppendingPathComponent:@"_CodeSignature"]];
+        return DTCheck(valid,@"Embedded framework, resources or load paths invalid");
     }
     if([name isEqual:@"Swift large package"]){
         NSMutableDictionary *entries=[NSMutableDictionary dictionary];

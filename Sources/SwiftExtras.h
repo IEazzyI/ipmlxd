@@ -1,12 +1,50 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #include <string.h>
+#include "AppleSlice.hpp"
 static BOOL PMComponent(id name){
     return [name isKindOfClass:NSString.class] && [name length]<=180 &&
         [name rangeOfString:@"\\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\\z" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
 static BOOL PMArchive(NSData *data){
     return data.length>68 && !memcmp(data.bytes,"!<arch>\n",8);
+}
+static BOOL PMDynamicImage(NSData *bytes,NSString *module){
+    localpm::Image img{(const uint8_t *)bytes.bytes,bytes.length};
+    return img.iosFramework(module.UTF8String);
+}
+static BOOL PMResourcePath(NSString *path,NSString *module){
+    if(![path isKindOfClass:NSString.class] || path.length>800 || [path caseInsensitiveCompare:module]==NSOrderedSame)return NO;
+    for(NSString *part in [path componentsSeparatedByString:@"/"]){
+        if(!part.length || [part isEqual:@"."] || [part isEqual:@".."] ||
+           [part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound ||
+           [part containsString:@"\\"] || [part containsString:@":"] ||
+           [@[@"_codesignature",@"headers",@"privateheaders",@"modules"] containsObject:part.lowercaseString] ||
+           [@[@"dylib",@"framework",@"appex",@"app"] containsObject:part.pathExtension.lowercaseString])return NO;
+    }
+    return YES;
+}
+static BOOL PMFrameworkInfo(NSData *raw,NSString *module){
+    id plist=raw?[NSPropertyListSerialization propertyListWithData:raw options:NSPropertyListImmutable format:nullptr error:nullptr]:nil;
+    return [plist isKindOfClass:NSDictionary.class] && [plist[@"CFBundleExecutable"] isEqual:module] &&
+        [plist[@"CFBundlePackageType"] isEqual:@"FMWK"] && PMComponent(plist[@"CFBundleIdentifier"]);
+}
+static BOOL PMEmbedFrameworks(NSMutableDictionary *entries,NSDictionary *settings){
+    for(NSString *name in settings[@"swiftExtras"]){
+        NSDictionary *item=settings[@"swiftExtras"][name],*files=item[@"frameworkFiles"];
+        if(!files)continue;
+        NSString *root=[NSString stringWithFormat:@"Payload/Demo.app/Frameworks/%@.framework/",name];
+        NSData *binary=[[NSData alloc] initWithBase64EncodedString:item[@"archive"] options:0];
+        if(!PMDynamicImage(binary,name))return NO;
+        entries[[root stringByAppendingString:name]]=binary;
+        for(NSString *path in files){
+            NSData *bytes=[[NSData alloc] initWithBase64EncodedString:files[path] options:0];
+            if(!bytes || !PMResourcePath(path,name))return NO;
+            entries[[root stringByAppendingString:path]]=bytes;
+        }
+        if(!PMFrameworkInfo(entries[[root stringByAppendingString:@"Info.plist"]],name))return NO;
+    }
+    return YES;
 }
 static BOOL PMExtrasValid(NSDictionary *settings){
     id extras=settings[@"swiftExtras"];
@@ -25,6 +63,15 @@ static BOOL PMExtrasValid(NSDictionary *settings){
         NSArray *flags=item[@"defines"];
         if(flags && ![flags isKindOfClass:NSArray.class])return NO;
         for(NSString *flag in flags)if(!PMComponent(flag) || [flag rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+        if(item[@"frameworkFiles"]){
+            NSDictionary *files=item[@"frameworkFiles"];
+            if(![files isKindOfClass:NSDictionary.class] || !files[@"Info.plist"] || !item[@"archive"])return NO;
+            NSMutableSet *seen=[NSMutableSet set];
+            for(NSString *path in files){
+                if(!PMResourcePath(path,module) || ![files[path] isKindOfClass:NSString.class] || [seen containsObject:path.lowercaseString])return NO;
+                [seen addObject:path.lowercaseString];
+            }
+        }
         if(!item[@"archive"])continue;
         if(![item[@"archive"] isKindOfClass:NSString.class] || ![item[@"headers"] isKindOfClass:NSDictionary.class])return NO;
         if(![item[@"headers"] count] && ![item[@"swiftmodule"] isKindOfClass:NSString.class])return NO;
@@ -37,14 +84,14 @@ static BOOL PMExtrasValid(NSDictionary *settings){
     }
     return YES;
 }
-// Static thin iOS slices only. No downloaded code is loaded into the IDE.
+// Select the device slice before staging. No downloaded code is loaded into the IDE.
 static NSDictionary *PMReadBinary(NSURL *xc,NSString *module){
     if(![xc.pathExtension isEqual:@"xcframework"])return nil;
     NSDictionary *plist=[NSDictionary dictionaryWithContentsOfURL:[xc URLByAppendingPathComponent:@"Info.plist"]];
     if(![plist[@"AvailableLibraries"] isKindOfClass:NSArray.class])return nil;
     for(NSDictionary *row in plist[@"AvailableLibraries"]){
         if(![row isKindOfClass:NSDictionary.class] || ![row[@"SupportedPlatform"] isEqual:@"ios"] ||
-            row[@"SupportedPlatformVariant"] || ![row[@"SupportedArchitectures"] isEqual:@[@"arm64"]])continue;
+            row[@"SupportedPlatformVariant"] || ![row[@"SupportedArchitectures"] isKindOfClass:NSArray.class] || ![row[@"SupportedArchitectures"] containsObject:@"arm64"])continue;
         NSString *identifier=row[@"LibraryIdentifier"],*library=row[@"LibraryPath"];
         if(!PMComponent(identifier) || !PMComponent(library))return nil;
         NSURL *slice=[xc URLByAppendingPathComponent:identifier isDirectory:YES];
@@ -59,10 +106,31 @@ static NSDictionary *PMReadBinary(NSURL *xc,NSString *module){
             if(![library.pathExtension isEqual:@"a"] || !PMComponent(row[@"HeadersPath"]))return nil;
             headers=[slice URLByAppendingPathComponent:row[@"HeadersPath"] isDirectory:YES];
         }
-        NSData *ar=[NSData dataWithContentsOfURL:file];
-        if(!PMArchive(ar))return nil;
+        NSData *ar=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nullptr];
+        localpm::Image raw{(const uint8_t *)ar.bytes,ar.length};
+        auto arm=raw.arm64();
+        if(!arm.size)return nil;
+        if(arm.size!=raw.size)ar=[NSData dataWithBytes:arm.p length:arm.size];
+        BOOL dynamic=!PMArchive(ar);
+        if(dynamic && (![library.pathExtension isEqual:@"framework"] || !PMDynamicImage(ar,module)))return nil;
         NSMutableDictionary *includes=[NSMutableDictionary dictionary];
         NSMutableDictionary *entry=[@{@"archive":[ar base64EncodedStringWithOptions:0],@"headers":includes} mutableCopy];
+        if(dynamic){
+            NSURL *base=file.URLByDeletingLastPathComponent;
+            NSString *root=[base.path stringByAppendingString:@"/"];
+            NSMutableDictionary *files=[NSMutableDictionary dictionary];
+            for(NSURL *asset in [NSFileManager.defaultManager enumeratorAtURL:base includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+                NSNumber *regular=nil;
+                if(![asset getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue || ![asset.path hasPrefix:root])continue;
+                NSString *path=[asset.path substringFromIndex:root.length];
+                if([path isEqual:module] || [@[@"Headers",@"PrivateHeaders",@"Modules",@"_CodeSignature"] containsObject:path.pathComponents.firstObject])continue;
+                if(!PMResourcePath(path,module))return nil;
+                NSData *body=[NSData dataWithContentsOfURL:asset];if(!body)return nil;
+                files[path]=[body base64EncodedStringWithOptions:0];
+            }
+            if(!files[@"Info.plist"] || !PMFrameworkInfo([NSData dataWithContentsOfURL:[base URLByAppendingPathComponent:@"Info.plist"]],module))return nil;
+            entry[@"frameworkFiles"]=files;
+        }
         NSData *sm=swift?[NSData dataWithContentsOfURL:swift]:nil;
         if(sm.length)entry[@"swiftmodule"]=[sm base64EncodedStringWithOptions:0];
         NSString *prefix=[headers.path stringByAppendingString:@"/"];
@@ -79,8 +147,9 @@ static NSDictionary *PMReadBinary(NSURL *xc,NSString *module){
 }
 static BOOL PMStageBinary(NSDictionary *entry,NSString *name,NSURL *modules,NSMutableArray *objects){
     NSData *ar=[[NSData alloc] initWithBase64EncodedString:entry[@"archive"] options:0];
-    NSURL *archive=[modules URLByAppendingPathComponent:[name stringByAppendingString:@".a"]];
-    if(!PMArchive(ar) || ![ar writeToURL:archive atomically:YES])return NO;
+    BOOL dynamic=entry[@"frameworkFiles"]!=nil;
+    NSURL *archive=[modules URLByAppendingPathComponent:[name stringByAppendingString:dynamic?@".dylib":@".a"]];
+    if(!(dynamic?PMDynamicImage(ar,name):PMArchive(ar)) || ![ar writeToURL:archive atomically:YES])return NO;
     [objects addObject:archive];
     NSURL *folder=[modules URLByAppendingPathComponent:name isDirectory:YES];
     NSURL *headers=[folder URLByAppendingPathComponent:@"include" isDirectory:YES];

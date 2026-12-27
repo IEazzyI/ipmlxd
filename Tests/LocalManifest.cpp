@@ -1,3 +1,4 @@
+#include "../Sources/AppleSlice.hpp"
 #include "../Sources/LocalManifest.hpp"
 #include <cassert>
 using namespace localpm;
@@ -127,4 +128,23 @@ public struct AnswerMacro: ExpressionMacro {
     assert(!macro.expansion("struct AnswerMacro: ExpressionMacro { static func expansion() -> ExprSyntax { return foo() } }",value));
     assert(expandCalls(R"PM(#answer() + /* #answer() */ #answer() + "#answer()" // #answer())PM",{{"answer","42"}})==R"PM(42 + /* #answer() */ 42 + "#answer()" // #answer())PM");
     assert(expandCalls("let x = #other()",{{"answer","42"}})=="let x = #other()");
+    Reader local;items.clear();
+    assert(local.parse(R"(Package(dependencies:[.package(path:"Vendor/Lib")],targets:[.target(name:"Client")]))",items));
+    assert(local.local==Words{"Vendor/Lib"});
+    assert(!Reader().parse(R"(Package(dependencies:[.package(path:"../Outside")],targets:[.target(name:"Client")]))",items));
+    string binary=R"(Package(targets:[.binaryTarget(name:"Lib",url:"https://github.com/team/project/archive.zip",checksum:")"+string(64,'a')+"\")])";
+    items.clear();assert(Reader().parse(binary,items) && items[0].checksum.size()==64);
+    binary.replace(binary.find("https:"),6,"http:");assert(!Reader().parse(binary,items));
+    assert(!Reader().parse(R"(Package(targets:[.binaryTarget(name:"Lib",url:"https://github.com/team/project/archive.zip")]))",items));
+    std::vector<uint8_t> data(256);
+    auto put=[&](int i,unsigned x,bool big=false){for(int k=0;k<4;k++)data[i+(big?3-k:k)]=x>>(8*k);};
+    put(0,0xcafebabe,true);put(4,1,true);put(8,0x0100000c,true);put(16,64,true);put(20,192,true);
+    put(64,0xfeedfacf);put(68,0x0100000c);put(76,6);put(80,2);put(84,88);
+    put(96,0x32);put(100,24);put(104,2);put(120,13);put(124,64);put(128,24);
+    strcpy((char *)data.data()+144,"@rpath/Test.framework/Test");
+    Image fat{data.data(),data.size()};
+    assert(fat.arm64().iosFramework("Test") && !fat.arm64().iosFramework("Other"));
+    put(104,7);assert(!fat.arm64().iosFramework("Test"));
+    put(104,2);put(124,0xffffffff);assert(!fat.arm64().iosFramework("Test"));
+    put(20,0xffffffff,true);assert(!fat.arm64().size);
 }
