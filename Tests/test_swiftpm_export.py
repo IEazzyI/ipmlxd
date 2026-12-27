@@ -35,6 +35,14 @@ class Packages(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect(self.root,self.graph,self.desc.get)
 
+    def test_localization(self):
+        file=self.dep/'en.lproj'/'Localizable.strings'
+        file.parent.mkdir()
+        file.write_bytes(b'hello')
+        self.desc[self.dep]['targets'][0]['resources']=[dict(path=str(file))]
+        result=collect(self.root,self.graph,self.desc.get)
+        self.assertEqual(result['Sources/Base/en.lproj/Localizable.strings'],b'hello')
+
     def test_escape(self):
         self.desc[self.dep]['targets'][0]['sources']=['../../../A.swift']
         with self.assertRaises(ValueError):

@@ -1,0 +1,85 @@
+name: SwiftPM native build
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/swiftpm-native.yml'
+      - 'Scripts/swiftpm_native.py'
+      - 'Tests/Fixtures/**'
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Trusted public owner/repository
+        type: string
+        required: true
+        default: IEazzyI/ipmlxd
+      ref:
+        description: Branch, tag or commit
+        type: string
+        default: main
+        required: true
+      project:
+        description: Package directory, .xcodeproj or .xcworkspace
+        type: string
+        required: true
+        default: Tests/Fixtures/Library
+      scheme:
+        description: Xcode scheme or one library product for a generated app
+        type: string
+        required: true
+        default: LocalExample
+      mode:
+        description: Build target
+        type: choice
+        options: [ios-app, ios-scheme, macos-test]
+        default: ios-app
+      app:
+        description: For ios-app, folder with exported ipmlxd sources or a ZIP in the same repo
+        type: string
+        default: Tests/Fixtures/Phone
+      trusted_extensions:
+        description: Allow reviewed Swift macros and build plugins on this isolated runner
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || github.sha }}
+          path: external
+          persist-credentials: false
+      - name: Install project generator
+        if: github.event_name == 'push' || inputs.mode == 'ios-app'
+        run: command -v xcodegen || brew install xcodegen
+      - name: Test the bundled Swift package
+        if: github.event_name == 'push'
+        run: swift test --package-path Tests/Fixtures/Library
+      - name: Build with Apple tools
+        env:
+          PROJECT: ${{ inputs.project || 'Tests/Fixtures/Library' }}
+          SCHEME: ${{ inputs.scheme || 'LocalExample' }}
+          MODE: ${{ inputs.mode || 'ios-app' }}
+          APP: ${{ inputs.app || 'Tests/Fixtures/Phone' }}
+          TRUSTED_EXTENSIONS: ${{ inputs.trusted_extensions }}
+        run: python3 Scripts/swiftpm_native.py
+      - name: Check the example IPA and localized asset
+        if: github.event_name == 'push'
+        run: |
+          unzip -t native-output/Demo-unsigned.ipa
+          unzip -Z1 native-output/Demo-unsigned.ipa > products.txt
+          grep -E '^Payload/Demo.app/.*[.]bundle/en.lproj/Localizable.strings$' products.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-swiftpm
+          path: native-output/
+          retention-days: 1

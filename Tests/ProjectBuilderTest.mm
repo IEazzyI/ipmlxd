@@ -73,6 +73,13 @@ int main(int argc,char **argv) {
         NSString *reason=nil;
         NSDictionary *pkg=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"modules.zip"],&reason);
         if([pkg[@"modules"] count]!=2 || ![pkg[@"modules"][@"Second"][@"B.swift"] isEqual:@"import First"])return 60;
+        if(![pkg[@"assets"][@"First"][@"en.lproj/Localizable.strings"] isEqual:@"aGk="])return 63;
+        NSMutableDictionary *assetSettings=[DefaultProjectSettings() mutableCopy];
+        assetSettings[@"swiftPackages"]=pkg[@"modules"];
+        assetSettings[@"swiftAssets"]=pkg[@"assets"];
+        if(!ProjectSettingsValid(assetSettings))return 64;
+        assetSettings[@"swiftAssets"]=@{@"First":@{@"../escape.txt":@"aGk="}};
+        if(ProjectSettingsValid(assetSettings))return 65;
         if(ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"bad-module.zip"],&reason))return 61;
         NSDictionary *mixed=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"mixed.zip"],&reason);
         if([mixed[@"sources"] count]!=5 || !mixed[@"sources"][@"Bridge.mm"] || !mixed[@"sources"][@"Bridge.hpp"])return 62;

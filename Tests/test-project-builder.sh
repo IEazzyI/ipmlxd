@@ -49,6 +49,7 @@ for invalid in [False,True]:
         z.writestr('Example/Package.swift','// fixture')
         z.writestr('Example/Sources/First/A.swift','public let answer=42')
         z.writestr('Example/Sources/Second/B.swift','import First')
+        z.writestr('Example/Sources/First/en.lproj/Localizable.strings','hi')
         if invalid: z.writestr('Example/Sources/Second/main.swift','print(answer)')
 with zipfile.ZipFile(root/'mixed.zip','w') as z:
     for path in ['App.swift','Bridge.m','Bridge.mm','Bridge.hpp','Bridging.h']:

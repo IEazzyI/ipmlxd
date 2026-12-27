@@ -1,3 +1,4 @@
+#include "SwiftPackageResources.h"
 #import <Foundation/Foundation.h>
 #include <zlib.h>
 #include <stdint.h>
@@ -497,7 +498,7 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
             NSMutableArray<NSURL *> *targets=[NSMutableArray array];
             for(NSURL *child in children){NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];if(directory.boolValue)[targets addObject:child];}
             if(targets.count && targets.count<=8){
-                NSMutableDictionary *modules=[NSMutableDictionary dictionary];
+                NSMutableDictionary *modules=[NSMutableDictionary dictionary],*assets=[NSMutableDictionary dictionary];
                 NSMutableSet *moduleNames=[NSMutableSet set];
                 NSUInteger total=0;
                 for(NSURL *folder in targets){
@@ -505,21 +506,32 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
                     if([moduleNames containsObject:module.lowercaseString])break;
                     [moduleNames addObject:module.lowercaseString];
                     BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
+                    NSMutableDictionary *resources=[NSMutableDictionary dictionary];
                     NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];
                     for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
                         NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
                         NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+                        if(![file.pathExtension isEqual:@"swift"]){
+                            NSString *parent=file.URLByDeletingLastPathComponent.lastPathComponent;
+                            NSString *key=[parent hasSuffix:@".lproj"]?[parent stringByAppendingPathComponent:name]:name;
+                            if(!PackageAssetPath(key) || resources[key] || !size || size.unsignedLongLongValue>1024*1024){ok=NO;break;}
+                            NSData *bytes=[NSData dataWithContentsOfURL:file];
+                            if(!bytes){ok=NO;break;}
+                            resources[key]=[bytes base64EncodedStringWithOptions:0];continue;
+                        }
                         if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || size.unsignedLongLongValue>512*1024 || total+size.unsignedLongLongValue>2*1024*1024 || files.count>=32 || [seen containsObject:name.lowercaseString]){ok=NO;break;}
                         NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
                         files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
                     }
                     if(!ok || !files.count)break;
                     modules[module]=files;
+                    if(resources.count)assets[module]=resources;
                 }
-                if(modules.count==targets.count)result=@{@"modules":modules};
+                if(modules.count==targets.count && PackageAssetsValid(@{@"swiftPackages":modules,@"swiftAssets":assets}))
+                    result=@{@"modules":modules,@"assets":assets};
             }
         }
-        if(!result)Fail(reason,@"Expected one Package.swift and 1–8 Swift libraries under Sources. Check duplicate names, non-Swift files and size limits.");
+        if(!result)Fail(reason,@"Check module names, resources and limits. For complex packages use the Xcode workflow.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }

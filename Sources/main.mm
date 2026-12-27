@@ -104,6 +104,14 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
         if([name.pathExtension isEqual:@"swift"]){[args addObject:input.path];swiftCount++;}
     }
     if(!library && sources[@"main.swift"])[args removeObject:@"-parse-as-library"];
+    if(library && settings[@"swiftAssets"][module]){
+        NSString *generated=@"IPMLXDResourceBundle.swift";
+        if([seen containsObject:generated.lowercaseString])return @"FAIL: Reserved resource accessor name.";
+        NSURL *file=[inputDir URLByAppendingPathComponent:generated];
+        NSString *body=[NSString stringWithFormat:@"import Foundation\nextension Foundation.Bundle { static var module: Foundation.Bundle { guard let url = Foundation.Bundle.main.url(forResource: \"%@\", withExtension: \"bundle\"), let bundle = Foundation.Bundle(url: url) else { fatalError(\"Missing resource bundle\") }; return bundle } }\n",module];
+        if(![body writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nullptr])return @"FAIL: Resource accessor staging.";
+        [args addObject:file.path];
+    }
     if(!swiftCount)return @"FAIL: No Swift source files.";
     if(sources[@"Bridging.h"])[args addObjectsFromArray:@[@"-import-objc-header",[inputDir URLByAppendingPathComponent:@"Bridging.h"].path,@"-Xcc",@"-I",@"-Xcc",inputDir.path]];
     BOOL mixed=NO;for(NSString *name in sources)if(SwiftNativeUnit(name))mixed=YES;
@@ -4944,6 +4952,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }
     }
     [packages addEntriesFromDictionary:incoming];settings[@"swiftPackages"]=packages;
+    NSMutableDictionary *assets=[settings[@"swiftAssets"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if(package[@"assets"])[assets addEntriesFromDictionary:package[@"assets"]];
+    if(assets.count)settings[@"swiftAssets"]=assets;
     if(!incoming.count || !SwiftPackagesValid(packages)){[self fileNotice:AIText(@"Проверьте имена модулей и лимиты пакетов.",@"Check module names and package limits.")];return;}
     NSString *cycle=SwiftPackageOrder(packages,nil);
     if(cycle){[self fileNotice:cycle];return;}
@@ -4953,9 +4964,17 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)showSwiftPackages {
     if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
     NSDictionary *packages=[self swiftSettings][@"swiftPackages"] ?: @{};
-    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"ZIP с Package.swift и папками Sources/ИмяМодуля. До 8 библиотек Swift, всего 2 МБ. Связи определяются по import. Внешние пакеты добавляйте отдельно.",@"ZIP with Package.swift and Sources/ModuleName folders. Up to 8 Swift modules, 2 MiB total. Dependencies inferred from imports. Add external packages separately.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
+    EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:AIText(@"Локальные Swift-пакеты",@"Local Swift packages") message:AIText(@"ZIP с Package.swift и папками Sources/ИмяМодуля. До 8 библиотек Swift. Исходники и ресурсы — по 2 МБ. Связи определяются по import. Внешние пакеты добавляйте отдельно.",@"ZIP with Package.swift and Sources/ModuleName folders. Up to 8 Swift modules. 2 MiB each for sources and resources. Dependencies inferred from imports. Add external packages separately.") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Добавить ZIP пакета",@"Add package ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:11];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"SwiftPM через GitHub Actions",@"SwiftPM via GitHub Actions") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Сборка SwiftPM в Xcode",@"Native SwiftPM build") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
+        UIAlertController *help=[UIAlertController alertControllerWithTitle:@"SwiftPM · Xcode" message:AIText(@"Run workflow открывает сборку на macOS. Для примера оставьте значения по умолчанию.\n\nios-app — приложение и библиотека.\nios-scheme — схема Xcode или пакета.\nmacos-test — тесты SwiftPM на Mac.\n\nУказывайте только доверенный репозиторий. Разрешайте макросы и плагины только после проверки их кода. Файлы с телефона не загружаются автоматически.",@"Run workflow builds on macOS. Keep defaults for the sample.\n\nios-app: app with library.\nios-scheme: Xcode or package scheme.\nmacos-test: host SwiftPM tests.\n\nOnly use trusted repositories and enable macros and plugins after code review. No phone files are uploaded automatically.") preferredStyle:UIAlertControllerStyleAlert];
+        [help addAction:[UIAlertAction actionWithTitle:@"GitHub Actions" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/IEazzyI/ipmlxd/actions/workflows/swiftpm-native.yml"] options:@{} completionHandler:nil];
+        }]];
+        [help addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:help animated:YES completion:nil];
+    }]];
+    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Экспорт исходников SwiftPM",@"SwiftPM source export") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
         UIAlertController *help=[UIAlertController alertControllerWithTitle:@"SwiftPM" message:AIText(@"Запустите Run workflow для доверенной публичной библиотеки. Укажите owner/repo и ветку, тег или SHA. Скачайте артефакт ipmlxd-package и добавьте ZIP через меню пакетов. SwiftPM запускается на macOS. Проект с телефона не отправляется.",@"Run workflow for a trusted public library. Enter owner/repo and a branch, tag or SHA. Download the ipmlxd-package artifact and import the ZIP here. SwiftPM runs on macOS. Your phone project stays local.") preferredStyle:UIAlertControllerStyleAlert];
         [help addAction:[UIAlertAction actionWithTitle:@"GitHub Actions" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b){
             [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/IEazzyI/ipmlxd/actions/workflows/swiftpm.yml"] options:@{} completionHandler:nil];
@@ -4968,8 +4987,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
             NSArray *users=[self consumersOfPackage:name];
             NSString *dependencies=[[[SwiftPackageImports(packages[name],packages,name) allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "];
-            EditorFlatMenu *detail=[EditorFlatMenu alertControllerWithTitle:name message:[NSString stringWithFormat:AIText(@"Файлы: %lu\nimport %@\nЗависит от: %@\nИспользуют: %@",@"Files: %lu\nimport %@\nDepends on: %@\nUsed by: %@"),(unsigned long)[packages[name] count],name,dependencies.length?dependencies:@"—",users.count?[users componentsJoinedByString:@", "]:@"—"] preferredStyle:UIAlertControllerStyleAlert];
-            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){if(users.count){[self fileNotice:AIText(@"Сначала удалите import из зависимых модулей",@"Remove dependent imports first")];return;}NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;[self applyProjectSettings:settings];}]];
+            EditorFlatMenu *detail=[EditorFlatMenu alertControllerWithTitle:name message:[NSString stringWithFormat:AIText(@"Файлы: %lu · Ресурсы: %lu\nimport %@\nЗависит от: %@\nИспользуют: %@",@"Files: %lu · Resources: %lu\nimport %@\nDepends on: %@\nUsed by: %@"),(unsigned long)[packages[name] count],(unsigned long)[[self swiftSettings][@"swiftAssets"][name] count],name,dependencies.length?dependencies:@"—",users.count?[users componentsJoinedByString:@", "]:@"—"] preferredStyle:UIAlertControllerStyleAlert];
+            [detail addAction:[EditorFlatAction actionWithTitle:L(@"Delete") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *b){if(users.count){[self fileNotice:AIText(@"Сначала удалите import из зависимых модулей",@"Remove dependent imports first")];return;}NSMutableDictionary *next=[packages mutableCopy];[next removeObjectForKey:name];NSMutableDictionary *settings=[[self swiftSettings] mutableCopy];settings[@"swiftPackages"]=next;
+                NSMutableDictionary *assets=[settings[@"swiftAssets"] mutableCopy];
+                [assets removeObjectForKey:name];settings[@"swiftAssets"]=assets;
+                [self applyProjectSettings:settings];}]];
             [detail addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:detail animated:YES completion:nil];
         }]];
     }

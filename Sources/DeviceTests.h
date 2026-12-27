@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift mixed",@"Swift main.swift"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift resources",@"Swift mixed",@"Swift main.swift"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -240,6 +240,31 @@ static NSArray *DTStages(void){
     if([name isEqual:@"Swift cycle"]){
         NSDictionary *loop=@{@"Left":@{@"L.swift":@"import Right"},@"Right":@{@"R.swift":@"import Left"}};
         return DTCheck(SwiftPackageOrder(loop,nil)!=nil,@"Circular package imports were accepted");
+    }
+    if([name isEqual:@"Swift resources"]){
+        if(!SwiftCompilerPresent() || !SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift compiler or SDK";
+        NSURL *sandbox=[dir URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        if(![fm createDirectoryAtURL:sandbox withIntermediateDirectories:NO attributes:nil error:nullptr])return DTCheck(NO,@"Staging");
+        NSURL *archive=[sandbox URLByAppendingPathComponent:@"Example.zip"];
+        NSData *asset=[@"\"hello\" = \"ipmlxd\";" dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *entries=@{@"Package.swift":[@"// resource test" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Sources/LocalExample/Example.swift":[@"import Foundation\npublic func greeting() -> String { Bundle.module.localizedString(forKey: \"hello\", value: nil, table: nil) }" dataUsingEncoding:NSUTF8StringEncoding],
+            @"Sources/LocalExample/en.lproj/Localizable.strings":asset};
+        if(!WriteProjectZIP(archive,entries,nullptr))return DTCheck(NO,@"Resource ZIP");
+        NSDictionary *pkg=ReadSwiftPackageZIP(archive,&reason);
+        if(!pkg[@"assets"][@"LocalExample"])return DTCheck(NO,reason ?: @"Resource import");
+        NSMutableDictionary *settings=[self.settings mutableCopy];
+        settings[@"swiftPackages"]=pkg[@"modules"];settings[@"swiftAssets"]=pkg[@"assets"];
+        NSString *log=BuildSwiftWorkspace(@{@"main.swift":@"import LocalExample\nprint(greeting())"},settings,sandbox,self.swiftSDK,YES);
+        if(![log hasPrefix:@"PASS:"])return log;
+        NSURL *output=[sandbox URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
+        NSURL *stage=[sandbox URLByAppendingPathComponent:@"Check" isDirectory:YES];
+        if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr] ||
+           !ExtractGeneratedIPA(output,stage,&reason))return DTCheck(NO,reason);
+        NSURL *folder=[stage URLByAppendingPathComponent:@"Payload/Demo.app/LocalExample.bundle"];
+        NSBundle *resources=[NSBundle bundleWithURL:folder];
+        NSURL *file=[resources URLForResource:@"Localizable" withExtension:@"strings" subdirectory:nil localization:@"en"];
+        return DTCheck(file && [[NSData dataWithContentsOfURL:file] isEqual:asset],@"Resource bundle missing or corrupted");
     }
     if([name isEqual:@"Swift modules"] || [name isEqual:@"Swift mixed"] || [name isEqual:@"Swift main.swift"]){
         if(!SwiftCompilerPresent())return @"SKIP: Swift compiler";

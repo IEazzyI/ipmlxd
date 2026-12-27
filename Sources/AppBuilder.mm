@@ -1,3 +1,4 @@
+#include "SwiftPackageResources.h"
 #import <Foundation/Foundation.h>
 #include <zlib.h>
 #include <stdint.h>
@@ -91,6 +92,17 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
         if (!data) return NO;
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
+    if(!PackageAssetsValid(settings))return NO;
+    for(NSString *module in settings[@"swiftAssets"]){
+        NSString *prefix=[NSString stringWithFormat:@"Payload/Demo.app/%@.bundle/",module];
+        NSDictionary *info=@{@"CFBundleIdentifier":[@"dev.ipmlxd.assets." stringByAppendingString:[module stringByReplacingOccurrencesOfString:@"_" withString:@"-"]],
+            @"CFBundlePackageType":@"BNDL",@"CFBundleName":module,@"CFBundleVersion":@"1",@"CFBundleDevelopmentRegion":@"en"};
+        NSData *plist=[NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
+        if(!plist)return NO;
+        entries[[prefix stringByAppendingString:@"Info.plist"]]=plist;
+        NSDictionary *files=settings[@"swiftAssets"][module];
+        for(NSString *file in files)entries[[prefix stringByAppendingString:file]]=[[NSData alloc] initWithBase64EncodedString:files[file] options:0];
+    }
     return WriteProjectZIP(ipa,entries,error);
 }
 NSDictionary *DefaultProjectSettings(void) {
@@ -98,7 +110,7 @@ NSDictionary *DefaultProjectSettings(void) {
 }
 BOOL ProjectFileNameValid(NSString *name);
 BOOL ProjectSettingsValid(NSDictionary *settings) {
-    if (![settings isKindOfClass:NSDictionary.class]) return NO;
+    if (![settings isKindOfClass:NSDictionary.class] || !PackageAssetsValid(settings)) return NO;
     for (NSString *key in @[@"name",@"identifier",@"version",@"build"]) {
         id v=settings[key]; if (![v isKindOfClass:NSString.class] || ![v length] || [v length]>120) return NO;
     }
