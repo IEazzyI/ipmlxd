@@ -132,7 +132,7 @@ static NSURL *DTArchive(void){
 - (NSString *)interfaceCheck:(NSString *)name {
     if([name isEqual:@"Editor"]){
         CodeView *v=self.makeEditor();
-        if(!v)return DTCheck(NO,@"Toolbar button or bracket pairing");
+        if(!v)return DTCheck(NO,@"Toolbar button, bracket pairing or syntax highlighting");
         v.text=@"int main(void) {\n    return 0;\n}\n";
         v.selectedRange=[v.text rangeOfString:@"0"];[v insertText:@"42"];
         if(![v.text containsString:@"return 42;"])return DTCheck(NO,@"Selection replacement");

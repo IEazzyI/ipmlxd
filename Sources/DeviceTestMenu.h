@@ -46,6 +46,12 @@
         if(![key isKindOfClass:UIButton.class])return (CodeView *)nil;
         [key sendActionsForControlEvents:UIControlEventTouchUpInside];
         if(![editor.text isEqual:@"()"] || editor.selectedRange.location!=1)return (CodeView *)nil;
+        // Build 47 crashed here with no secondary editor. Exercise both paths.
+        [probe highlight:probe.helper];
+        editor.text=@"int answer;";
+        [probe textViewDidChange:editor];
+        UIColor *color=[editor.textStorage attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:nullptr];
+        if(![color isEqual:UIColor.systemPurpleColor])return (CodeView *)nil;
         editor.delegate=nil;return editor;
     };
     tests.finished=^{[weak setSDKBusy:NO];};

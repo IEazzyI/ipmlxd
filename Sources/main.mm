@@ -1392,8 +1392,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     return v;
 }
 - (void)highlight:(UITextView *)view {
-    if (view.markedTextRange) return;
+    if (!view || view.markedTextRange) return;
     NSTextStorage *storage = view.textStorage;
+    if (!storage.string) return;
     NSRange all = NSMakeRange(0, storage.length);
     [storage beginEditing];
     [storage addAttribute:NSForegroundColorAttributeName value:UIColor.labelColor range:all];
@@ -2997,7 +2998,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self highlight:view];
     [self scheduleCompletion];
     if(view==self.editor && self.workspaceTab==4 && !view.markedTextRange){[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reloadSourcePreview) object:nil];[self performSelector:@selector(reloadSourcePreview) withObject:nil afterDelay:0.45];}
-    if (view!=self.editor) [self highlight:self.editor]; else if (!self.helper.hidden) [self highlight:self.helper];
+    UITextView *other = view == self.editor ? self.helper : self.editor;
+    if (other && (other == self.editor || !other.hidden)) [self highlight:other];
     if(view==self.editor && self.activeMode>=6 && !view.markedTextRange){[self captureSwiftEdit];[self invalidateBuildExport];[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autosaveProject) object:nil];[self performSelector:@selector(autosaveProject) withObject:nil afterDelay:0.6];}
     if (view == self.editor && self.activeMode == 5 && !view.markedTextRange) {
         [self invalidateBuildExport];[self refreshWorkspaceMenus];
