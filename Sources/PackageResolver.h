@@ -184,7 +184,11 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             modules[module]=pkg[@"modules"][module];[owned addObject:module];
         }
         if(pkg[@"remote"])[remote addEntriesFromDictionary:pkg[@"remote"]];
-        if(pkg[@"extras"])[extras addEntriesFromDictionary:pkg[@"extras"]];
+        for(NSString *module in pkg[@"modules"]){
+            NSMutableDictionary *info=[pkg[@"extras"][module] mutableCopy] ?: [NSMutableDictionary dictionary];
+            info[@"packageNames"]=[(info[@"packageNames"] ?: @[]) arrayByAddingObject:identity];
+            extras[module]=info;
+        }
         [assets addEntriesFromDictionary:pkg[@"assets"]];
         [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),@(entry.second.tag.c_str())]];
     }
@@ -199,9 +203,11 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         NSString *failure=nil;
         NSDictionary *slice=ReadBinaryZIP(bytes,module,&failure);
         if(!slice){*error=failure ?: @"Invalid XCFramework ZIP";return nil;}
-        extras[module]=slice;
+        NSMutableDictionary *meta=[slice mutableCopy];
+        if(extras[module])[meta addEntriesFromDictionary:extras[module]];
+        extras[module]=meta;
     }
-    return @{@"modules":modules,@"assets":assets,@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
+    return @{@"modules":modules,@"assets":assets,@"products":root[@"products"] ?: @[],@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"products":root[@"products"] ?: @[],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
 }
 
 static NSDictionary *PMGraph(NSDictionary *settings){
@@ -212,6 +218,8 @@ static NSDictionary *PMGraph(NSDictionary *settings){
     for(id pin in g[@"resolved"][@"pins"])if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"]))return nil;
     localpm::Needs needs;
     if(!PMNeeds(g,needs) || needs.empty())return nil;
+    if(g[@"products"] && ![g[@"products"] isKindOfClass:NSArray.class])return nil;
+    for(id product in g[@"products"])if(!PMString(product))return nil;
     for(id module in g[@"owned"])if(!PMString(module) || !settings[@"swiftPackages"][module])return nil;
     return g;
 }

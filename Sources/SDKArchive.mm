@@ -346,6 +346,125 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
     sources[file]=code;
     return YES;
 }
+static NSDictionary *PMReadTree(NSArray<NSURL *> *,NSString **);
+static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDictionary *target,NSMutableOrderedSet *notes){
+    NSMutableArray *needs=[NSMutableArray array],*products=[NSMutableArray array];
+    NSMutableSet *seen=[NSMutableSet set];
+    NSMutableDictionary *identities=[NSMutableDictionary dictionary];
+    NSMutableArray *locals=[NSMutableArray array];
+    for(NSString *ref in objects)if([PDict(objects[ref])[@"isa"] isEqual:@"XCLocalSwiftPackageReference"])[locals addObject:ref];
+    NSMutableDictionary *plan=[@{@"needs":needs,@"products":products} mutableCopy];
+    NSArray *groups=@[@"modules",@"assets",@"extras",@"remote"];
+    for(NSString *key in groups)plan[key]=[NSMutableDictionary dictionary];
+    for(id identifier in PArray(target[@"packageProductDependencies"])){
+        NSDictionary *product=PDict(objects[PString(identifier) ?: @""]);
+        NSString *key=PString(product[@"package"]),*name=PString(product[@"productName"]);
+        if(!name.length)continue;
+        if(!key && locals.count==1)key=locals.firstObject;
+        NSDictionary *ref=PDict(objects[key ?: @""]);
+        if(!ref){[notes addObject:[@"Unresolved package: " stringByAppendingString:name]];continue;}
+        if([seen containsObject:key]){
+            if(identities[key])[products addObject:[NSString stringWithFormat:@"%@:%@",identities[key],name]];
+            continue;
+        }
+        [seen addObject:key];
+        NSString *path=PString(ref[@"relativePath"]);
+        if(path && SafePath(path)){
+            NSURL *dir=[package.URLByDeletingLastPathComponent URLByAppendingPathComponent:path];
+            NSMutableArray *manifests=[NSMutableArray array];
+            for(NSURL *file in [NSFileManager.defaultManager enumeratorAtURL:dir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil])
+                if([file.lastPathComponent isEqual:@"Package.swift"])[manifests addObject:file];
+            NSString *why=nil;
+            NSDictionary *local=PMReadTree(manifests,&why);
+            if(!local){[notes addObject:why ?: name];continue;}
+            for(NSString *module in local[@"modules"])if(plan[@"modules"][module]){
+                [notes addObject:[@"Duplicate local module: " stringByAppendingString:module]];return nil;
+            }
+            for(NSString *group in groups)[plan[group] addEntriesFromDictionary:local[group]];
+            [needs addObjectsFromArray:local[@"needs"]];
+            continue;
+        }
+        NSDictionary *spec=PDict(ref[@"requirement"]);
+        NSString *url=PString(ref[@"repositoryURL"]),*kind=PString(spec[@"kind"]);
+        NSString *rule=@{@"upToNextMajorVersion":@"from",@"upToNextMinorVersion":@"minor",@"exactVersion":@"exact",@"branch":@"branch",@"revision":@"revision",@"versionRange":@"open"}[kind ?: @""];
+        NSString *value=PString(spec[@"minimumVersion"]) ?: PString(spec[@"version"]) ?: PString(spec[@"branch"]) ?: PString(spec[@"revision"]);
+        if([rule isEqual:@"open"] && value)value=[value stringByAppendingFormat:@":%@",PString(spec[@"maximumVersion"]) ?: @""];
+        BOOL gitlab=[url hasPrefix:@"https://gitlab.com/"];
+        if(!rule || !value.length || (!gitlab && ![url hasPrefix:@"https://github.com/"])){
+            [notes addObject:[@"Unsupported package reference: " stringByAppendingString:name]];continue;
+        }
+        NSString *repo=[url substringFromIndex:(gitlab?@"https://gitlab.com/":@"https://github.com/").length];
+        if([repo hasSuffix:@".git"])repo=[repo substringToIndex:repo.length-4];
+        if(!SafePath(repo) || ![repo containsString:@"/"] || [repo rangeOfString:@"[^a-zA-Z0-9_/.-]" options:NSRegularExpressionSearch].location!=NSNotFound){
+            [notes addObject:[@"Invalid repository: " stringByAppendingString:name]];continue;
+        }
+        repo=gitlab?[@"gitlab.com:" stringByAppendingString:repo]:repo.lowercaseString;
+        localpm::Requirement requirement{repo.UTF8String,rule.UTF8String,value.UTF8String};
+        if(!requirement.valid()){[notes addObject:[@"Invalid requirement: " stringByAppendingString:name]];continue;}
+        identities[key]=repo.lastPathComponent.lowercaseString;
+        [needs addObject:@[repo,rule,value]];
+        [products addObject:[NSString stringWithFormat:@"%@:%@",repo.lastPathComponent.lowercaseString,name]];
+    }
+    if(!needs.count && ![plan[@"modules"] count])return nil;
+    for(NSURL *pin in @[[package URLByAppendingPathComponent:@"project.xcworkspace/xcshareddata/swiftpm/Package.resolved"],[package.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Package.resolved"]]){
+        NSData *data=[NSData dataWithContentsOfURL:pin];
+        if(data.length && data.length<=1024*1024){plan[@"lock"]=data;break;}
+    }
+    return plan;
+}
+static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *settings,NSMutableOrderedSet *notes,NSString **reason){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSMutableDictionary *files=[NSMutableDictionary dictionary];
+    NSMutableSet *visited=[NSMutableSet set];
+    NSUInteger total=0;
+    for(NSURL *root in roots){
+        NSNumber *dir=nil;
+        if(![root getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nullptr])continue;
+        id list=dir.boolValue?(id)[fm enumeratorAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]:(id)@[root];
+        for(NSURL *file in list){
+            if([visited containsObject:file.path])continue;
+            [visited addObject:file.path];
+            NSURL *parent=file.URLByDeletingLastPathComponent;
+            NSString *key=file.lastPathComponent;
+            if([file.path containsString:@".xcassets/"]){
+                if(![parent.pathExtension isEqual:@"imageset"] || ![key isEqual:@"Contents.json"])continue;
+                NSData *bytes=[NSData dataWithContentsOfURL:file];
+                if(!bytes.length || bytes.length>65536)continue;
+                NSDictionary *doc=PDict([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nullptr]);
+                for(id raw in PArray(doc[@"images"])){
+                    NSDictionary *image=PDict(raw);
+                    NSString *filename=PString(image[@"filename"]),*scale=PString(image[@"scale"]) ?: @"1x";
+                    if(!filename.length || ![filename isEqual:filename.lastPathComponent] || !SafePath(filename) ||
+                       ![@[@"universal",@"iphone"] containsObject:image[@"idiom"]] || PArray(image[@"appearances"]).count ||
+                       ![@[@"1x",@"2x",@"3x"] containsObject:scale] ||
+                       ![@[@"png",@"jpg",@"jpeg"] containsObject:filename.pathExtension.lowercaseString])continue;
+                    NSString *suffix=[scale isEqual:@"1x"]?@"":[@"@" stringByAppendingString:scale];
+                    NSString *name=[NSString stringWithFormat:@"%@%@.%@",parent.lastPathComponent.stringByDeletingPathExtension,suffix,filename.pathExtension.lowercaseString];
+                    if(!XcodeAssetPath(name))continue;
+                    NSData *body=[NSData dataWithContentsOfURL:[parent URLByAppendingPathComponent:filename]];
+                    if(!body || body.length>8*1024*1024 || (total+=body.length)>24*1024*1024)return Fail(reason,@"Missing or oversized catalog image.");
+                    if(files[name] && ![files[name] isEqual:[body base64EncodedStringWithOptions:0]])return Fail(reason,@"Duplicate catalog image.");
+                    files[name]=[body base64EncodedStringWithOptions:0];
+                }
+                continue;
+            }
+            if([parent.pathExtension isEqual:@"lproj"])key=[parent.lastPathComponent stringByAppendingPathComponent:key];
+            if(!XcodeAssetPath(key) || [key isEqual:@"project.json"])continue;
+            NSNumber *regular=nil;
+            if(![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue)continue;
+            NSData *body=[NSData dataWithContentsOfURL:file];
+            if(!body || body.length>8*1024*1024 || (total+=body.length)>24*1024*1024)return Fail(reason,@"App resource exceeds import limits.");
+            if(files[key])return Fail(reason,[@"Duplicate app resource: " stringByAppendingString:key]);
+            files[key]=[body base64EncodedStringWithOptions:0];
+        }
+    }
+    if(files.count){
+        settings[@"xcodeAssets"]=files;
+        if(!XcodeAssetsValid(settings))return Fail(reason,@"Conflicting app resources.");
+        [notes addObject:[NSString stringWithFormat:@"Imported %lu app resources.",(unsigned long)files.count]];
+    }
+    return YES;
+}
 static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) {
     NSURL *package=pbx.URLByDeletingLastPathComponent, *base=package.URLByDeletingLastPathComponent;
     NSData *data=[NSData dataWithContentsOfURL:pbx];
@@ -365,11 +484,24 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
     if (!MapXcodeGroup(PString(root[@"mainGroup"]),base,base,objects,paths,[NSMutableSet set],0)) { Fail(reason,@"Unsupported Xcode group structure."); return nil; }
     NSMutableDictionary *sources=[NSMutableDictionary dictionary], *origins=[NSMutableDictionary dictionary];
     NSMutableOrderedSet *notes=[NSMutableOrderedSet orderedSet];
-    [notes addObject:@"Imported source files only. Xcode build settings, resources, signing, and scripts are not reproduced."];
-    if (PArray(target[@"dependencies"]).count || PArray(target[@"packageProductDependencies"]).count)
+    [notes addObject:@"Imports sources and supported resources. Signing and Xcode scripts are excluded."];
+    NSDictionary *plan=swift?XcodeDependencies(package,objects,target,notes):nil;
+    if (PArray(target[@"dependencies"]).count || (!swift && PArray(target[@"packageProductDependencies"]).count))
         [notes addObject:@"Target dependencies / Swift packages must be configured separately."];
+    NSMutableArray *resourceRoots=[NSMutableArray array];
     for (id phaseID in PArray(target[@"buildPhases"])) {
         NSString *key=PString(phaseID); NSDictionary *phase=key ? PDict(objects[key]) : nil;
+        if([phase[@"isa"] isEqual:@"PBXResourcesBuildPhase"]){
+            for(id item in PArray(phase[@"files"])){
+                NSDictionary *build=PDict(objects[PString(item) ?: @""]);
+                NSString *ref=PString(build[@"fileRef"]) ?: @"";
+                if(paths[ref])[resourceRoots addObject:paths[ref]];
+                NSDictionary *group=PDict(objects[ref]);
+                if([group[@"isa"] isEqual:@"PBXVariantGroup"])
+                    for(id child in PArray(group[@"children"]))if(PString(child) && paths[child])[resourceRoots addObject:paths[child]];
+            }
+            continue;
+        }
         if (![phase[@"isa"] isEqual:@"PBXSourcesBuildPhase"]) {
             if ([phase[@"isa"] isEqual:@"PBXShellScriptBuildPhase"] || PArray(phase[@"files"]).count)
                 [notes addObject:@"Non-source build phases were not imported."];
@@ -396,6 +528,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
         }
         NSDirectoryEnumerator *en=[NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles|NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *u,NSError *e){return NO;}];
         if (!en) { Fail(reason,@"Cannot read synchronized group."); return nil; }
+        [resourceRoots addObject:folder];
         for (NSURL *file in en) {
             NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
             if (!regular.boolValue) continue;
@@ -436,6 +569,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
         Fail(reason,@"Only iPhoneOS application targets can be imported."); return nil;
     }
     NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy];
+    if(!XcodeResourceFiles(resourceRoots,settings,notes,reason))return nil;
     NSString *product=PString(target[@"name"]) ?: package.lastPathComponent.stringByDeletingPathExtension;
     NSDictionary *info=nil;
     NSString *infoPath=PString(buildSettings[@"INFOPLIST_FILE"]);
@@ -477,7 +611,9 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
         NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
         if(sources.count>32){Fail(reason,@"Maximum 32 files.");return nil;}
     }
-    return @{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]};
+    NSMutableDictionary *imported=[@{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]} mutableCopy];
+    if(plan)imported[@"dependencyPlan"]=plan;
+    return imported;
 }
 NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -598,13 +734,20 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
             [moduleNames addObject:module.lowercaseString];
             BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
             if(!ok)break;
+            if(target.options.count("providesProducts")){
+                NSMutableArray *names=[NSMutableArray array];
+                for(auto &v:target.options.at("providesProducts"))[names addObject:@(v.c_str())];
+                extras[module]=@{@"providesProducts":names};
+            }
             if(target.binary){
                 if(!target.url.empty()){
                     remote[module]=@[@(target.url.c_str()),@(target.checksum.c_str())];modules[module]=@{};continue;
                 }
                 NSDictionary *slice=PMReadBinary(folder,module);
                 if(!slice)break;
-                modules[module]=@{};extras[module]=slice;continue;
+                NSMutableDictionary *meta=[slice mutableCopy];
+                if(extras[module])[meta addEntriesFromDictionary:extras[module]];
+                modules[module]=@{};extras[module]=meta;continue;
             }
             if(!target.options.empty()){
                 NSMutableDictionary *options=[NSMutableDictionary dictionary];
@@ -662,6 +805,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                 NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
                 files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
             }
+            if(!ok)break;
             if(!reader.macroHosts.empty()){
                 NSMutableDictionary *macros=[NSMutableDictionary dictionary];
                 for(NSString *filename in files.allKeys){
@@ -681,7 +825,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                     NSString *key=@(binding.name.c_str());
                     if(!found || macros[key] || value.size()>18){ok=NO;break;}
                     macros[key]=@(value.c_str());
-                    files[filename]=@"// Literal expression expanded at compile time.\n";
+                    files[filename]=@"// Expression macro handled by the local compiler adapter.\n";
                 }
                 if(macros.count){
                     NSMutableDictionary *details=[extras[module] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -696,17 +840,30 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                 for(NSURL *item in [fm contentsOfDirectoryAtURL:toolDir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
                     if([item.pathExtension isEqual:@"swift"]){if(source){ok=NO;break;}source=item;}
                 }
-                localpm::CopyCommand command;
+                std::vector<localpm::CopyCommand> commands;
                 NSData *script=source?[NSData dataWithContentsOfURL:source]:nil;
-                if(!script.length || !localpm::CopyPlugin().run(std::string((const char *)script.bytes,script.length),command)){ok=NO;break;}
-                NSString *name=@(command.output.c_str());
-                if([seen containsObject:name.lowercaseString] || [name isEqual:@"main.swift"]){ok=NO;break;}
-                NSURL *input=[root URLByAppendingPathComponent:@(command.input.c_str())];
-                NSData *data=[NSData dataWithContentsOfURL:input];
-                if(!data || data.length>8*1024*1024 || (total+=data.length)>32*1024*1024){ok=NO;break;}
-                NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                if(!text){ok=NO;break;}
-                files[name]=text;[seen addObject:name.lowercaseString];
+                if(!ok || !script.length || !localpm::CopyPlugin().run(std::string((const char *)script.bytes,script.length),commands)){ok=NO;break;}
+                for(auto &command:commands){
+                    NSString *name=@(command.output.c_str());
+                    if(!PMComponent(name) || [seen containsObject:name.lowercaseString] || [name isEqual:@"main.swift"]){ok=NO;break;}
+                    NSString *path=@(command.input.c_str());
+                    BOOL relative=[path hasPrefix:@"@target/"];
+                    NSURL *input=[(relative?folder:root) URLByAppendingPathComponent:relative?[path substringFromIndex:8]:path];
+                    NSData *data=[NSData dataWithContentsOfURL:input];
+                    if(!data || data.length>8*1024*1024 || (total+=data.length)>32*1024*1024){ok=NO;break;}
+                    if([name.pathExtension isEqual:@"swift"]){
+                        NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                        if(!text){ok=NO;break;}
+                        files[name]=text;
+                    }else if(PMUnit(name) || PMHeader(name)){
+                        NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                        if(!text || native[name]){ok=NO;break;}
+                        native[name]=text;
+                    }else if(PackageAssetPath(name) && !resources[name])resources[name]=[data base64EncodedStringWithOptions:0];
+                    else {ok=NO;break;}
+                    [seen addObject:name.lowercaseString];
+                }
+                if(!ok)break;
             }
             if(native.count){
                 if(files.count)break;
@@ -719,6 +876,11 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
         }
         if(modules.count==targets.size() && PackageAssetsValid(@{@"swiftPackages":modules,@"swiftAssets":assets}))
             {
+                for(NSString *name in modules){
+                    NSMutableDictionary *info=[extras[name] mutableCopy] ?: [NSMutableDictionary dictionary];
+                    info[@"packageNames"]=reader.packageName.empty()?@[root.lastPathComponent.lowercaseString]:@[[@(reader.packageName.c_str()) lowercaseString] ?: @"",root.lastPathComponent.lowercaseString];
+                    extras[name]=info;
+                }
                 NSMutableArray *paths=[NSMutableArray array];
                 for(auto &dir:reader.local)[paths addObject:@(dir.c_str())];
                 NSMutableArray *needs=[NSMutableArray array];
@@ -800,9 +962,10 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
             if([@[@"DerivedData",@"build",@"xcuserdata"] containsObject:file.lastPathComponent])[scan skipDescendants];
             continue;
         }
-        if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
+        if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
+           !XcodeAssetPath(file.lastPathComponent) &&
            !([file.lastPathComponent isEqual:@"Contents.json"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"colorset"]) &&
-           ![file.lastPathComponent isEqual:@"project.json"])continue;
+           ![file.lastPathComponent isEqual:@"Package.resolved"] && ![file.lastPathComponent isEqual:@"project.json"])continue;
         NSString *path=RealPath(file.path);
         if(!path || !Inside(path,root) || path.length<=root.length+1)return Fail(reason,@"Invalid project path.");
         NSString *relative=[path substringFromIndex:root.length+1];

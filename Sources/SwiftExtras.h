@@ -81,9 +81,9 @@ static BOOL PMExtrasValid(NSDictionary *settings){
         for(NSString *name in macros){
             NSString *literal=macros[name];
             if(!PMComponent(name) || ![literal isKindOfClass:NSString.class] ||
-               [literal rangeOfString:@"\\A(true|false|[0-9]{1,18})\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+               [literal rangeOfString:@"\\A(true|false|[0-9]{1,18}|@identity|@description|@stringify)\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
         }
-        for(NSString *key in @[@"dependencies",@"requiredTargets"]){
+        for(NSString *key in @[@"dependencies",@"requiredTargets",@"usesProducts",@"providesProducts",@"packageNames"]){
             if(!item[key])continue;
             if(![item[key] isKindOfClass:NSArray.class])return NO;
             for(id name in item[key])if(![name isKindOfClass:NSString.class] || ![name length] || [name length]>256)return NO;

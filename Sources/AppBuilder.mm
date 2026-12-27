@@ -97,6 +97,11 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
     if(!PackageAssetsValid(settings) || !PMExtrasValid(settings) || !PMEmbedFrameworks(entries,settings))return NO;
+    for(NSString *key in settings[@"xcodeAssets"]){
+        NSString *path=[@"Payload/Demo.app/" stringByAppendingString:key];
+        if(entries[path])return NO;
+        entries[path]=[[NSData alloc] initWithBase64EncodedString:settings[@"xcodeAssets"][key] options:0];
+    }
     for(NSString *module in settings[@"swiftAssets"]){
         NSString *prefix=[NSString stringWithFormat:@"Payload/Demo.app/%@.bundle/",module];
         NSDictionary *info=@{@"CFBundleIdentifier":[@"dev.ipmlxd.assets." stringByAppendingString:[module stringByReplacingOccurrencesOfString:@"_" withString:@"-"]],

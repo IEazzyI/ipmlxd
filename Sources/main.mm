@@ -243,10 +243,25 @@ static NSSet *SwiftPackageImports(NSDictionary *files,NSDictionary *packages,NSS
     }
     return imports;
 }
+static NSArray *SwiftProductModules(NSDictionary *packages,NSDictionary *extras,NSString *reference){
+    NSRange split=[reference rangeOfString:@":"];
+    NSString *owner=split.location==NSNotFound?@"":[reference substringToIndex:split.location].lowercaseString;
+    NSString *product=split.location==NSNotFound?reference:[reference substringFromIndex:NSMaxRange(split)];
+    NSMutableArray *targets=[NSMutableArray array];
+    for(NSString *module in packages){
+        NSDictionary *info=extras[module];
+        if(owner.length && ![info[@"packageNames"] containsObject:owner])continue;
+        if([info[@"providesProducts"] containsObject:product] || (!info[@"providesProducts"] && [module isEqual:product]))
+            [targets addObject:module];
+    }
+    return targets;
+}
 static NSSet *SwiftModuleEdges(NSDictionary *packages,NSDictionary *extras,NSString *name){
     NSMutableSet *edges=[SwiftPackageImports(packages[name],packages,name) mutableCopy];
     for(NSString *key in @[@"dependencies",@"requiredTargets"])
         for(NSString *target in extras[name][key])if(packages[target])[edges addObject:target];
+    for(NSString *ref in extras[name][@"usesProducts"])[edges addObjectsFromArray:SwiftProductModules(packages,extras,ref)];
+    for(NSString *ref in extras[name][@"dependencies"])if(!packages[ref])[edges addObjectsFromArray:SwiftProductModules(packages,extras,ref)];
     return edges;
 }
 static NSString *SwiftPackageOrder(NSDictionary *packages,NSMutableArray *order,NSDictionary *extras=nil){
@@ -255,6 +270,8 @@ static NSString *SwiftPackageOrder(NSDictionary *packages,NSMutableArray *order,
     for(NSString *name in names){
         for(NSString *required in extras[name][@"requiredTargets"])
             if(!packages[required])return [NSString stringWithFormat:@"FAIL: %@ requires missing target %@.",name,required];
+        for(NSString *ref in extras[name][@"usesProducts"])
+            if(!SwiftProductModules(packages,extras,ref).count)return [NSString stringWithFormat:@"FAIL: %@ requires missing product %@.",name,ref];
         edges[name]=SwiftModuleEdges(packages,extras,name);
     }
     NSMutableSet *ready=[NSMutableSet set];
@@ -5049,6 +5066,17 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSData *data=[NSJSONSerialization dataWithJSONObject:project[@"sources"] options:0 error:nullptr];
         if(![data writeToURL:dest atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
         [self activateSwiftProject:name];if(entry)[self showSwiftFile:entry];if(ProjectSettingsValid(project[@"settings"]) && SwiftPackagesValid(project[@"settings"][@"swiftPackages"],project[@"settings"][@"swiftExtras"])){if(!PMSaveSettings([self swiftSettingsKey],project[@"settings"])){[self fileNotice:L(@"File operation failed")];return;}[self updateProjectLabel];}
+        NSDictionary *plan=project[@"dependencyPlan"];
+        if(plan){
+            NSString *key=[self swiftSettingsKey];
+            void (^install)(void)=^{
+                if(![key isEqual:[self swiftSettingsKey]])return;
+                if([plan[@"needs"] count] || [plan[@"remote"] count])[self resolvePackage:plan updating:NO];
+                else [self installResolvedPackage:plan];
+            };
+            if(![form.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context){install();}])
+                dispatch_async(dispatch_get_main_queue(),install);
+        }
     }]];[self presentViewController:form animated:YES completion:nil];
 }
 - (void)reloadSwiftNavigator {
@@ -5164,6 +5192,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSMutableDictionary *package=[input mutableCopy];
     if(!updating && prior){
         package[@"needs"]=[prior[@"needs"] arrayByAddingObjectsFromArray:input[@"needs"]];
+        if([prior[@"products"] count])package[@"products"]=[prior[@"products"] arrayByAddingObjectsFromArray:input[@"products"] ?: @[]];
         NSMutableDictionary *pins=[NSMutableDictionary dictionary];
         for(NSDictionary *pin in prior[@"resolved"][@"pins"])pins[pin[@"location"]]=pin;
         if(input[@"lock"]){
@@ -5245,6 +5274,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     settings[@"swiftExtras"]=extras;
     if(!incoming.count || !SwiftPackagesValid(packages,settings[@"swiftExtras"])){[self fileNotice:AIText(@"Проверьте имена модулей и лимиты пакетов.",@"Check module names and package limits.")];return;}
     if(!PMExtrasValid(settings)){[self fileNotice:@"Invalid package metadata"];return;}
+    for(NSString *product in package[@"products"])if(!SwiftProductModules(packages,extras,product).count){
+        [self fileNotice:[@"Missing SwiftPM product: " stringByAppendingString:product]];return;
+    }
     NSString *cycle=SwiftPackageOrder(packages,nil,extras);
     if(cycle){[self fileNotice:cycle];return;}
     if(![self applyProjectSettings:settings]){[self fileNotice:L(@"File operation failed")];return;}
@@ -5261,7 +5293,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSDictionary *graph=PMGraph([self swiftSettings]);
     if(graph){
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Обновить зависимости",@"Update dependencies") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
-            [self resolvePackage:@{@"needs":graph[@"needs"],@"modules":@{},@"assets":@{}} updating:YES];
+            [self resolvePackage:@{@"needs":graph[@"needs"],@"products":graph[@"products"] ?: @[],@"modules":@{},@"assets":@{}} updating:YES];
         }]];
         [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Экспорт Package.resolved",@"Export Package.resolved") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
             NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
