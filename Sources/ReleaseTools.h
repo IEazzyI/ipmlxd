@@ -40,11 +40,11 @@
 }
 - (NSArray *)consumersOfPackage:(NSString *)name {
     [self captureSwiftEdit];
-    NSDictionary *packages=[self swiftSettings][@"swiftPackages"];
+    NSDictionary *settings=[self swiftSettings],*packages=settings[@"swiftPackages"];
     NSMutableArray *users=[NSMutableArray array];
     if([SwiftPackageImports([self swiftFiles],packages,@"") containsObject:name])[users addObject:@"Demo"];
     for(NSString *module in packages)
-        if([SwiftPackageImports(packages[module],packages,module) containsObject:name])[users addObject:module];
+        if([SwiftModuleEdges(packages,settings[@"swiftExtras"],module) containsObject:name])[users addObject:module];
     return [users sortedArrayUsingSelector:@selector(compare:)];
 }
 - (void)releaseRows:(BOOL)ready {

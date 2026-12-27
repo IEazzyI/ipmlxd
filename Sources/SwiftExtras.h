@@ -46,13 +46,36 @@ static BOOL PMEmbedFrameworks(NSMutableDictionary *entries,NSDictionary *setting
     }
     return YES;
 }
+static BOOL PMNativePath(id path){
+    if(![path isKindOfClass:NSString.class] || ![path length] || [path length]>512)return NO;
+    for(NSString *part in [path componentsSeparatedByString:@"/"])if(!PMComponent(part))return NO;
+    return YES;
+}
+static BOOL PMUnit(NSString *path){
+    return [@[@"c",@"cc",@"cpp",@"cxx",@"m",@"mm"] containsObject:path.pathExtension];
+}
+static BOOL PMHeader(NSString *path){
+    return [@[@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl"] containsObject:path.pathExtension];
+}
 static BOOL PMExtrasValid(NSDictionary *settings){
     id extras=settings[@"swiftExtras"];
     if(!extras)return YES;
     if(![extras isKindOfClass:NSDictionary.class] || ![settings[@"swiftPackages"] isKindOfClass:NSDictionary.class])return NO;
+    NSUInteger nativeBytes=0;
     for(NSString *module in extras){
         NSDictionary *item=extras[module];
         if(!PMComponent(module) || !settings[@"swiftPackages"][module] || ![item isKindOfClass:NSDictionary.class])return NO;
+        NSDictionary *native=item[@"nativeSources"];
+        if(native){
+            if(item[@"archive"] || ![native isKindOfClass:NSDictionary.class] || !native.count || native.count>2048 ||
+               (![item[@"publicHeadersPath"] isEqual:@"."] && !PMNativePath(item[@"publicHeadersPath"])))return NO;
+            NSMutableSet *seen=[NSMutableSet set];
+            for(NSString *path in native){
+                if(!PMNativePath(path) || (!PMUnit(path) && !PMHeader(path)) || [seen containsObject:path.lowercaseString] ||
+                   ![native[path] isKindOfClass:NSString.class] || (nativeBytes+=[native[path] lengthOfBytesUsingEncoding:NSUTF8StringEncoding])>32*1024*1024)return NO;
+                [seen addObject:path.lowercaseString];
+            }
+        }
         NSDictionary *macros=item[@"macros"];
         if(macros && ![macros isKindOfClass:NSDictionary.class])return NO;
         for(NSString *name in macros){
@@ -60,9 +83,27 @@ static BOOL PMExtrasValid(NSDictionary *settings){
             if(!PMComponent(name) || ![literal isKindOfClass:NSString.class] ||
                [literal rangeOfString:@"\\A(true|false|[0-9]{1,18})\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
         }
-        NSArray *flags=item[@"defines"];
-        if(flags && ![flags isKindOfClass:NSArray.class])return NO;
-        for(NSString *flag in flags)if(!PMComponent(flag) || [flag rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+        for(NSString *key in @[@"dependencies",@"requiredTargets"]){
+            if(!item[key])continue;
+            if(![item[key] isKindOfClass:NSArray.class])return NO;
+            for(id name in item[key])if(![name isKindOfClass:NSString.class] || ![name length] || [name length]>256)return NO;
+        }
+        for(NSString *base in @[@"defines",@"cDefines",@"cxxDefines",@"cPaths",@"cxxPaths",@"experimental",@"upcoming",@"frameworks",@"libraries"]){
+            for(NSString *suffix in @[@"",@"Debug",@"Release"]){
+                NSArray *values=item[[base stringByAppendingString:suffix]];
+                if(!values)continue;
+                if(![values isKindOfClass:NSArray.class])return NO;
+                BOOL link=[base isEqual:@"frameworks"] || [base isEqual:@"libraries"];
+                for(NSString *v in values){
+                    if([base hasSuffix:@"Paths"]){if(![v isEqual:@"."] && !PMNativePath(v))return NO;continue;}
+                    if([base hasSuffix:@"Defines"]){
+                        if(![v isKindOfClass:NSString.class] || v.length>512 || [v rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*(=[^\\r\\n\\x00]*)?\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+                        continue;
+                    }
+                    if(!PMComponent(v) || (!link && [v rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound))return NO;
+                }
+            }
+        }
         if(item[@"frameworkFiles"]){
             NSDictionary *files=item[@"frameworkFiles"];
             if(![files isKindOfClass:NSDictionary.class] || !files[@"Info.plist"] || !item[@"archive"])return NO;
@@ -165,4 +206,12 @@ static BOOL PMStageBinary(NSDictionary *entry,NSString *name,NSURL *modules,NSMu
     }
     NSString *map=[NSString stringWithFormat:@"module %@ { umbrella \"include\" export * }\n",name];
     return [map writeToURL:[folder URLByAppendingPathComponent:@"module.modulemap"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
+}
+
+
+static NSArray *PMOptions(NSDictionary *settings,NSString *module,NSString *key){
+    NSDictionary *values=settings[@"swiftExtras"][module];
+    NSString *configuration=[settings[@"configuration"] isEqual:@"Release"]?@"Release":@"Debug";
+    NSArray *base=values[key] ?: @[];
+    return [base arrayByAddingObjectsFromArray:values[[key stringByAppendingString:configuration]] ?: @[]];
 }

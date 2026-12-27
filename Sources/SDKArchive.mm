@@ -546,22 +546,53 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                 if(!slice)break;
                 modules[module]=@{};extras[module]=slice;continue;
             }
+            if(!target.options.empty()){
+                NSMutableDictionary *options=[NSMutableDictionary dictionary];
+                for(auto &option:target.options){
+                    NSMutableArray *values=[NSMutableArray array];
+                    for(auto &v:option.second){
+                        if((option.first=="dependencies" || option.first=="requiredTargets") && reader.macroHosts.count(v))continue;
+                        [values addObject:@(v.c_str())];
+                    }
+                    options[@(option.first.c_str())]=values;
+                }
+                extras[module]=options;
+            }
             if(!target.defines.empty()){
                 NSMutableArray *flags=[NSMutableArray array];
                 for(const auto &flag:target.defines)[flags addObject:@(flag.c_str())];
-                extras[module]=@{@"defines":flags};
+                NSMutableDictionary *details=[extras[module] mutableCopy] ?: [NSMutableDictionary dictionary];
+                details[@"defines"]=flags;extras[module]=details;
             }
+            NSMutableDictionary *native=[NSMutableDictionary dictionary];
             NSMutableDictionary *resources=[NSMutableDictionary dictionary];
             NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];
             for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
                 NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
                 if(![file.path hasPrefix:prefix]){ok=NO;break;}
                 NSString *relative=[file.path substringFromIndex:prefix.length];
-                if(!target.include(relative.UTF8String,[file.pathExtension isEqual:@"swift"]))continue;
+                auto rule=target.resource(relative.UTF8String);
+                if(!target.include(relative.UTF8String,!rule && ([file.pathExtension isEqual:@"swift"] || PMUnit(relative))))continue;
                 NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-                if(![file.pathExtension isEqual:@"swift"]){
+                if(!rule && (PMUnit(relative) || PMHeader(relative))){
+                    if(!PMNativePath(relative) || !size || size.unsignedLongLongValue>8*1024*1024 || (total+=size.unsignedLongLongValue)>32*1024*1024){ok=NO;break;}
+                    NSString *text=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+                    if(!text){ok=NO;break;}
+                    native[relative]=text;continue;
+                }
+                if(!rule && [file.pathExtension isEqual:@"modulemap"]){ok=NO;break;}
+                if(rule || ![file.pathExtension isEqual:@"swift"]){
+                    if(!rule && target.explicitResources)continue;
                     NSString *parent=file.URLByDeletingLastPathComponent.lastPathComponent;
                     NSString *key=[parent hasSuffix:@".lproj"]?[parent stringByAppendingPathComponent:name]:name;
+                    if(rule && rule->copy){
+                        NSString *directory=[@(rule->path.c_str()) stringByDeletingLastPathComponent];
+                        key=directory.length?[relative substringFromIndex:directory.length+1]:relative;
+                    }else if(rule && !rule->locale.empty()){
+                        auto lang=rule->locale=="@"?reader.locale:rule->locale;
+                        if(lang.empty()){ok=NO;break;}
+                        key=[NSString stringWithFormat:@"%@.lproj/%@",@(lang.c_str()),name];
+                    }
                     if(!PackageAssetPath(key) || resources[key] || !size || size.unsignedLongLongValue>8*1024*1024){ok=NO;break;}
                     NSData *bytes=[NSData dataWithContentsOfURL:file];
                     if(!bytes){ok=NO;break;}
@@ -617,7 +648,12 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                 if(!text){ok=NO;break;}
                 files[name]=text;[seen addObject:name.lowercaseString];
             }
-            if(!ok || !files.count)break;
+            if(native.count){
+                if(files.count)break;
+                NSMutableDictionary *details=[extras[module] mutableCopy] ?: [NSMutableDictionary dictionary];
+                details[@"nativeSources"]=native;details[@"publicHeadersPath"]=@(target.headers.c_str());extras[module]=details;
+            }
+            if(!ok || (!files.count && !native.count))break;
             modules[module]=files;
             if(resources.count)assets[module]=resources;
         }

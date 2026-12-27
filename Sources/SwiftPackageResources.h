@@ -1,11 +1,10 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
-// The local importer supports flat data assets and localized strings. Xcode
-// handles targets requiring asset compilers, custom directory rules or plugins.
+// Keep copied subdirectories while rejecting ambiguous paths and executable payloads.
 static BOOL PackageAssetPath(NSString *path){
-    if(![path isKindOfClass:NSString.class] || path.length>150)return NO;
-    NSString *pattern=@"\\A(?:[A-Za-z0-9_-]{1,32}[.]lproj/)?[A-Za-z0-9_][A-Za-z0-9_ .-]{0,95}[.](png|jpg|jpeg|gif|json|txt|html|css|mp3|wav|ttf|otf|pdf|plist|strings|stringsdict|csv|xml|dat|svg)\\z";
+    if(![path isKindOfClass:NSString.class] || path.length>768)return NO;
+    NSString *pattern=@"\\A(?:[A-Za-z0-9_][A-Za-z0-9_ .-]{0,95}/)*[A-Za-z0-9_][A-Za-z0-9_ .-]{0,95}[.](png|jpg|jpeg|gif|json|txt|html|css|mp3|wav|ttf|otf|pdf|plist|strings|stringsdict|csv|xml|dat|svg|bin|md|yaml|yml|js|webp|mp4|m4a|mov|xcprivacy)\\z";
     return ![path.lastPathComponent.lowercaseString isEqual:@"info.plist"] &&
         [path rangeOfString:pattern options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
 }

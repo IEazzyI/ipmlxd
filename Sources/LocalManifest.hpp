@@ -10,9 +10,17 @@ namespace localpm {
 using std::string;
 using Words = std::vector<string>;
 struct Target {
-    string name,path,url,checksum;
+    string name,path,url,checksum,headers="include";
     bool binary=false;
     Words defines,plugins;
+    std::map<string,Words> options;
+    struct Resource {string path;bool copy;string locale;};
+    bool explicitResources=false;
+    std::vector<Resource> resources;
+    const Resource *resource(const string &path)const{
+        for(auto &r:resources)if(path==r.path || path.compare(0,r.path.size()+1,r.path+"/")==0)return &r;
+        return nullptr;
+    }
     Words exclude,sources;
     static bool matches(const string &file,const Words &paths){
         for(auto &p:paths) if(file==p || file.find(p+"/")==0)return true;
@@ -357,6 +365,118 @@ struct Reader {
         }
         return true;
     }
+    string locale;
+    // Interpret BuildSettingCondition and TargetDependencyCondition for the iOS destination.
+    bool condition(bool &enabled,string &configuration){
+        if(!take(".") || !take("when") || !take("("))return false;
+        bool platform=false;
+        do {
+            if(take("platforms")){
+                if(platform || !take(":") || !take("["))return false;
+                platform=true;enabled=false;
+                while(!take("]")){
+                    if(!take(".") || pos>=w.size())return false;
+                    if(w[pos++]=="iOS")enabled=true;
+                    if(!take(",")){if(!take("]"))return false;break;}
+                }
+            }else if(take("configuration")){
+                if(!configuration.empty() || !take(":") || !take("."))return false;
+                if(take("debug"))configuration="Debug";
+                else if(take("release"))configuration="Release";
+                else return false;
+            }else return false;
+        }while(take(","));
+        return take(")");
+    }
+    bool settings(Target &target,bool linker,string lang=""){
+        if(!take("["))return false;
+        while(!take("]")){
+            string name,configuration,key;
+            bool enabled=true;
+            if(!take("."))return false;
+            if(!lang.empty()){
+                if(take("define"))key=lang+"Defines";
+                else if(take("headerSearchPath"))key=lang+"Paths";
+                else return false;
+            }
+            else if(linker && take("linkedFramework"))key="frameworks";
+            else if(linker && take("linkedLibrary"))key="libraries";
+            else if(!linker && take("define"))key="defines";
+            else if(!linker && take("enableUpcomingFeature"))key="upcoming";
+            else if(!linker && take("enableExperimentalFeature"))key="experimental";
+            else return false;
+            if(!take("("))return false;
+            if(key==lang+"Paths" && take("\".\""))name=".";
+            else if(!literal(name))return false;
+            if(name.empty())return false;
+            if(key==lang+"Paths"){
+                if(name.size()>256)return false;
+            }else if(name.size()>128 || name.find_first_not_of(linker?
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+.-":
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=string::npos ||
+              name.front()=='-' || name.front()=='.')return false;
+            bool more=take(",");
+            if(more && !lang.empty() && key==lang+"Defines" && take("to")){
+                string value;
+                if(!take(":") || !literal(value))return false;
+                name+="="+value;more=take(",");
+            }
+            if(more && !condition(enabled,configuration))return false;
+            if(!take(")"))return false;
+            if(enabled){
+                if(key=="defines" && configuration.empty())target.defines.push_back(name);
+                else target.options[key+configuration].push_back(name);
+            }
+            if(!take(","))return take("]");
+        }
+        return true;
+    }
+    bool dependenciesOf(Target &target){
+        if(!take("["))return false;
+        while(!take("]")){
+            string name,configuration;
+            bool enabled=true,required=false;
+            if(take(".")){
+                required=take("target");
+                bool product=!required && take("product");
+                if(!required && !product && !take("byName"))return false;
+                if(!take("(") || !take("name") || !take(":") || !literal(name))return false;
+                while(take(",")){
+                    if(product && take("package")){
+                        string origin;
+                        if(!take(":") || !literal(origin))return false;
+                    }else if(take("condition")){
+                        if(!take(":") || !condition(enabled,configuration) || !configuration.empty())return false;
+                    }else return false;
+                }
+                if(!take(")"))return false;
+            }else if(!literal(name))return false;
+            if(enabled)target.options[required?"requiredTargets":"dependencies"].push_back(name);
+            if(!take(","))return take("]");
+        }
+        return true;
+    }
+    bool resourceRules(Target &target){
+        if(!take("["))return false;
+        target.explicitResources=true;
+        while(!take("]")){
+            if(!take("."))return false;
+            bool copy=take("copy");
+            if(!copy && !take("process"))return false;
+            string path,locale;
+            if(!take("(") || !literal(path))return false;
+            if(!copy && take(",")){
+                if(!take("localization") || !take(":") || !take("."))return false;
+                if(take("base"))locale="Base";
+                else if(take("default"))locale="@";
+                else return false;
+            }
+            if(!take(")"))return false;
+            target.resources.push_back({path,copy,locale});
+            if(!take(","))return take("]");
+        }
+        return true;
+    }
     bool args(Target *t,std::vector<Target> &out){
         std::map<string,bool> seen;
         while(pos<w.size()){
@@ -416,17 +536,17 @@ struct Reader {
                     if(!take(",")){if(!take("]"))return false;break;}
                 }
             }
-            else if(t && key=="swiftSettings"){
-                if(!take("["))return false;
-                while(!take("]")){
-                    string flag;
-                    if(!take(".") || !take("define") || !take("(") || !literal(flag) || !take(")") ||
-                       flag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=string::npos)return false;
-                    t->defines.push_back(flag);
-                    if(!take(",")){if(!take("]"))return false;break;}
-                }
+            else if(t && (key=="swiftSettings" || key=="linkerSettings")){
+                if(!settings(*t,key=="linkerSettings"))return false;
             }
+            else if(t && key=="dependencies"){if(!dependenciesOf(*t))return false;}
+            else if(t && key=="resources"){if(!resourceRules(*t))return false;}
+            else if(!t && key=="defaultLocalization"){if(!literal(locale))return false;}
             else if(t && key=="path"){if(!literal(t->path))return false;}
+            else if(t && key=="publicHeadersPath"){if(take("\".\""))t->headers=".";else if(!literal(t->headers))return false;}
+            else if(t && (key=="cSettings" || key=="cxxSettings")){
+                if(!settings(*t,false,key=="cSettings"?"c":"cxx"))return false;
+            }
             else if(t && key=="exclude"){if(!list(t->exclude))return false;}
             else if(t && key=="sources"){if(!list(t->sources)||t->sources.empty())return false;}
             else if(t && key!="dependencies" && key!="resources")return false;

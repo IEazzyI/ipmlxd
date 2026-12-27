@@ -61,7 +61,7 @@ NSString *GenerateLinked(NSString *first, NSString *second, NSURL *dir) {
     return result;
 }
 
-static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *extraFrameworks,BOOL objcxx,BOOL swift) {
+static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk, NSArray<NSString *> *extraFrameworks,BOOL objcxx,BOOL swift,NSArray<NSString *> *packageLibraries=nil) {
     if (!linkerUsable) return @"FAIL: Restart the app before using LLD again.";
     [NSFileManager.defaultManager removeItemAtURL:out error:nullptr];
     NSString *frameworks = [sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks"];
@@ -86,6 +86,11 @@ static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, N
     if(objcxx)allArgs.push_back("-lc++");
     NSString *swiftLibs=[sdk.path stringByAppendingPathComponent:@"usr/lib/swift"];
     if(swift){allArgs.push_back("-L");allArgs.push_back(swiftLibs.fileSystemRepresentation);allArgs.push_back("-rpath");allArgs.push_back("/usr/lib/swift");allArgs.push_back("-lswiftCore");}
+    __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *libraryArgs=[NSMutableArray array];
+    for(NSString *name in packageLibraries){
+        NSString *arg=[@"-l" stringByAppendingString:name];
+        [libraryArgs addObject:arg];allArgs.push_back(arg.UTF8String);
+    }
     for (NSString *name in extraFrameworks) { allArgs.push_back("-framework"); allArgs.push_back(name.UTF8String); }
     std::string log, errors;
     llvm::raw_string_ostream os(log), es(errors);
@@ -109,7 +114,7 @@ static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, N
 }
 
 NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,NO);}
-NSString *LinkSwiftObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,YES);}
+NSString *LinkSwiftObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx,NSArray<NSString *> *packageLibraries){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,YES,packageLibraries);}
 NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks){return LinkUIKitProjectObjects(objects,out,sdk,extraFrameworks,NO);}
 NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) { return LinkUIKitWithFrameworks(objects,out,sdk,@[]); }
 

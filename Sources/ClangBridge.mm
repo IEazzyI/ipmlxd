@@ -194,7 +194,7 @@ public:
 };
 }
 
-static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly, NSDictionary *options, NSMutableArray *fixes, NSMutableArray *index, NSDictionary *completion, NSMutableArray *suggestions) {
+static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger language, NSString *stem, NSURL *sdk, BOOL release, BOOL syntaxOnly, NSDictionary *options, NSMutableArray *fixes, NSMutableArray *index, NSDictionary *completion, NSMutableArray *suggestions, NSArray<NSString *> *includes=nil) {
     static std::mutex compilerMutex;std::lock_guard<std::mutex> guard(compilerMutex);
     BOOL objc = language == 5 || language == 8;
     BOOL objcxx = language == 8;
@@ -203,8 +203,8 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
     NSString *standardArg=standardOption?[ @"-std=" stringByAppendingString:standardOption]:nil;
     const char *standard = standardArg?standardArg.UTF8String:language == 3 ? "-std=c++20" : cpp ? "-std=c++17" : "-std=c17";
     NSString *label = objcxx ? @"Objective-C++" : objc ? @"Objective-C" : language == 3 ? @"C++20" : cpp ? @"C++17" : @"C17";
-    NSURL *input = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm" : objc ? @".m" : cpp ? @".cpp" : @".c"]];
-    NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm.o" : @".o"]];
+    NSURL *input = includes?[dir URLByAppendingPathComponent:stem]:[dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx ? @".mm" : objc ? @".m" : cpp ? @".cpp" : @".c"]];
+    NSURL *out = [dir URLByAppendingPathComponent:[stem stringByAppendingString:objcxx && !includes ? @".mm.o" : @".o"]];
     NSFileManager *fm = NSFileManager.defaultManager;
     if(!syntaxOnly)[fm removeItemAtURL:out error:nullptr];
     NSError *ioError = nil;
@@ -241,7 +241,7 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                 args.push_back("-Wno-system-headers");
             }
             // cc1 exceptions are disabled by default; -fno-exceptions is a driver-only flag.
-            if (cpp && !objcxx) args.push_back("-fno-rtti");
+            if (cpp && !objcxx && !includes) args.push_back("-fno-rtti");
             NSString *resource = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClangResources"];
             NSString *builtins = [resource stringByAppendingPathComponent:@"include"];
             NSString *headers = [sdk.path stringByAppendingPathComponent:@"usr/include"];
@@ -263,11 +263,23 @@ static NSString *CompileInternal(NSString *source, NSURL *dir, NSInteger languag
                     args.push_back("-fcxx-exceptions");
                 }
                 for(NSString *define in options[@"defines"]){args.push_back("-D");args.push_back(define.UTF8String);}
+            } else if(sdk && includes){
+                if(cpp){
+                    args.push_back("-internal-isystem");args.push_back(cxx.fileSystemRepresentation);
+                    args.push_back("-fexceptions");args.push_back("-fcxx-exceptions");
+                }
+                const char *nativeArgs[]={"-fblocks","-fgnuc-version=4.2.1","-isysroot",sdk.fileSystemRepresentation,
+                    "-resource-dir",resource.fileSystemRepresentation,"-internal-isystem",builtins.fileSystemRepresentation,
+                    "-internal-externc-isystem",headers.fileSystemRepresentation,"-iframework",frameworks.fileSystemRepresentation,
+                    "-nostdsysteminc","-nobuiltininc"};
+                args.append(std::begin(nativeArgs),std::end(nativeArgs));
+                for(NSString *define in options[@"defines"]){args.push_back("-D");args.push_back(define.UTF8String);}
             } else {
                 args.push_back("-ffreestanding");
                 args.push_back("-nobuiltininc");
                 args.push_back("-nostdsysteminc");
             }
+            for(NSString *path in includes){args.push_back("-I");args.push_back(path.fileSystemRepresentation);}
             NSString *at=completion && !completion[@"rename"]?[NSString stringWithFormat:@"%@:%@:%@",input.path,completion[@"line"],completion[@"column"]]:nil;
             if(at){args.push_back("-code-completion-at");args.push_back(at.UTF8String);args.push_back("-code-completion-brief-comments");}
             args.push_back(input.fileSystemRepresentation);
@@ -347,4 +359,10 @@ NSString *FormatNativeSourceRange(NSString *source, BOOL objc, NSRange selected)
 
 NSString *FormatNativeSource(NSString *source, BOOL objc) {
     return FormatNativeSourceRange(source,objc,NSMakeRange(0,source.length));
+}
+
+NSString *CompilePackageUnit(NSString *body,NSURL *dir,NSString *file,NSURL *sdk,BOOL release,BOOL check,NSArray *includes,NSArray *defines){
+    NSString *ext=file.pathExtension;
+    NSInteger language=[ext isEqual:@"m"]?5:[ext isEqual:@"mm"]?8:[ext isEqual:@"c"]?1:2;
+    return CompileInternal(body,dir,language,file,sdk,release,check,@{@"defines":defines},nil,nil,nil,nil,includes);
 }
