@@ -317,7 +317,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
             NSString *bk=PString(buildID); NSDictionary *build=bk ? PDict(objects[bk]) : nil;
             NSString *ref=PString(build[@"fileRef"]);
             NSURL *url=ref ? paths[ref] : nil;
-            if (!url || ![(swift?@[@"m",@"swift"]:@[@"m",@"mm"]) containsObject:url.pathExtension]) {
+            if (!url || ![(swift?@[@"m",@"mm",@"swift"]:@[@"m",@"mm"]) containsObject:url.pathExtension]) {
                 Fail(reason,@"Target contains unsupported or unresolved sources. Only Objective-C .m and Objective-C++ .mm are supported; Swift and standalone C/C++ targets are not imported."); return nil;
             }
             if (!AddXcodeSource(url,base,sources,origins,reason,swift)) return nil;
@@ -338,7 +338,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
             NSNumber *regular=nil; [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
             if (!regular.boolValue) continue;
             NSString *ext=file.pathExtension.lowercaseString;
-            if ([(swift?@[@"m",@"h",@"swift"]:@[@"m",@"mm",@"h",@"hpp"]) containsObject:ext]) {
+            if ([(swift?@[@"m",@"mm",@"h",@"hpp",@"swift"]:@[@"m",@"mm",@"h",@"hpp"]) containsObject:ext]) {
                 if (!AddXcodeSource(file,base,sources,origins,reason,swift)) return nil;
             } else if ([@[@"swift",@"c",@"cc",@"cpp",@"cxx",@"s",@"metal"] containsObject:ext]) {
                 Fail(reason,@"Synchronized target contains an unsupported source language."); return nil;
@@ -349,7 +349,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
     // along, but never import arbitrary external source or execute any scripts.
     for (NSString *key in paths) {
         NSURL *file=paths[key];
-        if ([(swift?@[@"h"]:@[@"h",@"hpp"]) containsObject:file.pathExtension] && !AddXcodeSource(file,base,sources,origins,reason,swift)) return nil;
+        if ([@[@"h",@"hpp"] containsObject:file.pathExtension] && !AddXcodeSource(file,base,sources,origins,reason,swift)) return nil;
     }
     BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
     if ((!swift && !sources[@"main.m"]) || (swift && !hasSwift)) { Fail(reason,swift?@"The application target has no Swift files.":@"A target main.m is required by ipmlxd."); return nil; }
@@ -461,11 +461,11 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
         NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;BOOL valid=YES;
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             NSString *name=file.lastPathComponent;
-            if(![@[@"swift",@"m",@"h"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
+            if(![@[@"swift",@"m",@"mm",@"h",@"hpp"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
             NSString *relative=[file.path substringFromIndex:stage.path.length];
             if([relative containsString:@"/Tests/"] || [relative containsString:@"/UITests/"])continue;
             NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-            if(!regular.boolValue || !size || size.unsignedLongLongValue>2*1024*1024 || sources.count>=31 || total+size.unsignedLongLongValue>8*1024*1024 || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|h)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
+            if(!regular.boolValue || !size || size.unsignedLongLongValue>2*1024*1024 || sources.count>=31 || total+size.unsignedLongLongValue>8*1024*1024 || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](swift|m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
             NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){valid=NO;break;}
             sources[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
         }
@@ -496,21 +496,30 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
             NSArray *children=[fm contentsOfDirectoryAtURL:sourcesRoot includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr];
             NSMutableArray<NSURL *> *targets=[NSMutableArray array];
             for(NSURL *child in children){NSNumber *directory=nil;[child getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];if(directory.boolValue)[targets addObject:child];}
-            if(targets.count==1){
-                NSURL *folder=targets.firstObject;NSString *module=folder.lastPathComponent;
-                BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
-                NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;
-                for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
-                    NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
-                    NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-                    if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || size.unsignedLongLongValue>512*1024 || total+size.unsignedLongLongValue>2*1024*1024 || files.count>=32 || [seen containsObject:name.lowercaseString]){ok=NO;break;}
-                    NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
-                    files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
+            if(targets.count && targets.count<=8){
+                NSMutableDictionary *modules=[NSMutableDictionary dictionary];
+                NSMutableSet *moduleNames=[NSMutableSet set];
+                NSUInteger total=0;
+                for(NSURL *folder in targets){
+                    NSString *module=folder.lastPathComponent;
+                    if([moduleNames containsObject:module.lowercaseString])break;
+                    [moduleNames addObject:module.lowercaseString];
+                    BOOL ok=module.length<=60 && [module rangeOfString:@"^[A-Za-z_][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound;
+                    NSMutableDictionary *files=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];
+                    for(NSURL *file in [fm enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+                        NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(!regular.boolValue)continue;
+                        NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+                        if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || size.unsignedLongLongValue>512*1024 || total+size.unsignedLongLongValue>2*1024*1024 || files.count>=32 || [seen containsObject:name.lowercaseString]){ok=NO;break;}
+                        NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
+                        files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
+                    }
+                    if(!ok || !files.count)break;
+                    modules[module]=files;
                 }
-                if(ok && files.count)result=@{@"module":module,@"sources":files};
+                if(modules.count==targets.count)result=@{@"modules":modules};
             }
         }
-        if(!result)Fail(reason,@"Expected one Package.swift and one pure-Swift Sources/Module directory. Executables, resources and multi-target packages are not supported.");
+        if(!result)Fail(reason,@"Expected one Package.swift and 1–8 Swift libraries under Sources. Check duplicate names, non-Swift files and size limits.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }

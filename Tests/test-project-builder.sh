@@ -44,6 +44,15 @@ for filename,unsupported in [('xcode.zip',False),('swift.zip',True)]:
         z.writestr('Sample/Sample/main.m','#import "Helper.h"\nint main(void){return helper();}')
         z.writestr('Sample/Sample/Helper.h','int helper(void);')
         z.writestr('Sample/Sample/'+('Helper.swift' if unsupported else 'Helper.m'),'int helper(void){return 0;}')
+for invalid in [False,True]:
+    with zipfile.ZipFile(root/('bad-module.zip' if invalid else 'modules.zip'),'w') as z:
+        z.writestr('Example/Package.swift','// fixture')
+        z.writestr('Example/Sources/First/A.swift','public let answer=42')
+        z.writestr('Example/Sources/Second/B.swift','import First')
+        if invalid: z.writestr('Example/Sources/Second/main.swift','print(answer)')
+with zipfile.ZipFile(root/'mixed.zip','w') as z:
+    for path in ['App.swift','Bridge.m','Bridge.mm','Bridge.hpp','Bridging.h']:
+        z.writestr(path,'// source')
 PY
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"

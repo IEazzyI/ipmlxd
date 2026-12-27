@@ -14,15 +14,15 @@ class DeviceFixtures(unittest.TestCase):
     def test_step_coverage(self):
         groups = re.findall(r'@\[@"([0-9.]+)",@\[([^\]]+)\]\]', CODE)
         steps = [name for _,items in groups for name in re.findall(r'@"([^"]+)"',items)]
-        self.assertEqual(len(steps),19)
+        self.assertEqual(len(steps),23)
         self.assertEqual(len(set(steps)),len(steps))
         for step in steps:
             self.assertIn('[name isEqual:@"'+step+'"]',CODE)
         self.assertEqual(steps[steps.index('Signing')-1],'UIKit IPA')
         self.assertEqual([v for v,_ in groups[:5]],['0','0.1.0','0.2.0','0.3.0','0.4.0'])
         early = [name for _,items in groups[:5] for name in re.findall(r'@"([^"]+)"',items)]
-        self.assertEqual(len(early),13)
-        self.assertEqual(early[-2:],['Swift','SwiftUI compile'])
+        self.assertEqual(len(early),17)
+        self.assertEqual(early[-6:],['Swift','SwiftUI compile','Swift cycle','Swift modules','Swift mixed','Swift main.swift'])
         self.assertFalse(set(early) & {'Signing','UIKit IPA','SwiftUI IPA','UIKit','SwiftUI','Project ZIP'})
         self.assertIn('if(!self.fullSuite && [group[0] isEqual:@"0.4.0"])break;',CODE)
 

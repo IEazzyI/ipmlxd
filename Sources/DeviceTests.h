@@ -87,7 +87,7 @@ static NSArray *DTStages(void){
         @[@"0.1.0",@[@"LLVM"]],
         @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
         @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
-        @[@"0.4.0",@[@"Swift",@"SwiftUI compile"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile",@"Swift cycle",@"Swift modules",@"Swift mixed",@"Swift main.swift"]],
         @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
         @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
         @[@"0.7.0",@[@"Signing"]],
@@ -236,6 +236,42 @@ static NSArray *DTStages(void){
         NSURL *signedIPA=[dir URLByAppendingPathComponent:@"signed.ipa"];
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
+    }
+    if([name isEqual:@"Swift cycle"]){
+        NSDictionary *loop=@{@"Left":@{@"L.swift":@"import Right"},@"Right":@{@"R.swift":@"import Left"}};
+        return DTCheck(SwiftPackageOrder(loop,nil)!=nil,@"Circular package imports were accepted");
+    }
+    if([name isEqual:@"Swift modules"] || [name isEqual:@"Swift mixed"] || [name isEqual:@"Swift main.swift"]){
+        if(!SwiftCompilerPresent())return @"SKIP: Swift compiler";
+        if(!SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift SDK";
+        NSURL *sandbox=[dir URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        if(![fm createDirectoryAtURL:sandbox withIntermediateDirectories:NO attributes:nil error:nullptr])return DTCheck(NO,@"Staging");
+        NSMutableDictionary *settings=[self.settings mutableCopy];
+        NSDictionary *sources=nil;
+        if([name isEqual:@"Swift modules"]){
+            NSURL *zip=[sandbox URLByAppendingPathComponent:@"Libraries.zip"];
+            NSDictionary *files=@{@"Package.swift":@"// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: \"Test\", targets: [.target(name: \"BaseKit\"), .target(name: \"AnswerKit\", dependencies: [\"BaseKit\"])])",
+                @"Sources/BaseKit/Base.swift":@"/*\nimport AnswerKit\n*/\npublic func value() -> Int { 21 }",
+                @"Sources/AnswerKit/Answer.swift":@"import BaseKit\npublic func answer() -> Int { value() * 2 }"};
+            NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+            for(NSString *path in files)entries[path]=[files[path] dataUsingEncoding:NSUTF8StringEncoding];
+            if(!WriteProjectZIP(zip,entries,nullptr))return DTCheck(NO,@"Package ZIP write");
+            NSDictionary *pkg=ReadSwiftPackageZIP(zip,&reason);
+            if([pkg[@"modules"] count]!=2)return DTCheck(NO,reason ?: @"Module count");
+            settings[@"swiftPackages"]=pkg[@"modules"];
+            sources=@{@"App.swift":@"import AnswerKit\n@main struct App { static func main() { print(answer()) } }"};
+        }else if([name isEqual:@"Swift mixed"]){
+            sources=@{@"App.swift":@"@main struct App { static func main() { print(nativeAnswer()) } }",
+                @"Bridging.h":@"int nativeAnswer(void);",
+                @"Helper.m":@"int halfAnswer(void){ return 21; }",
+                @"Scale.hpp":@"inline int twice(int n){return n*2;}",
+                @"Helper.mm":@"#include \"Scale.hpp\"\nextern \"C\" int halfAnswer(void);\nextern \"C\" int nativeAnswer(void){return twice(halfAnswer());}"};
+        }else{
+            sources=@{@"main.swift":@"print(answer())",@"Value.swift":@"func answer() -> Int { 42 }"};
+        }
+        NSString *log=BuildSwiftWorkspace(sources,settings,sandbox,self.swiftSDK,YES);
+        if(![log hasPrefix:@"PASS:"])return log;
+        return DTInspect([sandbox URLByAppendingPathComponent:@"Demo-unsigned.ipa"],sandbox,bundle,NO);
     }
     if([name isEqual:@"SwiftUI compile"] || [name isEqual:@"Swift"] || [name isEqual:@"SwiftUI IPA"]){
         if(!SwiftCompilerPresent())return @"SKIP: Swift compiler";

@@ -28,6 +28,8 @@ NSString *CompileProjectUnit(NSString *source,NSURL *work,NSString *name,NSURL *
     return CompileWithOptions(source,work,5,name.stringByDeletingPathExtension,sdk,release);
 }
 NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *frameworks,BOOL objcxx){return LinkUIKitWithFrameworks(objects,out,sdk,frameworks);}
+extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
+extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc!=2) return 2;
@@ -69,6 +71,12 @@ int main(int argc,char **argv) {
         NSURL *zip=[dir URLByAppendingPathComponent:@"Roundtrip.zip"];
         if (!WriteProjectZIP(zip,entries,nullptr)) return 8;
         NSString *reason=nil;
+        NSDictionary *pkg=ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"modules.zip"],&reason);
+        if([pkg[@"modules"] count]!=2 || ![pkg[@"modules"][@"Second"][@"B.swift"] isEqual:@"import First"])return 60;
+        if(ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"bad-module.zip"],&reason))return 61;
+        NSDictionary *mixed=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"mixed.zip"],&reason);
+        if([mixed[@"sources"] count]!=5 || !mixed[@"sources"][@"Bridge.mm"] || !mixed[@"sources"][@"Bridge.hpp"])return 62;
+        reason=nil;
         NSDictionary *read=ReadProjectZIP(zip,&reason);
         if (![read[@"sources"] isEqual:sources] || ![read[@"settings"] isEqual:withIcons]) { NSLog(@"ZIP failure: %@",reason); return 9; }
         if (ReadProjectZIP([dir URLByAppendingPathComponent:@"unsafe.zip"],&reason)) return 10;

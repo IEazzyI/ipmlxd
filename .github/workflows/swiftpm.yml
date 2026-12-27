@@ -1,0 +1,41 @@
+name: SwiftPM for ipmlxd
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Trusted public Swift library (owner/repository)
+        required: true
+        type: string
+      ref:
+        description: Branch, tag or commit
+        required: true
+        default: main
+        type: string
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: library
+          persist-credentials: false
+      - name: Resolve with Swift Package Manager
+        run: |
+          python3 Scripts/swiftpm_export.py library
+          mkdir -p phone-package
+          unzip -q ipmlxd-package.zip -d phone-package
+          if test -f library/Package.resolved; then cp library/Package.resolved phone-package/; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipmlxd-package
+          path: phone-package/
+          if-no-files-found: error
+          retention-days: 1

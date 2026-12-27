@@ -104,7 +104,7 @@ static NSString *LinkApplicationObjects(NSArray<NSURL *> *objects, NSURL *out, N
 }
 
 NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,NO);}
-NSString *LinkSwiftObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,NO,YES);}
+NSString *LinkSwiftObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks,BOOL objcxx){return LinkApplicationObjects(objects,out,sdk,extraFrameworks,objcxx,YES);}
 NSString *LinkUIKitWithFrameworks(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *extraFrameworks){return LinkUIKitProjectObjects(objects,out,sdk,extraFrameworks,NO);}
 NSString *LinkUIKitObjects(NSArray<NSURL *> *objects, NSURL *out, NSURL *sdk) { return LinkUIKitWithFrameworks(objects,out,sdk,@[]); }
 

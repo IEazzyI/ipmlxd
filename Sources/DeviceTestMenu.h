@@ -65,7 +65,7 @@
     BOOL signing=full && SigningData(@"p12").length && SigningData(@"profile").length && SDKIsValid(self.sdkURL);
     NSString *message=AIText(@"Временный проект. Оставьте приложение открытым. Предыдущий отчёт будет заменён. ZIP содержит логи и снимки тестовых экранов. Ничего не отправляется автоматически.",
         @"Keep the app open. A temporary project will replace the previous test report. The ZIP contains logs and test previews. Nothing is sent automatically.");
-    if(!full)message=AIText(@"Редактор, файлы, LLVM, C/C++, Objective-C, UIKit, Swift и SwiftUI. Без предпросмотра, IPA и подписи. Оставьте приложение открытым. Предыдущий отчёт заменится.",@"Editor, files, LLVM, C/C++, Objective-C, UIKit, Swift and SwiftUI. No preview, IPA or signing. Keep the app open. Replaces the previous report.");
+    if(!full)message=AIText(@"Редактор, файлы, LLVM, C/C++, Objective-C, UIKit, Swift и SwiftUI. Временные IPA без установки и подписи. Оставьте приложение открытым. Предыдущий отчёт заменится.",@"Editor, files, LLVM, C/C++, Objective-C, UIKit, Swift and SwiftUI. Temporary IPAs without installation or signing. Keep the app open. Replaces the previous report.");
     if(signing)message=[message stringByAppendingString:AIText(@"\nПодпись использует ваш профиль только для временного IPA. Без установки.",
         @"\nOptional signing uses your profile for a temporary IPA. Nothing is installed.")];
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:(full?AIText(@"Полное тестирование",@"Full self-test"):AIText(@"Этапы 0–0.4.0",@"Stages 0–0.4.0")) message:message preferredStyle:UIAlertControllerStyleAlert];
