@@ -61,18 +61,17 @@ static BOOL PMExtrasValid(NSDictionary *settings){
     id extras=settings[@"swiftExtras"];
     if(!extras)return YES;
     if(![extras isKindOfClass:NSDictionary.class] || ![settings[@"swiftPackages"] isKindOfClass:NSDictionary.class])return NO;
-    NSUInteger nativeBytes=0;
     for(NSString *module in extras){
         NSDictionary *item=extras[module];
         if(!PMComponent(module) || !settings[@"swiftPackages"][module] || ![item isKindOfClass:NSDictionary.class])return NO;
         NSDictionary *native=item[@"nativeSources"];
         if(native){
-            if(item[@"archive"] || ![native isKindOfClass:NSDictionary.class] || !native.count || native.count>2048 ||
+            if(item[@"archive"] || ![native isKindOfClass:NSDictionary.class] || !native.count ||
                (![item[@"publicHeadersPath"] isEqual:@"."] && !PMNativePath(item[@"publicHeadersPath"])))return NO;
             NSMutableSet *seen=[NSMutableSet set];
             for(NSString *path in native){
                 if(!PMNativePath(path) || (!PMUnit(path) && !PMHeader(path)) || [seen containsObject:path.lowercaseString] ||
-                   ![native[path] isKindOfClass:NSString.class] || (nativeBytes+=[native[path] lengthOfBytesUsingEncoding:NSUTF8StringEncoding])>32*1024*1024)return NO;
+                   ![native[path] isKindOfClass:NSString.class])return NO;
                 [seen addObject:path.lowercaseString];
             }
         }

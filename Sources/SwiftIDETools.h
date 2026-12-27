@@ -15,7 +15,7 @@ static NSString *NativeSwiftFormat(NSString *source,NSString **failure) {
     Format format=handle?(Format)dlsym(handle,"ipmlxd_swift_format"):nullptr;
     if(!format){if(failure)*failure=@"Native swift-format is not bundled or could not load.";return nil;}
     NSData *input=[source dataUsingEncoding:NSUTF8StringEncoding];
-    if(!input || input.length>2*1024*1024){if(failure)*failure=@"Source limit exceeded.";return nil;}
+    if(!input){if(failure)*failure=@"Cannot encode source.";return nil;}
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *dir=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nullptr])return nil;
@@ -66,10 +66,10 @@ static NSDictionary *LocalSourceKit(NSDictionary<NSString *,NSString *> *sources
                 [args addObjectsFromArray:@[@"-I",[modules URLByAppendingPathComponent:name].path]];
         }
     }
-    BOOL valid=sources.count && sources.count<=256 && sources[file]!=nil;NSUInteger total=0;
+    BOOL valid=sources.count && sources[file]!=nil;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSData *data=[sources[name] dataUsingEncoding:NSUTF8StringEncoding];
-        if(!SwiftFilenameValid(name) || !data || data.length>2*1024*1024 || (total+=data.length)>8*1024*1024){valid=NO;break;}
+        if(!SwiftFilenameValid(name) || !data){valid=NO;break;}
         NSURL *dest=[dir URLByAppendingPathComponent:name];if(![data writeToURL:dest atomically:YES]){valid=NO;break;}
         if([name.pathExtension isEqual:@"swift"])[args addObject:dest.path];
     }

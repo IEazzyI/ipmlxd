@@ -5,6 +5,9 @@
 #include <zlib.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,12 +41,60 @@ static NSString *RealPath(NSString *path) {
     if (!p) return nil;
     NSString *s = [NSString stringWithUTF8String:p]; free(p); return s;
 }
-static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links, NSString **reason, BOOL project=NO,BOOL swiftArchive=NO) {
+static uint64_t R64(const uint8_t *p){return R32(p)|((uint64_t)R32(p+4)<<32);}
+static BOOL ExpandEntry(NSURL *dest,const uint8_t *input,uint64_t packed,uint64_t plain,
+                        uint16_t method,uint32_t crc,NSString **reason){
+    int fd=open(dest.fileSystemRepresentation,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
+    if(fd<0)return Fail(reason,[NSString stringWithUTF8String:strerror(errno)]);
+    uint32_t checksum=0;
+    uint64_t written=0;
+    int ioError=0;
+    auto writePart=[&](const uint8_t *bytes,size_t size){
+        if(size>plain-written)return false;
+        checksum=(uint32_t)crc32(checksum,bytes,(uInt)size);
+        while(size){
+            ssize_t n=write(fd,bytes,size);
+            if(n<0 && errno==EINTR)continue;
+            if(n<=0){ioError=errno ?: EIO;return false;}
+            size-=n;written+=n;bytes+=n;
+        }
+        return true;
+    };
+    BOOL ok=YES;
+    if(!method){
+        ok=plain==packed;
+        while(ok && written<plain)ok=writePart(input+written,(size_t)MIN(plain-written,1024*1024));
+    }else{
+        z_stream z={};
+        ok=inflateInit2(&z,-MAX_WBITS)==Z_OK;
+        if(ok){
+            uint8_t buffer[32768];uint64_t sent=0;
+            for(;;){
+                if(!z.avail_in && sent<packed){
+                    z.next_in=(Bytef *)(input+sent);z.avail_in=(uInt)MIN(packed-sent,1024*1024);sent+=z.avail_in;
+                }
+                z.next_out=buffer;z.avail_out=sizeof(buffer);
+                int status=inflate(&z,Z_NO_FLUSH);
+                if(!writePart(buffer,sizeof(buffer)-z.avail_out)){ok=NO;break;}
+                if(status==Z_STREAM_END){ok=sent==packed && !z.avail_in;break;}
+                if(status!=Z_OK){ok=NO;break;}
+            }
+            inflateEnd(&z);
+        }
+    }
+    if(close(fd)!=0)ioError=errno;
+    if(!ok || ioError || written!=plain || checksum!=crc){
+        unlink(dest.fileSystemRepresentation);
+        return Fail(reason,ioError?[NSString stringWithUTF8String:strerror(ioError)]:@"ZIP size, stream or CRC mismatch.");
+    }
+    return YES;
+}
+static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links, NSString **reason, BOOL project=NO) {
     NSNumber *size = nil;
     if (![archive getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] ||
-        size.unsignedLongLongValue > (project ? (swiftArchive?64ULL:32ULL)*1024*1024 : MaxArchive)) return Fail(reason,project?(swiftArchive?@"ZIP превышает 64 МБ или недоступен.":@"ZIP превышает 32 МБ или недоступен."):@"ZIP exceeds 512 MB or is unreadable.");
-    NSData *data = [NSData dataWithContentsOfURL:archive options:NSDataReadingMappedIfSafe error:nullptr];
-    if (!data || data.length < 22 || data.length > MaxArchive) return Fail(reason, @"Invalid ZIP size.");
+        (!project && size.unsignedLongLongValue>MaxArchive))return Fail(reason,@"Archive unavailable or SDK too large.");
+    NSData *data=[NSData dataWithContentsOfURL:archive options:NSDataReadingMappedIfSafe error:nullptr];
+    if(!data || data.length<22 || (!project && data.length>MaxArchive))return Fail(reason,@"Invalid ZIP size.");
     const uint8_t *p = (const uint8_t *)data.bytes;
     uint64_t n = data.length, end = n-22, low = n > 65557 ? n-65557 : 0;
     for (;;) {
@@ -51,26 +102,54 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
         if (end==low) return Fail(reason, @"ZIP end record missing.");
         --end;
     }
-    uint16_t count = R16(p+end+10);
-    uint32_t cdSize = R32(p+end+12), cd = R32(p+end+16);
-    if (R16(p+end+4) || R16(p+end+6) || R16(p+end+8)!=count ||
-        !count || count==65535 || (project && count>(swiftArchive?8192:120)) || !Fits(cd,cdSize,end) || (uint64_t)cd+cdSize!=end)
-        return Fail(reason, @"Only single-volume ZIP32 is supported.");
+    uint64_t count=R16(p+end+10),cdSize=R32(p+end+12),cd=R32(p+end+16);
+    if(R16(p+end+4) || R16(p+end+6) || R16(p+end+8)!=count)return Fail(reason,@"Multi-volume ZIP is unsupported.");
+    if(end>=20 && R32(p+end-20)==0x07064b50){
+        uint64_t record=R64(p+end-12);
+        if(R32(p+end-16) || R32(p+end-4)!=1 || !Fits(record,56,end-20) || R32(p+record)!=0x06064b50 ||
+           R64(p+record+4)!=end-20-record-12 || R32(p+record+16) || R32(p+record+20) ||
+           R64(p+record+24)!=R64(p+record+32))return Fail(reason,@"Invalid ZIP64 directory.");
+        count=R64(p+record+32);cdSize=R64(p+record+40);cd=R64(p+record+48);end=record;
+    }
+    if(!count || count>cdSize/46 || !Fits(cd,cdSize,end) || cd+cdSize!=end)return Fail(reason,@"Invalid ZIP directory.");
+    NSNumber *available=nil;
+    [root getResourceValue:&available forKey:NSURLVolumeAvailableCapacityKey error:nullptr];
+    uint64_t budget=available?available.unsignedLongLongValue:UINT64_MAX;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
     uint64_t pos=cd, total=0;
-    for (uint32_t i=0; i<count; ++i) {
+    for (uint64_t i=0; i<count; ++i) {
         @autoreleasepool {
             if (!Fits(pos,46,end) || R32(p+pos)!=0x02014b50) return Fail(reason, @"Invalid central directory.");
             const uint8_t *h=p+pos;
             uint16_t flags=R16(h+8), method=R16(h+10), nl=R16(h+28), xl=R16(h+30), cl=R16(h+32);
-            uint32_t crc=R32(h+16), packed=R32(h+20), plain=R32(h+24), off=R32(h+42);
+            uint32_t crc=R32(h+16);uint64_t packed=R32(h+20), plain=R32(h+24), off=R32(h+42);
             uint16_t kind=(R32(h+38)>>16)&0170000;
             uint64_t next=pos+46+nl+xl+cl;
-            if (next>end || R16(h+34) || (flags & ~(uint16_t)0x080e) || (method!=0 && method!=8) ||
-                plain>MaxEntry || total+plain>MaxTotal || (project && (plain>(swiftArchive?64:4)*1024*1024 || total+plain>(swiftArchive?96ULL:32ULL)*1024*1024)) || !nl)
-                return Fail(reason, @"Unsupported ZIP entry or extraction size limit exceeded.");
+            if(next>end || R16(h+34) || (flags & ~(uint16_t)0x080e) || (method!=0 && method!=8) || !nl)
+                return Fail(reason,@"Unsupported ZIP entry.");
+            if(packed==UINT32_MAX || plain==UINT32_MAX || off==UINT32_MAX){
+                uint64_t cursor=pos+46+nl,limit=cursor+xl;
+                bool found=false;
+                while(Fits(cursor,4,limit)){
+                    uint16_t type=R16(p+cursor),length=R16(p+cursor+2);cursor+=4;
+                    if(!Fits(cursor,length,limit))return Fail(reason,@"Invalid ZIP extra field.");
+                    if(type==1){
+                        uint64_t stop=cursor+length;
+                        auto read=[&](uint64_t &value){
+                            if(value!=UINT32_MAX)return true;
+                            if(!Fits(cursor,8,stop))return false;
+                            value=R64(p+cursor);cursor+=8;return true;
+                        };
+                        found=read(plain) && read(packed) && read(off);break;
+                    }
+                    cursor+=length;
+                }
+                if(!found)return Fail(reason,@"Missing ZIP64 entry sizes.");
+            }
+            if(!project && (plain>MaxEntry || plain>MaxTotal-total))return Fail(reason,@"SDK extraction size limit exceeded.");
+            if(plain>budget-total)return Fail(reason,@"Недостаточно места для распаковки проекта.");
             NSString *name=[[NSString alloc] initWithBytes:h+46 length:nl encoding:NSUTF8StringEncoding];
             BOOL directory=[name hasSuffix:@"/"] || kind==0040000;
             BOOL symlink=kind==0120000;
@@ -100,13 +179,17 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
             }
             if (![fm createDirectoryAtURL:[dest URLByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:&err])
                 return Fail(reason,err.localizedDescription);
-            if (symlink && plain>4096) return Fail(reason,@"Invalid symbolic link.");
-            NSMutableData *body=[NSMutableData dataWithLength:MAX(plain,1U)];
+            if(!symlink){
+                if(!ExpandEntry(dest,p+start,packed,plain,method,crc,reason))return NO;
+                continue;
+            }
+            if (packed>UINT32_MAX || plain>4096) return Fail(reason,@"Invalid symbolic link.");
+            NSMutableData *body=[NSMutableData dataWithLength:MAX(plain,1ULL)];
             if (method==0) {
                 if (packed!=plain) return Fail(reason,@"Stored ZIP size mismatch.");
                 if (plain) memcpy(body.mutableBytes,p+start,plain);
             } else {
-                z_stream z={}; z.next_in=(Bytef *)(p+start); z.avail_in=packed;
+                z_stream z={}; z.next_in=(Bytef *)(p+start); z.avail_in=(uInt)packed;
                 z.next_out=(Bytef *)body.mutableBytes; z.avail_out=(uInt)body.length;
                 if (inflateInit2(&z,-MAX_WBITS)!=Z_OK) return Fail(reason,@"Cannot initialize inflater.");
                 int status=inflate(&z,Z_FINISH);
@@ -115,7 +198,7 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
                 if (!good) return Fail(reason,@"Invalid compressed ZIP data.");
             }
             body.length=plain;
-            if ((uint32_t)crc32(0,(const Bytef *)body.bytes,plain)!=crc) return Fail(reason,@"ZIP CRC mismatch.");
+            if ((uint32_t)crc32(0,(const Bytef *)body.bytes,(uInt)plain)!=crc) return Fail(reason,@"ZIP CRC mismatch.");
             if (symlink) {
                 NSString *target=[[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
                 if (!target.length || [target hasPrefix:@"/"] || [target containsString:@"\\"] ||
@@ -124,8 +207,7 @@ static BOOL Extract(NSURL *archive, NSURL *root, NSMutableArray<NSURL *> *links,
                 NSString *lexical=[[dest.URLByDeletingLastPathComponent.path stringByAppendingPathComponent:target] stringByStandardizingPath];
                 if (!Inside(lexical,root.path.stringByStandardizingPath)) return Fail(reason,@"Symbolic link escapes archive.");
                 [pending addObject:@{@"url":dest,@"target":target}];
-            } else if (![body writeToURL:dest options:NSDataWritingWithoutOverwriting error:&err])
-                return Fail(reason,err.localizedDescription);
+            }
         }
     }
     if (pos!=end) return Fail(reason,@"Central directory length mismatch.");
@@ -227,12 +309,12 @@ NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
             [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
             if (!regular.boolValue || !ProjectFileNameValid(name)) { ok=NO; break; }
             NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-            if (!source || source.length>2*1024*1024) { ok=NO; break; }
+            if (!source) { ok=NO; break; }
             sources[name]=source;
         }
         NSData *data=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
         id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
-        if (ok && sources[@"main.m"] && sources.count<=100 && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
+        if (ok && sources[@"main.m"] && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
             result=@{@"sources":sources,@"settings":settings};
         else Fail(reason,@"Invalid project ZIP: expected main.m, flat .m/.h files and project.json.");
     }
@@ -257,7 +339,7 @@ static NSURL *XcodePath(NSDictionary *node, NSURL *parent, NSURL *base) {
     return resolved;
 }
 static BOOL MapXcodeGroup(NSString *key, NSURL *parent, NSURL *base, NSDictionary *objects, NSMutableDictionary *paths, NSMutableSet *visited, NSUInteger depth) {
-    if (!key || depth>48 || visited.count>4096 || [visited containsObject:key]) return NO;
+    if (!key || depth>48 || [visited containsObject:key]) return NO;
     [visited addObject:key];
     NSDictionary *node=PDict(objects[key]); if (!node) return NO;
     NSString *kind=PString(node[@"isa"]);
@@ -277,13 +359,12 @@ static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *source
     NSNumber *regular=nil,*size=nil;
     [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
     [file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-    if (!(ProjectFileNameValid(name) || (swift && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.]swift$" options:NSRegularExpressionSearch].location!=NSNotFound)) || !real || !root || !Inside(real,root) || !regular.boolValue || !size || size.unsignedLongLongValue>4*1024*1024)
-        return Fail(reason,[@"Missing, oversized or unsupported source: " stringByAppendingString:name ?: @"?"]);
+    if (!(ProjectFileNameValid(name) || (swift && name.length<=100 && [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.]swift$" options:NSRegularExpressionSearch].location!=NSNotFound)) || !real || !root || !Inside(real,root) || !regular.boolValue || !size)
+        return Fail(reason,[@"Missing or unsupported source: " stringByAppendingString:name ?: @"?"]);
     NSString *old=origins[name.lowercaseString];
     if (old) return [old isEqualToString:real] ? YES : Fail(reason,[@"Duplicate filename after flattening: " stringByAppendingString:name]);
-    if (sources.count>=(swift?256:100)) return Fail(reason,@"Too many source/header files.");
     NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-    if (!source || source.length>2*1024*1024) return Fail(reason,[@"Source must be UTF-8: " stringByAppendingString:name]);
+    if (!source) return Fail(reason,[@"Source must be UTF-8: " stringByAppendingString:name]);
     origins[name.lowercaseString]=real; sources[name]=source;
     return YES;
 }
@@ -318,7 +399,7 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
         name=[[[name substringToIndex:1] lowercaseString] stringByAppendingString:[name substringFromIndex:1]];
         NSURL *json=[folder URLByAppendingPathComponent:@"Contents.json"];
         NSNumber *size=nil;
-        if(![json getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] || size.unsignedLongLongValue>65536)continue;
+        if(![json getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr])continue;
         NSData *data=[NSData dataWithContentsOfURL:json];
         NSDictionary *doc=data?PDict([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]):nil;
         NSString *light=nil,*dark=nil;
@@ -333,7 +414,6 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
         if(!light)continue;
         NSString *expr=dark?[NSString stringWithFormat:@"Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(%@) : UIColor(%@) })",dark,light]:light;
         if(colors[name] && ![colors[name] isEqual:expr])return Fail(reason,@"Conflicting catalog colors.");
-        if(colors.count>=512)return Fail(reason,@"Too many catalog colors.");
         colors[name]=expr;
     }
     if(!colors.count)return YES;
@@ -416,7 +496,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
     NSFileManager *fm=NSFileManager.defaultManager;
     NSMutableDictionary *files=[NSMutableDictionary dictionary];
     NSMutableSet *visited=[NSMutableSet set];
-    NSUInteger total=0;
+
     for(NSURL *root in roots){
         NSNumber *dir=nil;
         if(![root getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nullptr])continue;
@@ -429,7 +509,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
             if([file.path containsString:@".xcassets/"]){
                 if(![parent.pathExtension isEqual:@"imageset"] || ![key isEqual:@"Contents.json"])continue;
                 NSData *bytes=[NSData dataWithContentsOfURL:file];
-                if(!bytes.length || bytes.length>65536)continue;
+                if(!bytes.length)continue;
                 NSDictionary *doc=PDict([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nullptr]);
                 for(id raw in PArray(doc[@"images"])) @autoreleasepool {
                     NSDictionary *image=PDict(raw);
@@ -442,7 +522,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
                     NSString *name=[NSString stringWithFormat:@"%@%@.%@",parent.lastPathComponent.stringByDeletingPathExtension,suffix,filename.pathExtension.lowercaseString];
                     if(!XcodeAssetPath(name))continue;
                     NSData *body=[NSData dataWithContentsOfURL:[parent URLByAppendingPathComponent:filename]];
-                    if(!body || body.length>8*1024*1024 || (total+=body.length)>42*1024*1024)return Fail(reason,@"Missing or oversized catalog image.");
+                    if(!body)return Fail(reason,@"Cannot read catalog image.");
                     if(files[name] && ![files[name] isEqual:[body base64EncodedStringWithOptions:0]])return Fail(reason,@"Duplicate catalog image.");
                     files[name]=[body base64EncodedStringWithOptions:0];
                 }
@@ -453,7 +533,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
             NSNumber *regular=nil;
             if(![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue)continue;
             NSData *body=[NSData dataWithContentsOfURL:file];
-            if(!body || body.length>8*1024*1024 || (total+=body.length)>42*1024*1024)return Fail(reason,@"App resource exceeds import limits.");
+            if(!body)return Fail(reason,@"Cannot read app resource.");
             if(files[key])return Fail(reason,[@"Duplicate app resource: " stringByAppendingString:key]);
             files[key]=[body base64EncodedStringWithOptions:0];
         }
@@ -501,7 +581,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
     NSDictionary *doc=PDict(raw), *objects=PDict(doc[@"objects"]);
     NSString *rootID=PString(doc[@"rootObject"]);
     NSDictionary *root=rootID ? PDict(objects[rootID]) : nil;
-    if (!root || !objects || objects.count>4096) { Fail(reason,@"Cannot read project.pbxproj."); return nil; }
+    if (!root || !objects || !objects.count) { Fail(reason,@"Cannot read project.pbxproj."); return nil; }
     NSMutableArray *targets=[NSMutableArray array];
     for(id t in PArray(root[@"targets"])){
         NSString *key=PString(t);
@@ -642,8 +722,6 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
             if(symbols.count)settings[[@"xcodeFlags" stringByAppendingString:configuration]]=symbols.array;
         }
         if(!AddCatalogColors(base,sources,reason))return nil;
-        if(sources.count>255){Fail(reason,@"Maximum 255 imported source files.");return nil;}
-        NSUInteger total=0;for(NSString *name in sources){NSUInteger size=[sources[name] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];if(size>2*1024*1024 || (total+=size)>8*1024*1024){Fail(reason,@"Swift source limit exceeded.");return nil;}}
         NSString *bridge=PString(buildSettings[@"SWIFT_OBJC_BRIDGING_HEADER"]);
         if(bridge.length){
             NSString *name=bridge.lastPathComponent;
@@ -654,7 +732,6 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
         NSString *language=PString(buildSettings[@"SWIFT_VERSION"]);if([language hasPrefix:@"5"])settings[@"language"]=@"5";else if([language hasPrefix:@"6"])settings[@"language"]=@"6";
         settings[@"ipa"]=@YES;
         NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
-        if(sources.count>256){Fail(reason,@"Maximum 256 files.");return nil;}
     }
     if(!XcodeResourceFiles(resourceRoots,settings,notes,reason))return nil;
     NSMutableDictionary *imported=[@{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]} mutableCopy];
@@ -683,7 +760,7 @@ NSDictionary *ReadXcodeZIP(NSURL *archive, NSString **reason) {
 
 BOOL ExtractGeneratedIPA(NSURL *archive,NSURL *stage,NSString **reason) {
     // Bounded, symlink-rejecting extraction of a generated single-app IPA.
-    if(!Extract(archive,stage,[NSMutableArray array],reason,YES,YES)) return NO;
+    if(!Extract(archive,stage,[NSMutableArray array],reason,YES)) return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
     NSArray *root=[fm contentsOfDirectoryAtPath:stage.path error:nullptr];
     NSURL *payload=[stage URLByAppendingPathComponent:@"Payload" isDirectory:YES];
@@ -698,7 +775,7 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
     NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]){Fail(reason,@"Cannot create Swift staging directory.");return nil;}
     NSDictionary *result=nil;
-    if(Extract(archive,stage,[NSMutableArray array],reason,YES,YES)){
+    if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
         NSMutableArray *projects=[NSMutableArray array];
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil])
             if([file.lastPathComponent isEqual:@"project.pbxproj"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"xcodeproj"])[projects addObject:file];
@@ -707,25 +784,25 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
             if(projects.count!=1){Fail(reason,@"Выберите папку одного проекта .xcodeproj.");return nil;}
             return ReadXcodeProject(projects.firstObject,reason,YES,nil,owner);
         }
-        NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0;BOOL valid=YES;
+        NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];BOOL valid=YES;
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             NSString *name=file.lastPathComponent;
             if(![@[@"swift",@"m",@"mm",@"h",@"hpp"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
             NSString *relative=[file.path substringFromIndex:stage.path.length];
             if([relative containsString:@"/Tests/"] || [relative containsString:@"/UITests/"])continue;
             NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-            if(!regular.boolValue || !size || size.unsignedLongLongValue>2*1024*1024 || sources.count>=255 || total+size.unsignedLongLongValue>8*1024*1024 || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.](swift|m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
+            if(!regular.boolValue || !size || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.](swift|m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
             NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){valid=NO;break;}
-            sources[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
+            sources[name]=body;[seen addObject:name.lowercaseString];
         }
         BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
-        if(valid && hasSwift && AddCatalogColors(stage,sources,reason) && sources.count<=255){
+        if(valid && hasSwift && AddCatalogColors(stage,sources,reason)){
             if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
             NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
             id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;
             if(valid)result=@{@"sources":sources,@"settings":ProjectSettingsValid(settings)?settings:DefaultProjectSettings()};
         }
-        if(!result)Fail(reason,@"Expected Swift source files with unique names within the import limits.");
+        if(!result)Fail(reason,@"Expected Swift source files with unique names.");
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
@@ -737,7 +814,7 @@ NSDictionary *ReadBinaryZIP(NSData *zip,NSString *module,NSString **reason){
     NSURL *file=[temp URLByAppendingPathComponent:@"library.zip"],*stage=[temp URLByAppendingPathComponent:@"content" isDirectory:YES];
     NSDictionary *answer=nil;
     if([fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:nullptr] &&
-       [zip writeToURL:file atomically:YES] && Extract(file,stage,[NSMutableArray array],reason,YES,YES)){
+       [zip writeToURL:file atomically:YES] && Extract(file,stage,[NSMutableArray array],reason,YES)){
         NSURL *match=nil;
         for(NSURL *child in [fm enumeratorAtURL:stage includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             if(![child.pathExtension isEqual:@"xcframework"])continue;
@@ -773,7 +850,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
         NSMutableDictionary *modules=[NSMutableDictionary dictionary],*assets=[NSMutableDictionary dictionary],*extras=[NSMutableDictionary dictionary];
         NSMutableDictionary *remote=[NSMutableDictionary dictionary];
         NSMutableSet *moduleNames=[NSMutableSet set];
-        NSUInteger total=0;
+
         for(const auto &target:targets){
             NSString *module=[NSString stringWithUTF8String:target.name.c_str()];
             NSString *path=[NSString stringWithUTF8String:target.path.c_str()];
@@ -828,7 +905,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                 if(!target.include(relative.UTF8String,!rule && ([file.pathExtension isEqual:@"swift"] || PMUnit(relative))))continue;
                 NSString *name=file.lastPathComponent;[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
                 if(!rule && (PMUnit(relative) || PMHeader(relative))){
-                    if(!PMNativePath(relative) || !size || size.unsignedLongLongValue>8*1024*1024 || (total+=size.unsignedLongLongValue)>32*1024*1024){ok=NO;break;}
+                    if(!PMNativePath(relative) || !size){ok=NO;break;}
                     NSString *text=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
                     if(!text){ok=NO;break;}
                     native[relative]=text;continue;
@@ -846,14 +923,14 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                         if(lang.empty()){ok=NO;break;}
                         key=[NSString stringWithFormat:@"%@.lproj/%@",@(lang.c_str()),name];
                     }
-                    if(!PackageAssetPath(key) || resources[key] || !size || size.unsignedLongLongValue>8*1024*1024){ok=NO;break;}
+                    if(!PackageAssetPath(key) || resources[key] || !size){ok=NO;break;}
                     NSData *bytes=[NSData dataWithContentsOfURL:file];
                     if(!bytes){ok=NO;break;}
                     resources[key]=[bytes base64EncodedStringWithOptions:0];continue;
                 }
-                if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || size.unsignedLongLongValue>8*1024*1024 || total+size.unsignedLongLongValue>32*1024*1024 || [seen containsObject:name.lowercaseString]){ok=NO;break;}
+                if(![file.pathExtension isEqual:@"swift"] || [name isEqual:@"main.swift"] || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.]swift$" options:NSRegularExpressionSearch].location==NSNotFound || !size || [seen containsObject:name.lowercaseString]){ok=NO;break;}
                 NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){ok=NO;break;}
-                files[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
+                files[name]=body;[seen addObject:name.lowercaseString];
             }
             if(!ok)break;
             if(!reader.macroHosts.empty()){
@@ -900,7 +977,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
                     BOOL relative=[path hasPrefix:@"@target/"];
                     NSURL *input=[(relative?folder:root) URLByAppendingPathComponent:relative?[path substringFromIndex:8]:path];
                     NSData *data=[NSData dataWithContentsOfURL:input];
-                    if(!data || data.length>8*1024*1024 || (total+=data.length)>32*1024*1024){ok=NO;break;}
+                    if(!data){ok=NO;break;}
                     if([name.pathExtension isEqual:@"swift"]){
                         NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
                         if(!text){ok=NO;break;}
@@ -985,7 +1062,7 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
     NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]){Fail(reason,@"Cannot create package staging directory.");return nil;}
     NSDictionary *result=nil;
-    if(Extract(archive,stage,[NSMutableArray array],reason,YES,YES)){
+    if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
         NSMutableArray<NSURL *> *manifests=[NSMutableArray array];
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             if([file.lastPathComponent isEqual:@"Package.swift"]){NSNumber *regular=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(regular.boolValue)[manifests addObject:file];}
@@ -1003,9 +1080,8 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
     __block NSError *issue=nil;
     NSArray *keys=@[NSURLIsSymbolicLinkKey,NSURLIsRegularFileKey,NSURLFileSizeKey];
     NSDirectoryEnumerator *scan=[NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:^BOOL(NSURL *file,NSError *error){issue=error;return NO;}];
-    NSUInteger total=0,count=0;
+
     for(NSURL *file in scan){
-        if(++count>20000)return Fail(reason,@"Выберите папку одного проекта.");
         NSDictionary *meta=[file resourceValuesForKeys:keys error:nullptr];
         if(!meta || [meta[NSURLIsSymbolicLinkKey] boolValue])return Fail(reason,@"Недоступный файл или символическая ссылка.");
         if(![meta[NSURLIsRegularFileKey] boolValue]){
@@ -1019,10 +1095,10 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
         NSString *path=RealPath(file.path);
         if(!path || !Inside(path,root) || path.length<=root.length+1)return Fail(reason,@"Invalid project path.");
         NSString *relative=[path substringFromIndex:root.length+1];
-        if(!SafePath(relative) || entries.count>=2048 || !meta[NSURLFileSizeKey] || [meta[NSURLFileSizeKey] unsignedLongLongValue]>8*1024*1024)
-            return Fail(reason,@"Лимит папки — 2048 файлов, до 8 МБ на файл.");
+        if(!SafePath(relative) || !meta[NSURLFileSizeKey])
+            return Fail(reason,@"Недопустимый путь или файл недоступен.");
         NSData *data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nullptr];
-        if(!data || (total+=data.length)>61*1024*1024)return Fail(reason,@"Файл недоступен или папка превышает 61 МБ.");
+        if(!data)return Fail(reason,@"Файл недоступен.");
         entries[relative]=data;
     }
     if(issue || !entries.count)return Fail(reason,issue.localizedDescription ?: @"В папке нет исходников.");

@@ -21,7 +21,7 @@ static NSData *PMFetch(NSString *url,NSUInteger limit){
         NSNumber *size=nil;
         if(!error && file && [(NSHTTPURLResponse *)response statusCode]==200 &&
            [file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] && size.unsignedLongLongValue<=limit)
-            data=[NSData dataWithContentsOfURL:file];
+            data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nullptr];
         dispatch_semaphore_signal(done);
     }];
     [task resume];
@@ -83,14 +83,13 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
     }
     std::map<std::string,std::vector<localpm::Candidate>> known;
     NSString *issue=nil;
-    NSUInteger remaining=64*1024*1024;
     NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+150;
     int requests=96;
     auto get=[&](NSString *url,NSUInteger limit)->NSData *{
-        if(--requests<0 || !remaining || NSProcessInfo.processInfo.systemUptime>deadline)return nil;
-        NSData *data=fetch(url,MIN(limit,remaining));
-        if(data.length>remaining || data.length>limit)return nil;
-        remaining-=data.length;return data;
+        if(--requests<0 || NSProcessInfo.processInfo.systemUptime>deadline)return nil;
+        NSData *data=fetch(url,limit);
+        if(data.length>limit)return nil;
+        return data;
     };
     auto tags=[&](const localpm::Requirement &req){
         auto repo=req.repo;
@@ -148,7 +147,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             NSString *path=[name hasPrefix:@"gitlab.com:"]?
                 [NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository/archive.zip?sha=%@",[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"],sha]:
                 [NSString stringWithFormat:@"https://codeload.github.com/%@/zip/%@",name,sha];
-            NSData *zip=get(path,64*1024*1024);
+            NSData *zip=get(path,NSUIntegerMax);
             NSURL *temp=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
             NSString *why=nil;
             if(zip && [zip writeToURL:temp atomically:YES])pkg=ReadSwiftPackageZIP(temp,&why);
@@ -196,7 +195,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         NSArray *spec=remote[module];
         NSString *url=spec[0];
         if(![url hasPrefix:@"https://github.com/"] && ![url hasPrefix:@"https://gitlab.com/"]){*error=@"Invalid binary source";return nil;}
-        NSData *bytes=get(url,64*1024*1024);
+        NSData *bytes=get(url,NSUIntegerMax);
         if(!bytes.length || ![PMDigest(bytes) isEqual:spec[1]]){
             *error=[NSString stringWithFormat:@"%@ — %@",module,bytes.length?@"SHA-256 mismatch":@"Download failed"];return nil;
         }

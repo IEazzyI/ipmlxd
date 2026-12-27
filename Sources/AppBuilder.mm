@@ -3,6 +3,10 @@
 #import <Foundation/Foundation.h>
 #include <zlib.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 #include <string.h>
 extern NSString *CompileProjectUnit(NSString *,NSURL *,NSString *,NSURL *,BOOL,BOOL,NSDictionary *,NSMutableArray *,NSMutableArray *,NSDictionary *,NSMutableArray *);
 extern NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *,NSURL *,NSURL *,NSArray<NSString *> *,BOOL);
@@ -38,36 +42,83 @@ static void U16(NSMutableData *d, uint16_t n) {
 static void U32(NSMutableData *d, uint32_t n) {
     U16(d, (uint16_t)n); U16(d, (uint16_t)(n >> 16));
 }
-// ZIP32 stored entries, UTF-8 paths and Unix file permissions.
-BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSError **error) {
-    if (!entries.count || entries.count>=65535) return NO;
-    NSMutableData *zip = [NSMutableData data], *central = [NSMutableData data];
-    for (NSString *name in [[entries allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-        NSData *body = entries[name];
-        NSData *path = [name dataUsingEncoding:NSUTF8StringEncoding];
-        if (!body || body.length > 64*1024*1024 || zip.length+body.length>128*1024*1024 || !path.length || path.length>1024) return NO;
-        uint32_t size = (uint32_t)body.length, offset = (uint32_t)zip.length;
-        uint32_t crc = (uint32_t)crc32(0, (const Bytef *)body.bytes, (uInt)size);
-        uint16_t flags = 0x800, date = 0x21;
-        U32(zip, 0x04034b50); U16(zip, 20); U16(zip, flags); U16(zip, 0);
-        U16(zip, 0); U16(zip, date); U32(zip, crc); U32(zip, size); U32(zip, size);
-        U16(zip, (uint16_t)path.length); U16(zip, 0);
-        [zip appendData:path]; [zip appendData:body];
-        U32(central, 0x02014b50); U16(central, 0x0314); U16(central, 20);
-        U16(central, flags); U16(central, 0); U16(central, 0); U16(central, date);
-        U32(central, crc); U32(central, size); U32(central, size);
-        U16(central, (uint16_t)path.length); U16(central, 0); U16(central, 0);
-        U16(central, 0); U16(central, 0);
+static void ZIP64Number(NSMutableData *d,uint64_t n){U32(d,(uint32_t)n);U32(d,(uint32_t)(n>>32));}
+
+// Stream payloads into a sibling file. Only the central directory stays in memory.
+static BOOL WriteZIPStream(FILE *stream,NSDictionary *entries){
+    NSMutableData *central=[NSMutableData data];
+    uint64_t position=0;
+    auto emit=[&](NSData *bytes){
+        if(bytes.length && fwrite(bytes.bytes,1,bytes.length,stream)!=bytes.length)return false;
+        position+=bytes.length;return true;
+    };
+    BOOL wide=entries.count>=UINT16_MAX;
+    for(NSString *name in [[entries allKeys] sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
+        id source=entries[name];
+        NSData *body=[source isKindOfClass:NSString.class]?[[NSData alloc] initWithBase64EncodedString:source options:0]:source;
+        NSData *path=[name dataUsingEncoding:NSUTF8StringEncoding];
+        if(!body || !path.length || path.length>1024)return NO;
+        uint64_t size=body.length,offset=position;
+        BOOL big=size>=UINT32_MAX,farOffset=offset>=UINT32_MAX;
+        wide|=big || farOffset;
+        uint32_t field=big?UINT32_MAX:(uint32_t)size;
+        uint32_t crc=0;
+        for(uint64_t i=0;i<size;){
+            uInt chunk=(uInt)MIN(size-i,UINT32_MAX);
+            crc=(uint32_t)crc32(crc,(const Bytef *)body.bytes+i,chunk);i+=chunk;
+        }
+        uint16_t version=(big || farOffset)?45:20;
+        NSMutableData *local=[NSMutableData data];
+        U32(local,0x04034b50);U16(local,version);U16(local,0x800);U16(local,0);
+        U16(local,0);U16(local,0x21);U32(local,crc);U32(local,field);U32(local,field);
+        U16(local,(uint16_t)path.length);U16(local,big?20:0);[local appendData:path];
+        if(big){U16(local,1);U16(local,16);ZIP64Number(local,size);ZIP64Number(local,size);}
+        if(!emit(local) || !emit(body))return NO;
+        U32(central,0x02014b50);U16(central,0x0300|version);U16(central,version);
+        U16(central,0x800);U16(central,0);U16(central,0);U16(central,0x21);
+        U32(central,crc);U32(central,field);U32(central,field);
+        uint16_t extra=(big?16:0)+(farOffset?8:0);
+        U16(central,(uint16_t)path.length);U16(central,extra?extra+4:0);U16(central,0);
+        U16(central,0);U16(central,0);
         BOOL executable=[name isEqual:@"Payload/Demo.app/Demo"] ||
             ([name hasPrefix:@"Payload/Demo.app/Frameworks/"] && name.pathComponents.count==5 &&
              [name.stringByDeletingLastPathComponent.lastPathComponent isEqual:[name.lastPathComponent stringByAppendingString:@".framework"]]);
-        U32(central, (uint32_t)(executable ? 0100755 : 0100644) << 16);
-        U32(central, offset); [central appendData:path];
+        U32(central,(uint32_t)(executable?0100755:0100644)<<16);
+        U32(central,farOffset?UINT32_MAX:(uint32_t)offset);[central appendData:path];
+        if(extra){
+            U16(central,1);U16(central,extra);
+            if(big){ZIP64Number(central,size);ZIP64Number(central,size);}
+            if(farOffset)ZIP64Number(central,offset);
+        }
     }
-    uint32_t offset = (uint32_t)zip.length, size = (uint32_t)central.length;
-    [zip appendData:central]; U32(zip, 0x06054b50); U16(zip, 0); U16(zip, 0);
-    U16(zip, (uint16_t)entries.count); U16(zip, (uint16_t)entries.count); U32(zip, size); U32(zip, offset); U16(zip, 0);
-    return [zip writeToURL:ipa options:NSDataWritingAtomic error:error];
+    uint64_t start=position,length=central.length;
+    if(!emit(central))return NO;
+    NSMutableData *footer=[NSMutableData data];
+    if(wide || start>=UINT32_MAX || length>=UINT32_MAX){
+        U32(footer,0x06064b50);ZIP64Number(footer,44);U16(footer,0x032d);U16(footer,45);
+        U32(footer,0);U32(footer,0);ZIP64Number(footer,entries.count);ZIP64Number(footer,entries.count);
+        ZIP64Number(footer,length);ZIP64Number(footer,start);
+        U32(footer,0x07064b50);U32(footer,0);ZIP64Number(footer,position);U32(footer,1);
+    }
+    uint16_t count=(uint16_t)MIN(entries.count,UINT16_MAX);
+    U32(footer,0x06054b50);U16(footer,0);U16(footer,0);U16(footer,count);U16(footer,count);
+    U32(footer,(uint32_t)MIN(length,UINT32_MAX));U32(footer,(uint32_t)MIN(start,UINT32_MAX));U16(footer,0);
+    return emit(footer);
+}
+BOOL WriteProjectZIP(NSURL *ipa, NSDictionary<NSString *,NSData *> *entries, NSError **error) {
+    if(!entries.count || !ipa.isFileURL)return NO;
+    NSURL *tmp=[ipa.URLByDeletingLastPathComponent URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    int fd=open(tmp.fileSystemRepresentation,O_CREAT|O_EXCL|O_WRONLY,0600);
+    FILE *stream=fd<0?nullptr:fdopen(fd,"wb");
+    if(!stream && fd>=0){int code=errno;close(fd);unlink(tmp.fileSystemRepresentation);errno=code;}
+    if(!stream){if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];return NO;}
+    BOOL ok=WriteZIPStream(stream,entries);
+    if(fclose(stream)!=0)ok=NO;
+    if(ok && rename(tmp.fileSystemRepresentation,ipa.fileSystemRepresentation)==0)return YES;
+    int code=errno ?: EIO;
+    [NSFileManager.defaultManager removeItemAtURL:tmp error:nullptr];
+    if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+    return NO;
 }
 
 static NSArray<NSString *> *IconNames(void) {
@@ -92,7 +143,7 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
     for (NSString *name in settings[@"resources"]) {
-        NSData *data=[[NSData alloc] initWithBase64EncodedString:settings[@"resources"][name] options:0];
+        NSString *data=settings[@"resources"][name];
         if (!data) return NO;
         entries[ [@"Payload/Demo.app/" stringByAppendingString:name] ]=data;
     }
@@ -100,7 +151,7 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
     for(NSString *key in settings[@"xcodeAssets"]){
         NSString *path=[@"Payload/Demo.app/" stringByAppendingString:key];
         if(entries[path])return NO;
-        entries[path]=[[NSData alloc] initWithBase64EncodedString:settings[@"xcodeAssets"][key] options:0];
+        entries[path]=settings[@"xcodeAssets"][key];
     }
     for(NSString *module in settings[@"swiftAssets"]){
         NSString *prefix=[NSString stringWithFormat:@"Payload/Demo.app/%@.bundle/",module];
@@ -110,7 +161,7 @@ static BOOL WriteIPA(NSURL *ipa, NSURL *app, NSDictionary *settings, NSError **e
         if(!plist)return NO;
         entries[[prefix stringByAppendingString:@"Info.plist"]]=plist;
         NSDictionary *files=settings[@"swiftAssets"][module];
-        for(NSString *file in files)entries[[prefix stringByAppendingString:file]]=[[NSData alloc] initWithBase64EncodedString:files[file] options:0];
+        for(NSString *file in files)entries[[prefix stringByAppendingString:file]]=files[file];
     }
     return WriteProjectZIP(ipa,entries,error);
 }
@@ -150,16 +201,15 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     }
     id resources=settings[@"resources"];
     if (resources) {
-        if (![resources isKindOfClass:NSDictionary.class] || [resources count]>20) return NO;
-        NSUInteger total=0; NSMutableSet *seen=[NSMutableSet set];
-        for (id name in resources) {
+        if (![resources isKindOfClass:NSDictionary.class]) return NO;
+        NSMutableSet *seen=[NSMutableSet set];
+        for (id name in resources) @autoreleasepool {
             if (!ProjectResourceNameValid(name) || [seen containsObject:[name lowercaseString]]) return NO;
             [seen addObject:[name lowercaseString]];
             id encoded=resources[name];
-            if (![encoded isKindOfClass:NSString.class] || [encoded length]>1400000) return NO;
+            if (![encoded isKindOfClass:NSString.class]) return NO;
             NSData *body=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
-            if (!body || body.length>1024*1024) return NO;
-            total+=body.length; if (total>2*1024*1024) return NO;
+            if (!body) return NO;
         }
     }
     id icons=settings[@"icons"];
@@ -180,7 +230,7 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
         }
     }
     id groups=settings[@"sourceGroups"],mapping=settings[@"sourceGroupMap"];
-    if(groups && (![groups isKindOfClass:NSArray.class] || [groups count]>100))return NO;
+    if(groups && (![groups isKindOfClass:NSArray.class]))return NO;
     NSMutableSet *paths=[NSMutableSet set],*lower=[NSMutableSet set];
     for(id group in groups){
         if(![group isKindOfClass:NSString.class] || ![group length] || [group length]>160 || [lower containsObject:[group lowercaseString]])return NO;
@@ -190,12 +240,10 @@ BOOL ProjectSettingsValid(NSDictionary *settings) {
     }
     for(NSString *group in paths){NSString *parent=[group stringByDeletingLastPathComponent];if(parent.length && ![paths containsObject:parent])return NO;}
     if(mapping){
-        if(![mapping isKindOfClass:NSDictionary.class] || [mapping count]>100)return NO;
+        if(![mapping isKindOfClass:NSDictionary.class])return NO;
         for(id key in mapping)if(!ProjectFileNameValid(key) || ![mapping[key] isKindOfClass:NSString.class] || ![paths containsObject:mapping[key]])return NO;
     }
-    // Settings also travel in project ZIP; keep their serialized size within the importer limit.
-    NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nullptr];
-    return encoded && encoded.length<=(settings[@"xcodeAssets"]?64:settings[@"swiftPackages"]?40:4)*1024*1024;
+    return [NSJSONSerialization isValidJSONObject:settings];
 }
 BOOL ProjectFileNameValid(NSString *name) {
     if (![name isKindOfClass:NSString.class] || !name.length || name.length>80 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_-]*[.](m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound) return NO;
@@ -205,7 +253,7 @@ static BOOL IsObjCUnit(NSString *name){return [@[@"m",@"mm"] containsObject:name
 NSDictionary *AnalyzeObjectiveCProject(NSDictionary<NSString *,NSString *> *sources,NSDictionary *settings,NSURL *sdk,NSDictionary *completion){
     NSMutableArray *fixes=[NSMutableArray array],*index=[NSMutableArray array],*suggestions=[NSMutableArray array];
     NSMutableString *log=[NSMutableString string];NSUInteger checked=0,failed=0;
-    if(!SDKIsValid(sdk) || !ProjectSettingsValid(settings) || !sources.count || sources.count>100)return @{@"log":@"FAIL: Invalid project or missing SDK."};
+    if(!SDKIsValid(sdk) || !ProjectSettingsValid(settings) || !sources.count)return @{@"log":@"FAIL: Invalid project or missing SDK."};
     NSFileManager *fm=NSFileManager.defaultManager;
     // Resolve the temporary directory to the same spelling that Clang uses.
     NSURL *work=[[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES] URLByResolvingSymlinksInPath];
@@ -214,7 +262,7 @@ NSDictionary *AnalyzeObjectiveCProject(NSDictionary<NSString *,NSString *> *sour
     NSArray *names=[sources.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for(NSString *name in names){
         NSString *body=sources[name];
-        if(!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString] || ![body isKindOfClass:NSString.class] || body.length>2*1024*1024 || ![body writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:nullptr]){valid=NO;break;}
+        if(!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString] || ![body isKindOfClass:NSString.class] || ![body writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:nullptr]){valid=NO;break;}
         [seen addObject:name.lowercaseString];
     }
     if(valid)for(NSString *name in names)if(IsObjCUnit(name) && (!completion || [name isEqual:completion[@"file"]])){
@@ -269,7 +317,7 @@ NSString *PackageSwiftIPA(NSURL *ipa,NSURL *app,NSDictionary *settings,NSString 
 
 NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictionary *settings, NSURL *dir, NSURL *sdk) {
     if (!ProjectSettingsValid(settings)) return @"FAIL: Invalid project settings.";
-    if (!sources.count || sources.count>100) return @"FAIL: Project must contain 1-100 files.";
+    if (!sources.count) return @"FAIL: Project has no source files.";
     if (!SDKIsValid(sdk)) return @"FAIL: Import a device iPhoneOS.sdk folder first.";
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *ipa = [dir URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
@@ -292,7 +340,6 @@ NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *sources, NSDictio
     for (NSString *name in names) {
         if (!ProjectFileNameValid(name) || [seen containsObject:name.lowercaseString]) return @"FAIL: Invalid or duplicate source filename.";
         [seen addObject:name.lowercaseString];
-        if ([sources[name] length]>2*1024*1024) return @"FAIL: Source file too large.";
         if (![sources[name] writeToURL:[work URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:&err])
             return [NSString stringWithFormat:@"FAIL: %@",err.localizedDescription];
     }

@@ -124,7 +124,7 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
         for(NSString *feature in PMOptions(settings,module,@"upcoming"))[args addObjectsFromArray:@[@"-enable-upcoming-feature",feature]];
         for(NSString *feature in PMOptions(settings,module,@"experimental"))[args addObjectsFromArray:@[@"-enable-experimental-feature",feature]];
     }
-    NSMutableSet *seen=[NSMutableSet set];NSUInteger total=0,swiftCount=0;
+    NSMutableSet *seen=[NSMutableSet set];NSUInteger swiftCount=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSString *body=sources[name];
         if([name.pathExtension isEqual:@"swift"] && [body containsString:@"#"]){
@@ -146,8 +146,8 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
             }
         }
         NSData *bytes=[body dataUsingEncoding:NSUTF8StringEncoding];
-        if(!SwiftFilenameValid(name) || [seen containsObject:name.lowercaseString] || !bytes || bytes.length>(library?8:2)*1024*1024 || total+bytes.length>(library?32:8)*1024*1024)return @"FAIL: Invalid, duplicate or oversized Swift source.";
-        [seen addObject:name.lowercaseString];total+=bytes.length;
+        if(!SwiftFilenameValid(name) || [seen containsObject:name.lowercaseString] || !bytes)return @"FAIL: Invalid or duplicate Swift source.";
+        [seen addObject:name.lowercaseString];
         NSURL *input=[inputDir URLByAppendingPathComponent:name];
         if(![bytes writeToURL:input atomically:YES])return @"FAIL: Cannot stage Swift source.";
         if([name.pathExtension isEqual:@"swift"]){[args addObject:input.path];swiftCount++;}
@@ -221,7 +221,6 @@ static BOOL PMSaveSettings(NSString *key,NSDictionary *settings){
 static BOOL SwiftPackagesValid(id packages,NSDictionary *extras=nil) {
     if(!packages)return YES;
     if(![packages isKindOfClass:NSDictionary.class])return NO;
-    NSUInteger total=0;
     NSMutableSet *names=[NSMutableSet set];
     for(NSString *name in packages){
         if(!SwiftModuleNameValid(name) || [names containsObject:name.lowercaseString] || [name.lowercaseString isEqual:@"modules"])return NO;
@@ -231,8 +230,6 @@ static BOOL SwiftPackagesValid(id packages,NSDictionary *extras=nil) {
         for(id file in files){
             if(!SwiftFilenameValid(file) || ![[file pathExtension] isEqual:@"swift"] || [seen containsObject:[file lowercaseString]] || ![files[file] isKindOfClass:NSString.class])return NO;
             [seen addObject:[file lowercaseString]];
-            NSUInteger size=[files[file] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-            if(size>8*1024*1024 || (total+=size)>32*1024*1024)return NO;
         }
     }
     return YES;
@@ -323,7 +320,7 @@ static NSString *CompileSwiftWithPackages(NSDictionary *sources,NSURL *dir,NSURL
     NSDictionary *packages=settings[@"swiftPackages"];
     NSMutableArray *order=[NSMutableArray array];
     if(!PMExtrasValid(settings))return @"FAIL: Invalid package options.";
-    if(!SwiftPackagesValid(packages,settings[@"swiftExtras"]))return @"FAIL: Invalid or oversized local Swift packages.";
+    if(!SwiftPackagesValid(packages,settings[@"swiftExtras"]))return @"FAIL: Invalid local Swift packages.";
     NSString *cycle=SwiftPackageOrder(packages,order,settings[@"swiftExtras"]);if(cycle)return cycle;
     if(!packages.count)return packagesOnly?@"PASS: No local dependencies.":CompileSwiftSources(sources,dir,sdk,checkOnly,settings);
     NSFileManager *fm=NSFileManager.defaultManager;NSURL *root=[dir URLByAppendingPathComponent:@"SwiftPackagesBuild" isDirectory:YES];
@@ -531,7 +528,6 @@ static NSDictionary<NSString *,NSString *> *RussianStrings(void) {
             @"New source file": @"Новый исходный файл",
             @"Example: Helper.m or Helper.h": @"Например: Helper.m или Helper.h",
             @"Create": @"Создать",
-            @"FAIL: Invalid, duplicate or too many files.": @"Ошибка: некорректное имя, дубликат или слишком много файлов.",
             @"App settings": @"Настройки приложения",
             @"Display name, Bundle ID, version and build": @"Имя приложения, Bundle ID, версия и номер сборки",
             @"Display name": @"Имя приложения",
@@ -2069,14 +2065,14 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSString *name=url.lastPathComponent;if(!ProjectFileNameValid(name))continue;
         NSNumber *size=nil;
         if(![self aiRegularFile:url] || ![url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] || size.unsignedLongLongValue>4*1024*1024)return nil;
-        total+=size.unsignedIntegerValue;if(total>32*1024*1024 || files.count>=100)return nil;
+        total+=size.unsignedIntegerValue;if(total>32*1024*1024)return nil;
         NSString *source=[NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nullptr];
         if(!source)return nil;files[name]=source;
     }
     return files[@"main.m"]?files:nil;
 }
 - (BOOL)aiValidateSources:(NSDictionary *)sources {
-    if(!sources[@"main.m"] || sources.count>100)return NO;
+    if(!sources[@"main.m"])return NO;
     NSUInteger total=0;NSMutableSet *seen=[NSMutableSet set];
     for(NSString *name in sources){
         NSString *source=AIString(sources[name]);
@@ -2489,7 +2485,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSString *path=parent.length?[NSString stringWithFormat:@"%@/%@",parent,name]:name;
         NSArray *groups=[self sourceGroups];NSMutableArray *next=[NSMutableArray array];NSMutableDictionary *map=[[self sourceGroupMap] mutableCopy];
         if([path isEqualToString:old])return;
-        if(!old && groups.count>=100){[self fileNotice:AIText(@"Слишком много групп",@"Too many groups")];return;}
         for(NSString *g in groups){NSString *value=g;if(old && ([g isEqualToString:old] || [g hasPrefix:[old stringByAppendingString:@"/"]]))value=[path stringByAppendingString:[g substringFromIndex:old.length]];[next addObject:value];}
         if(!old)[next addObject:path];else for(NSString *file in map.allKeys){NSString *g=map[file];if([g isEqualToString:old] || [g hasPrefix:[old stringByAppendingString:@"/"]])map[file]=[path stringByAppendingString:[g substringFromIndex:old.length]];}
         NSMutableSet *seen=[NSMutableSet set];for(NSString *g in next){if(g.length>160 || [g componentsSeparatedByString:@"/"].count>6 || [seen containsObject:g.lowercaseString]){[self fileNotice:AIText(@"Группа уже существует или путь слишком длинный",@"Duplicate group or path too long")];return;}[seen addObject:g.lowercaseString];}
@@ -2529,7 +2524,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *b){
             NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             NSString *next=current.length?[NSString stringWithFormat:@"%@/%@",current,name ?: @""]:name;
-            NSArray *existing=[self sourceGroups];BOOL valid=name.length && name.length<=40 && [name rangeOfString:@"^[\\p{L}0-9_ -]+$" options:NSRegularExpressionSearch].location!=NSNotFound && next.length<=160 && [next componentsSeparatedByString:@"/"].count<=6 && existing.count<100;
+            NSArray *existing=[self sourceGroups];BOOL valid=name.length && name.length<=40 && [name rangeOfString:@"^[\\p{L}0-9_ -]+$" options:NSRegularExpressionSearch].location!=NSNotFound && next.length<=160 && [next componentsSeparatedByString:@"/"].count<=6;
             for(NSString *g in existing)if([g caseInsensitiveCompare:next ?: @""]==NSOrderedSame)valid=NO;
             if(!valid){EditorFlatMenu *error=[EditorFlatMenu alertControllerWithTitle:AIText(@"Недопустимое имя или путь",@"Invalid name or path") message:nil preferredStyle:UIAlertControllerStyleAlert];[error addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:^(EditorFlatAction *c){[self chooseSourceFolder:current title:title completion:completion];}]];[self presentViewController:error animated:YES completion:nil];return;}
             [self expandSourcePath:next];if([self saveSourceGroups:[existing arrayByAddingObject:next] mapping:[self sourceGroupMap]])[self chooseSourceFolder:next title:title completion:completion];
@@ -2595,7 +2590,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self captureProjectEdit];if(![self saveProject])return;
     EditorFlatMenu *p=[EditorFlatMenu alertControllerWithTitle:AIText(@"Дублировать файл",@"Duplicate file") message:AIText(@"Измените повторные определения перед сборкой.",@"Edit duplicate definitions before building.") preferredStyle:UIAlertControllerStyleAlert];
     [p addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=[[file.stringByDeletingPathExtension stringByAppendingString:@"_copy"] stringByAppendingPathExtension:file.pathExtension];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
-    [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){NSString *name=p.textFields.firstObject.text;if(!ProjectFileNameValid(name) || self.projectSources.count>=100){[self fileNotice:L(@"Invalid or duplicate file")];return;}for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;if(url && [NSFileManager.defaultManager fileExistsAtPath:url.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSDictionary *before=self.projectSettings;NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(group.length)map[name]=group;settings[@"sourceGroupMap"]=map;self.projectSettings=settings;self.projectSources[name]=self.projectSources[file];if(![self saveProject]){[self.projectSources removeObjectForKey:name];self.projectSettings=before;if(url)[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];[self fileNotice:L(@"File operation failed")];return;}[self invalidateBuildExport];[self showProjectFile:name];[self selectWorkspaceTab:0];}]];
+    [p addAction:[EditorFlatAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){NSString *name=p.textFields.firstObject.text;if(!ProjectFileNameValid(name)){[self fileNotice:L(@"Invalid or duplicate file")];return;}for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:name]==NSOrderedSame){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;if(url && [NSFileManager.defaultManager fileExistsAtPath:url.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}NSDictionary *before=self.projectSettings;NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];if(group.length)map[name]=group;settings[@"sourceGroupMap"]=map;self.projectSettings=settings;self.projectSources[name]=self.projectSources[file];if(![self saveProject]){[self.projectSources removeObjectForKey:name];self.projectSettings=before;if(url)[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];[self fileNotice:L(@"File operation failed")];return;}[self invalidateBuildExport];[self showProjectFile:name];[self selectWorkspaceTab:0];}]];
     [p addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:p animated:YES completion:nil];
 }
 - (void)reloadNavigator {
@@ -2922,7 +2917,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSMutableDictionary *next=[sources mutableCopy];next[name]=text;
         if(swift){
             NSUInteger total=0;for(NSString *file in next)total+=[next[file] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-            if(next.count>256 || total>8*1024*1024 || !next[@"App.swift"]){done([self mcpReply:NO summary:@"Workspace size limit" data:nil]);return;}
+            if(total>8*1024*1024 || !next[@"App.swift"]){done([self mcpReply:NO summary:@"Workspace size limit" data:nil]);return;}
             NSURL *url=[self swiftWorkspaceURL];
             NSData *prior=[NSJSONSerialization dataWithJSONObject:sources options:0 error:nullptr],*updated=[NSJSONSerialization dataWithJSONObject:next options:0 error:nullptr];
             NSURL *backup=[url.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@".mcp-backup-%@.json",NSUUID.UUID.UUIDString]];
@@ -3947,7 +3942,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         return;
     }
     if (purpose==2) { [self importAppIcon:url]; return; }
-    if (purpose==5) { [self importResource:url]; return; }
+    if (purpose==5) { [self importResources:urls]; return; }
     if (purpose==6) { NSString *group=self.sourceImportGroup ?: @"";self.sourceImportGroup=nil;[self importLocalSources:urls inGroup:group]; return; }
     if (purpose==7 || purpose==8) { [self importSigningFile:url certificate:purpose==7]; return; }
     if(purpose==9){[self importSwiftFiles:urls];return;}
@@ -4059,7 +4054,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     id draft=[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
     if (![draft isKindOfClass:NSDictionary.class]) return;
     id sources=draft[@"sources"], settings=draft[@"settings"], file=draft[@"file"];
-    if (![sources isKindOfClass:NSDictionary.class] || ![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings) || !sources[@"main.m"] || [sources count]>100) return;
+    if (![sources isKindOfClass:NSDictionary.class] || ![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings) || !sources[@"main.m"]) return;
     for (id key in sources) if (![key isKindOfClass:NSString.class] || !ProjectFileNameValid(key) || ![sources[key] isKindOfClass:NSString.class]) return;
     self.projectSources=[sources mutableCopy]; self.projectSettings=settings;
     [self activateUIKitFile:[file isKindOfClass:NSString.class] && sources[file] ? file : @"main.m"];
@@ -4085,7 +4080,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if (!source) { self.logView.text=L(@"FAIL: Cannot read project file."); return NO; }
         sources[file.lastPathComponent]=source;
     }
-    if (!sources[@"main.m"] || sources.count>100) { self.logView.text=L(@"FAIL: Invalid project."); return NO; }
+    if (!sources[@"main.m"]) { self.logView.text=L(@"FAIL: Invalid project."); return NO; }
     NSData *data=[NSData dataWithContentsOfURL:[folder URLByAppendingPathComponent:@"project.json"]];
     id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
     if (data && (![settings isKindOfClass:NSDictionary.class] || !ProjectSettingsValid(settings))) { self.logView.text=L(@"FAIL: Invalid project settings."); return NO; }
@@ -4521,7 +4516,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(!name.length || [name rangeOfString:pattern options:NSRegularExpressionSearch].location==NSNotFound || (!protocol && (!target.length || [target rangeOfString:pattern options:NSRegularExpressionSearch].location==NSNotFound))){[self fileNotice:L(@"Invalid or duplicate file")];return;}
         NSString *stem=protocol?name:[NSString stringWithFormat:@"%@_%@",target,name],*header=[stem stringByAppendingPathExtension:@"h"],*implementation=[stem stringByAppendingPathExtension:@"m"];
         NSArray *names=protocol?@[header]:@[header,implementation];NSFileManager *fm=NSFileManager.defaultManager;
-        BOOL valid=self.projectSources.count+names.count<=100;
+        BOOL valid=YES;
         for(NSString *file in names){if(!ProjectFileNameValid(file))valid=NO;for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:file]==NSOrderedSame)valid=NO;if(self.projectURL && [fm fileExistsAtPath:[self.projectURL URLByAppendingPathComponent:file].path])valid=NO;}
         if(!valid){[self fileNotice:L(@"Invalid or duplicate file")];return;}
         [self captureProjectEdit];NSDictionary *before=self.projectSettings;NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];
@@ -4570,7 +4565,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSString *name=[p.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         BOOL duplicate=NO;for(NSString *old in self.projectSources)if([old caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
         NSURL *url=self.projectURL?[self.projectURL URLByAppendingPathComponent:name]:nil;
-        if(!ProjectFileNameValid(name) || duplicate || self.projectSources.count>=100 || (url && [NSFileManager.defaultManager fileExistsAtPath:url.path])){[self fileNotice:L(@"FAIL: Invalid, duplicate or too many files.")];return;}
+        if(!ProjectFileNameValid(name) || duplicate || (url && [NSFileManager.defaultManager fileExistsAtPath:url.path])){[self fileNotice:L(@"Invalid or duplicate file")];return;}
         NSDictionary *before=self.projectSettings;self.projectSources[name]=@"";
         if(group.length){NSMutableDictionary *settings=[before mutableCopy],*map=[[self sourceGroupMap] mutableCopy];map[name]=group;settings[@"sourceGroupMap"]=map;self.projectSettings=settings;[self.expandedNodes addObject:[@"group:" stringByAppendingString:group]];}
         if(![self saveProject]){[self.projectSources removeObjectForKey:name];self.projectSettings=before;if(url)[NSFileManager.defaultManager removeItemAtURL:url error:nullptr];[self fileNotice:L(@"File operation failed")];return;}
@@ -5089,8 +5084,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }]];[self presentViewController:form animated:YES completion:nil];
 }
 - (void)exportSwiftProject {
-    [self captureSwiftEdit];NSMutableDictionary *entries=[NSMutableDictionary dictionary];NSUInteger total=0;
-    for(NSString *name in [self swiftFiles]){NSData *data=[[self swiftFiles][name] dataUsingEncoding:NSUTF8StringEncoding];if(!data || data.length>2*1024*1024 || (total+=data.length)>8*1024*1024){[self fileNotice:L(@"ZIP export failed")];return;}entries[name]=data;}
+    [self captureSwiftEdit];NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+    for(NSString *name in [self swiftFiles]){NSData *data=[[self swiftFiles][name] dataUsingEncoding:NSUTF8StringEncoding];if(!data){[self fileNotice:L(@"ZIP export failed")];return;}entries[name]=data;}
     NSData *settings=[NSJSONSerialization dataWithJSONObject:[self swiftSettings] options:0 error:nullptr];if(!settings){[self fileNotice:L(@"ZIP export failed")];return;}entries[@"project.json"]=settings;
     NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];NSFileManager *fm=NSFileManager.defaultManager;
     if(![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr])return;
@@ -5174,7 +5169,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSMutableDictionary *files=[NSMutableDictionary dictionary];
         NSData *data=[NSData dataWithContentsOfURL:[self swiftWorkspaceURL]];
         id saved=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]:nil;
-        if([saved isKindOfClass:NSDictionary.class] && [saved count]<=256)
+        if([saved isKindOfClass:NSDictionary.class])
             for(id name in saved)if(SwiftFilenameValid(name) && [saved[name] isKindOfClass:NSString.class])files[name]=saved[name];
         if(!files[@"App.swift"])files[@"App.swift"]=self.drafts[self.activeMode] ?: @"";
         self.swiftWorkspaces[mode]=files;
@@ -5211,11 +5206,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [form addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
             NSString *name=form.textFields.firstObject.text;NSMutableDictionary *files=[self swiftFiles];BOOL duplicate=NO;
             for(NSString *old in files)if([old caseInsensitiveCompare:name]==NSOrderedSame)duplicate=YES;
-            if(!SwiftFilenameValid(name) || duplicate || files.count>=256){[self fileNotice:L(@"Invalid or duplicate file")];return;}
+            if(!SwiftFilenameValid(name) || duplicate){[self fileNotice:L(@"Invalid or duplicate file")];return;}
             files[name]=[name.pathExtension isEqual:@"swift"]?@"import Foundation\n":@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:name];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
         }]];[self presentViewController:form animated:YES completion:nil];
     }]];
-    if(![self swiftFiles][@"Bridging.h"])[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Создать Bridging.h",@"Create Bridging.h") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){if([self swiftFiles].count>=256)return;[self swiftFiles][@"Bridging.h"]=@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:@"Bridging.h"];[self persistSwiftWorkspace];[self invalidateBuildExport];}]];
+    if(![self swiftFiles][@"Bridging.h"])[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Создать Bridging.h",@"Create Bridging.h") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self swiftFiles][@"Bridging.h"]=@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:@"Bridging.h"];[self persistSwiftWorkspace];[self invalidateBuildExport];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self projects:self.projectsButton];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать исходники Swift / Objective-C",@"Import Swift / Objective-C sources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
     if(![self.swiftFile isEqual:@"App.swift"] && self.swiftFile.length)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить текущий файл",@"Delete current file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
@@ -5230,11 +5225,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.activeMode<6 || !self.editor.editable)return;
     [self captureSwiftEdit];NSMutableDictionary *files=[[self swiftFiles] mutableCopy];NSMutableSet *names=[NSMutableSet set];
     for(NSString *name in files)[names addObject:name.lowercaseString];
-    NSUInteger total=0;for(NSString *body in files.allValues)total+=[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     for(NSURL *url in urls){
-        NSString *name=url.lastPathComponent;NSData *data=[self readSelectedFile:url limit:2*1024*1024];NSString *body=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
-        if(!SwiftFilenameValid(name) || [names containsObject:name.lowercaseString] || !body || files.count>=256 || total+data.length>8*1024*1024){[self fileNotice:AIText(@"Импорт отменён: недопустимый файл, дубликат или превышение лимита.",@"Import cancelled: invalid file, duplicate or size limit.")];return;}
-        files[name]=body;[names addObject:name.lowercaseString];total+=data.length;
+        NSString *name=url.lastPathComponent;NSData *data=[self readSelectedFile:url limit:NSUIntegerMax];NSString *body=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
+        if(!SwiftFilenameValid(name) || [names containsObject:name.lowercaseString] || !body){[self fileNotice:AIText(@"Импорт отменён: недопустимый файл или дубликат.",@"Import cancelled: invalid or duplicate file.")];return;}
+        files[name]=body;[names addObject:name.lowercaseString];
     }
     self.swiftWorkspaces[@(self.activeMode)]=files;[self showSwiftFile:urls.firstObject.lastPathComponent];[self persistSwiftWorkspace];[self invalidateBuildExport];self.buildIssues=nil;[self highlight:self.editor];
 }
@@ -5749,7 +5743,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)showResources {
     NSDictionary *resources=[self currentAppSettings][@"resources"] ?: @{};
-    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"Resources") message:resources.count?@"1 MB/file, 2 MB total":L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
+    EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:L(@"Resources") message:resources.count?[NSString stringWithFormat:@"%@ · %lu",L(@"Resources"),(unsigned long)resources.count]:L(@"No resources") preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Add resource") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickMoreFiles:5];}]];
     for(NSString *file in [resources.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)])[m addAction:[EditorFlatAction actionWithTitle:file style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showResourceActions:file];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
@@ -5761,7 +5755,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)presentMoreFilesPicker:(NSInteger)purpose {
     self.pickerPurpose=purpose;
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
-    picker.delegate=self; picker.allowsMultipleSelection=purpose==6 || purpose==9;
+    picker.delegate=self; picker.allowsMultipleSelection=purpose==5 || purpose==6 || purpose==9;
     [self presentViewController:picker animated:YES completion:nil];
 }
 - (NSData *)readSelectedFile:(NSURL *)url limit:(NSUInteger)limit {
@@ -5769,30 +5763,37 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSNumber *size=nil,*regular=nil;
     [url getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
     [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
-    NSData *data=regular.boolValue && size && size.unsignedLongLongValue<=limit ? [NSData dataWithContentsOfURL:url] : nil;
+    NSData *data=regular.boolValue && size && size.unsignedLongLongValue<=limit ? [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nullptr] : nil;
     if(access) [url stopAccessingSecurityScopedResource];
     return data.length<=limit ? data : nil;
 }
-- (void)importResource:(NSURL *)url {
-    NSString *name=url.lastPathComponent;
-    NSData *data=ProjectResourceNameValid(name) ? [self readSelectedFile:url limit:1024*1024] : nil;
-    NSMutableDictionary *resources=[[self currentAppSettings][@"resources"] mutableCopy] ?: [NSMutableDictionary dictionary];
-    for (NSString *key in resources) if ([key.lowercaseString isEqual:name.lowercaseString]) { data=nil; break; }
-    if (!data) { self.logView.text=L(@"Invalid or duplicate file"); return; }
-    resources[name]=[data base64EncodedStringWithOptions:0];
-    NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy]; settings[@"resources"]=resources;
-    if ([self applyProjectSettings:settings]) self.logView.text=[NSString stringWithFormat:@"%@: %@",L(@"File added"),name];
+- (void)importResources:(NSArray<NSURL *> *)urls {
+    if(!urls.count)return;
+    NSMutableDictionary *settings=[[self currentAppSettings] mutableCopy];
+    NSMutableDictionary *resources=[settings[@"resources"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableSet *names=[NSMutableSet set];
+    for(NSString *key in resources)[names addObject:key.lowercaseString];
+    for(NSString *key in settings[@"xcodeAssets"])[names addObject:key.lowercaseString];
+    for(NSURL *url in urls) @autoreleasepool {
+        NSString *name=url.lastPathComponent;
+        NSData *data=ProjectResourceNameValid(name) && ![names containsObject:name.lowercaseString] ? [self readSelectedFile:url limit:NSUIntegerMax] : nil;
+        if(!data){[self fileNotice:[NSString stringWithFormat:@"%@ · %@",L(@"Invalid or duplicate file"),name]];return;}
+        resources[name]=[data base64EncodedStringWithOptions:0];
+        [names addObject:name.lowercaseString];
+    }
+    settings[@"resources"]=resources;
+    if([self applyProjectSettings:settings])self.logView.text=[NSString stringWithFormat:@"%@ · %lu",L(@"Resources"),(unsigned long)urls.count];
 }
 - (void)importLocalSources:(NSArray<NSURL *> *)urls inGroup:(NSString *)group {
-    if (!urls.count || urls.count>20 || self.projectSources.count+urls.count>100) {self.logView.text=L(@"Invalid or duplicate file");return;}
+    if (!urls.count) {self.logView.text=L(@"Invalid or duplicate file");return;}
     [self captureProjectEdit];
     NSMutableDictionary *next=[self.projectSources mutableCopy];
     NSMutableSet *seen=[NSMutableSet set]; for(NSString *key in next) [seen addObject:key.lowercaseString];
     for (NSURL *url in urls) {
         NSString *name=url.lastPathComponent;
-        NSData *data=ProjectFileNameValid(name) && ![seen containsObject:name.lowercaseString] ? [self readSelectedFile:url limit:4*1024*1024] : nil;
+        NSData *data=ProjectFileNameValid(name) && ![seen containsObject:name.lowercaseString] ? [self readSelectedFile:url limit:NSUIntegerMax] : nil;
         NSString *body=data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-        if (!body || body.length>2*1024*1024) {self.logView.text=L(@"Invalid or duplicate file");return;}
+        if (!body) {self.logView.text=L(@"Invalid or duplicate file");return;}
         [seen addObject:name.lowercaseString]; next[name]=body;
     }
     NSMutableDictionary *previous=self.projectSources;NSDictionary *before=self.projectSettings;self.projectSources=next;
@@ -5896,7 +5897,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
             NSURL *copy=[stage URLByAppendingPathComponent:[repo.lastPathComponent stringByAppendingPathExtension:@"zip"]];
             NSFileManager *fm=NSFileManager.defaultManager;
-            BOOL ok=!error && [(NSHTTPURLResponse *)response statusCode]==200 && size && size.unsignedLongLongValue<=64ULL*1024*1024 && [fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr] && [fm copyItemAtURL:location toURL:copy error:nullptr];
+            BOOL ok=!error && [(NSHTTPURLResponse *)response statusCode]==200 && size && [fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr] && [fm copyItemAtURL:location toURL:copy error:nullptr];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setSDKBusy:NO];
                 if(ok && self.activeMode==importMode && (!package || [key isEqual:[self swiftSettingsKey]])){
@@ -5906,7 +5907,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                     NSString *why=error.localizedDescription;
                     NSInteger status=[(NSHTTPURLResponse *)response statusCode];
                     if(!why && status!=200)why=[NSString stringWithFormat:@"HTTP %ld · %@",(long)status,repo];
-                    if(!why && size.unsignedLongLongValue>64ULL*1024*1024)why=AIText(@"Архив слишком большой",@"Archive too large");
                     [self fileNotice:[NSString stringWithFormat:@"%@\n%@",L(@"Repository download failed"),why ?: L(@"File operation failed")]];
                 }
                 [fm removeItemAtURL:stage error:nullptr];
@@ -5968,14 +5968,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)exportProjectZIP:(UIButton *)sender {
     [self captureProjectEdit]; if (![self saveProject]) return;
     NSMutableDictionary *entries=[NSMutableDictionary dictionary];
-    NSUInteger total=0;
     for (NSString *name in self.projectSources) {
         NSData *data=[self.projectSources[name] dataUsingEncoding:NSUTF8StringEncoding];
-        if (!ProjectFileNameValid(name) || !data || [self.projectSources[name] length]>2*1024*1024 || data.length>4*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
-        entries[name]=data; total+=data.length;
+        if (!ProjectFileNameValid(name) || !data) { self.logView.text=L(@"ZIP export failed"); return; }
+        entries[name]=data;
     }
     NSData *settings=[NSJSONSerialization dataWithJSONObject:self.projectSettings options:NSJSONWritingPrettyPrinted error:nullptr];
-    if (!settings || settings.length>4*1024*1024 || total+settings.length>30*1024*1024) { self.logView.text=L(@"ZIP export failed"); return; }
+    if (!settings) { self.logView.text=L(@"ZIP export failed"); return; }
     entries[@"project.json"]=settings;
     NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:nullptr]) { self.logView.text=L(@"ZIP export failed"); return; }
