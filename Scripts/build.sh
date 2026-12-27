@@ -47,6 +47,23 @@ mkdir -p "$APP/ClangResources/include"
 RESOURCE_HEADERS="$ROOT/build-host/lib/clang/19/include"
 test -f "$RESOURCE_HEADERS/stddef.h"
 cp -R "$RESOURCE_HEADERS/." "$APP/ClangResources/include/"
+# The embedded LLD runs without the Clang driver. Supply its iOS builtins explicitly.
+RT="$(xcrun --sdk iphoneos clang -print-resource-dir)/lib/darwin/libclang_rt.ios.a"
+BUILTINS="$APP/ClangResources/libclang_rt.ios.a"
+test -s "$RT"
+cp "$RT" "$BUILTINS"
+# Force a reference to the availability helper emitted by SwiftUI on device.
+(
+  probe="$(mktemp -d)"
+  trap 'rm -rf "$probe"' EXIT
+  cat > "$probe/check.c" <<'EOF'
+extern int __isPlatformVersionAtLeast(unsigned, unsigned, unsigned, unsigned);
+int main(void) { return __isPlatformVersionAtLeast(2, 17, 0, 0); }
+EOF
+  xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -isysroot "$SDK" -c "$probe/check.c" -o "$probe/check.o"
+  xcrun --sdk iphoneos ld -arch arm64 -platform_version ios 17.0 "$(xcrun --sdk iphoneos --show-sdk-version)" \
+    -syslibroot "$SDK" -e _main "$probe/check.o" "$BUILTINS" -lSystem -o "$probe/check"
+)
 cp Sources/Info.plist "$APP/"
 python3 Scripts/package-ai-chat.py "$APP"
 python3 Scripts/render-app-icon.py "$APP"
