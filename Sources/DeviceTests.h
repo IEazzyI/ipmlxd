@@ -69,9 +69,10 @@ static NSURL *DTArchive(void){
     items[@"report.json"]=[NSData dataWithContentsOfURL:DTFile(@"report.json")];
     NSMutableString *text=[NSMutableString stringWithFormat:@"ipmlxd %@ (%@) · iOS %@\n%@ · %@\n",
         record[@"version"],record[@"build"],record[@"ios"],record[@"date"],record[@"state"]];
+    if(record[@"suite"])[text appendFormat:@"%@\n",record[@"suite"]];
     if([record[@"current"] length])[text appendFormat:@"Interrupted during / Прервано на этапе: %@\n",record[@"current"]];
     for(NSDictionary *row in record[@"results"])[text appendFormat:@"\n%@ · %@ ms · RAM %@ bytes\n%@\n",
-        row[@"test"],row[@"ms"],row[@"ramAfter"],row[@"log"]];
+        [NSString stringWithFormat:@"%@ %@",row[@"stage"] ?: @"",row[@"test"]],row[@"ms"],row[@"ramAfter"],row[@"log"]];
     items[@"summary.txt"]=[text dataUsingEncoding:NSUTF8StringEncoding];
     for(NSString *name in DTImages()){
         NSData *png=[NSData dataWithContentsOfURL:DTFile(name)];if(png)items[name]=png;
@@ -80,7 +81,22 @@ static NSURL *DTArchive(void){
     return WriteProjectZIP(zip,items,nullptr)?zip:nil;
 }
 
+static NSArray *DTStages(void){
+    return @[
+        @[@"0",@[@"Editor",@"Files",@"Format"]],
+        @[@"0.1.0",@[@"LLVM"]],
+        @[@"0.2.0",@[@"C17",@"C++17",@"C++20",@"Diagnostics",@"LLD"]],
+        @[@"0.3.0",@[@"Objective-C UIKit",@"Objective-C++"]],
+        @[@"0.4.0",@[@"Swift",@"SwiftUI compile"]],
+        @[@"0.5.0",@[@"UIKit",@"SwiftUI"]],
+        @[@"0.6.0",@[@"SwiftUI IPA",@"UIKit IPA"]],
+        @[@"0.7.0",@[@"Signing"]],
+        @[@"0.8.0",@[@"Project ZIP"]]
+    ];
+}
 @interface DeviceTests : UIViewController
+@property(nonatomic) BOOL fullSuite;
+@property(nonatomic,copy) NSDictionary *stageMap;
 @property(nonatomic,strong) NSURL *sdk,*swiftSDK,*work;
 @property(nonatomic,strong) NSDictionary *settings;
 @property(nonatomic,copy) NSString *password;
@@ -202,6 +218,10 @@ static NSURL *DTArchive(void){
     }
     NSURL *ipa=[dir URLByAppendingPathComponent:@"Demo-unsigned.ipa"];
     NSString *bundle=self.settings[@"identifier"];
+    if([name isEqual:@"Objective-C UIKit"]){
+        if(!SDKIsValid(self.sdk))return @"SKIP: iPhoneOS SDK";
+        return CompileProjectUnit(@"#import <UIKit/UIKit.h>\nUILabel *makeLabel(void){UILabel *v=[UILabel new];v.text=@\"OK\";return v;}",dir,@"UIKitProbe.m",self.sdk,NO,NO,nil,nil,nil,nil,nil);
+    }
     if([name isEqual:@"Objective-C++"] || [name isEqual:@"UIKit IPA"]){
         if(!SDKIsValid(self.sdk))return @"SKIP: iPhoneOS SDK";
         if([name isEqual:@"Objective-C++"])return CompileProjectUnit(@"#import <Foundation/Foundation.h>\nint answer(){ @autoreleasepool {return 42;} }",dir,@"Probe.mm",self.sdk,NO,NO,nil,nil,nil,nil,nil);
@@ -217,11 +237,11 @@ static NSURL *DTArchive(void){
         NSString *log=SignGeneratedIPA(ipa,signedIPA,SigningData(@"p12"),SigningData(@"profile"),self.password,bundle);
         return [log hasPrefix:@"PASS:"]?DTInspect(signedIPA,dir,bundle,YES):log;
     }
-    if([name isEqual:@"Swift"] || [name isEqual:@"SwiftUI IPA"]){
+    if([name isEqual:@"SwiftUI compile"] || [name isEqual:@"Swift"] || [name isEqual:@"SwiftUI IPA"]){
         if(!SwiftCompilerPresent())return @"SKIP: Swift compiler";
         if(!SwiftSDKReady(self.swiftSDK))return @"SKIP: Swift SDK";
         BOOL full=[name isEqual:@"SwiftUI IPA"];
-        NSString *code=full?@"import SwiftUI\n@main struct DemoApp: App { var body: some Scene { WindowGroup { Text(\"Test\") } } }":@"public func answer() -> Int { 42 }";
+        NSString *code=![name isEqual:@"Swift"]?@"import SwiftUI\n@main struct DemoApp: App { var body: some Scene { WindowGroup { Text(\"Test\") } } }":@"public func answer() -> Int { 42 }";
         NSString *log=BuildSwiftWorkspace(@{@"App.swift":code},self.settings,dir,self.swiftSDK,full);
         if(![log hasPrefix:@"PASS:"] || !full)return log;
         NSString *inspect=DTInspect(ipa,dir,bundle,NO);
@@ -233,7 +253,7 @@ static NSURL *DTArchive(void){
     self.complete=YES;self.password=nil;self.makeEditor=nil;
     UIApplication.sharedApplication.idleTimerDisabled=self.wasIdleDisabled;
     [NSFileManager.defaultManager removeItemAtURL:self.work error:nullptr];
-    self.record[@"state"]=state;self.record[@"current"]=@"";
+    self.record[@"state"]=state;self.record[@"current"]=@"";self.record[@"currentStage"]=@"";
     BOOL saved=self.record && DTSave(self.record);
     NSUInteger pass=0,skip=0;
     for(NSDictionary *row in self.results){
@@ -252,9 +272,9 @@ static NSURL *DTArchive(void){
     if(UIApplication.sharedApplication.applicationState==UIApplicationStateBackground){
         self.cancelRequested=YES;[self finishRun:@"background"];return;
     }
-    NSString *name=self.steps[index];self.record[@"current"]=name;
+    NSString *name=self.steps[index];self.record[@"current"]=name;self.record[@"currentStage"]=self.stageMap[name];
     if(!DTSave(self.record)){[self finishRun:@"storage-error"];self.status.text=L(@"File operation failed");return;}
-    self.status.text=[NSString stringWithFormat:@"%lu / %lu   %@",(unsigned long)index+1,(unsigned long)self.steps.count,name];
+    self.status.text=[NSString stringWithFormat:@"%@ · %lu / %lu   %@",self.stageMap[name],(unsigned long)index+1,(unsigned long)self.steps.count,name];
     BOOL ui=[@[@"Editor",@"UIKit",@"SwiftUI"] containsObject:name];
     dispatch_async(ui?dispatch_get_main_queue():dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
@@ -264,13 +284,13 @@ static NSURL *DTArchive(void){
             if(![log hasPrefix:@"PASS:"] && ![log hasPrefix:@"SKIP:"] && ![log hasPrefix:@"FAIL:"])log=DTCheck(NO,log);
             log=[log stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"<app>"];
             if(log.length>6000)log=[log substringWithRange:[log rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,6000)]];
-            NSDictionary *row=@{@"test":name,@"ms":@(llround(elapsed*1000)),@"cpuMs":@(llround((DTCPU()-cpu)*1000)),
+            NSDictionary *row=@{@"stage":self.stageMap[name],@"test":name,@"ms":@(llround(elapsed*1000)),@"cpuMs":@(llround((DTCPU()-cpu)*1000)),
                                 @"ramBefore":ram,@"ramAfter":DTRAM(),@"log":log};
             dispatch_async(dispatch_get_main_queue(),^{
                 if([name isEqual:@"Signing"])self.password=nil;
                 [self.results addObject:row];self.progress.progress=(float)self.results.count/self.steps.count;
                 NSString *summary=[log componentsSeparatedByString:@"\n"].firstObject;
-                self.output.text=[self.output.text stringByAppendingFormat:@"%@ · %@ ms\n%@\n\n",name,row[@"ms"],summary];
+                self.output.text=[self.output.text stringByAppendingFormat:@"%@ · %@ ms\n%@\n\n",[NSString stringWithFormat:@"%@ · %@",self.stageMap[name],name],row[@"ms"],summary];
                 [self.output scrollRangeToVisible:NSMakeRange(self.output.text.length,0)];
                 [self nextCheck];
             });
@@ -280,8 +300,13 @@ static NSURL *DTArchive(void){
 - (void)startChecks {
     self.wasIdleDisabled=UIApplication.sharedApplication.idleTimerDisabled;
     UIApplication.sharedApplication.idleTimerDisabled=YES;
-    self.steps=@[@"Editor",@"UIKit",@"SwiftUI",@"Files",@"Project ZIP",@"Format",@"LLVM",@"C17",@"C++17",@"C++20",
-                 @"Diagnostics",@"LLD",@"Objective-C++",@"UIKit IPA",@"Signing",@"Swift",@"SwiftUI IPA"];
+    NSMutableArray *plan=[NSMutableArray array];
+    NSMutableDictionary *map=[NSMutableDictionary dictionary];
+    for(NSArray *group in DTStages()){
+        for(NSString *test in group[1]){[plan addObject:test];map[test]=group[0];}
+        if(!self.fullSuite && [group[0] isEqual:@"0.4.0"])break;
+    }
+    self.steps=plan;self.stageMap=map;
     self.results=[NSMutableArray array];self.output.text=@"";
     NSFileManager *fm=NSFileManager.defaultManager;
     self.work=DTFile(@"Scratch");
@@ -297,7 +322,7 @@ static NSURL *DTArchive(void){
     NSDictionary *app=NSBundle.mainBundle.infoDictionary;
     self.record=[@{@"version":app[@"CFBundleShortVersionString"] ?: @"",@"build":app[@"CFBundleVersion"] ?: @"",
       @"ios":UIDevice.currentDevice.systemVersion,@"date":[NSISO8601DateFormatter stringFromDate:NSDate.date timeZone:[NSTimeZone timeZoneForSecondsFromGMT:0] formatOptions:NSISO8601DateFormatWithInternetDateTime],
-      @"state":@"running",@"results":self.results,@"steps":self.steps} mutableCopy];
+      @"stageMap":self.stageMap,@"suite":self.fullSuite?@"full":@"0–0.4.0",@"state":@"running",@"results":self.results,@"steps":self.steps} mutableCopy];
     [self nextCheck];
 }
 @end

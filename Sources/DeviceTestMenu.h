@@ -4,20 +4,20 @@
         !self.signingBusy && !self.objectiveCChecking && !self.liveObjectiveCChecking &&
         !self.sdkTask && !self.mcpSession && !self.aiBuildCompletion && !self.mcpBuildCompletion;
 }
-- (void)beginDeviceTests:(NSString *)password {
+- (void)beginDeviceTests:(NSString *)password full:(BOOL)full {
     if(self.presentedViewController){
         __weak Lab *owner=self;
         id<UIViewControllerTransitionCoordinator> transition=self.presentedViewController.transitionCoordinator;
         if(transition && [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
-            if(!ctx.isCancelled && !owner.presentedViewController)[owner beginDeviceTests:password];
+            if(!ctx.isCancelled && !owner.presentedViewController)[owner beginDeviceTests:password full:full];
         }])return;
-        dispatch_async(dispatch_get_main_queue(),^{if(!owner.presentedViewController)[owner beginDeviceTests:password];});
+        dispatch_async(dispatch_get_main_queue(),^{if(!owner.presentedViewController)[owner beginDeviceTests:password full:full];});
         return;
     }
     if(![self canStartDeviceTests]){[self fileNotice:AIText(@"IDE занята",@"IDE busy")];return;}
     DeviceTests *tests=[DeviceTests new];
     tests.modalPresentationStyle=UIModalPresentationFullScreen;
-    tests.sdk=self.sdkURL;tests.swiftSDK=[self activeSwiftSDK];
+    tests.fullSuite=full;tests.sdk=self.sdkURL;tests.swiftSDK=[self activeSwiftSDK];
     NSMutableDictionary *settings=[DefaultProjectSettings() mutableCopy];
     settings[@"configuration"]=@"Release";
     if(password){
@@ -58,22 +58,23 @@
     [self.view endEditing:YES];[self setSDKBusy:YES];
     [self presentViewController:tests animated:YES completion:^{[tests startChecks];}];
 }
-- (void)confirmDeviceTests {
+- (void)confirmDeviceTests:(BOOL)full {
     if(![self canStartDeviceTests]){
         [self fileNotice:AIText(@"Завершите текущую операцию и отключите MCP.",@"Finish other operations and disconnect MCP.")];return;
     }
-    BOOL signing=SigningData(@"p12").length && SigningData(@"profile").length && SDKIsValid(self.sdkURL);
+    BOOL signing=full && SigningData(@"p12").length && SigningData(@"profile").length && SDKIsValid(self.sdkURL);
     NSString *message=AIText(@"Временный проект. Оставьте приложение открытым. Предыдущий отчёт будет заменён. ZIP содержит логи и снимки тестовых экранов. Ничего не отправляется автоматически.",
         @"Keep the app open. A temporary project will replace the previous test report. The ZIP contains logs and test previews. Nothing is sent automatically.");
+    if(!full)message=AIText(@"Редактор, файлы, LLVM, C/C++, Objective-C, UIKit, Swift и SwiftUI. Без предпросмотра, IPA и подписи. Оставьте приложение открытым. Предыдущий отчёт заменится.",@"Editor, files, LLVM, C/C++, Objective-C, UIKit, Swift and SwiftUI. No preview, IPA or signing. Keep the app open. Replaces the previous report.");
     if(signing)message=[message stringByAppendingString:AIText(@"\nПодпись использует ваш профиль только для временного IPA. Без установки.",
         @"\nOptional signing uses your profile for a temporary IPA. Nothing is installed.")];
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:AIText(@"Полное тестирование",@"Full self-test") message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:(full?AIText(@"Полное тестирование",@"Full self-test"):AIText(@"Этапы 0–0.4.0",@"Stages 0–0.4.0")) message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak Lab *weak=self;
     [alert addAction:[UIAlertAction actionWithTitle:signing?AIText(@"Без подписи",@"Skip signing"):AIText(@"Начать",@"Start") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        [weak beginDeviceTests:nil];
+        [weak beginDeviceTests:nil full:full];
     }]];
     if(signing)[alert addAction:[UIAlertAction actionWithTitle:AIText(@"С подписью",@"Include signing") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        [weak askSigningPassword:^(NSString *password){[weak beginDeviceTests:password];}];
+        [weak askSigningPassword:^(NSString *password){[weak beginDeviceTests:password full:full];}];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -81,7 +82,8 @@
 - (void)deviceTestRows:(BOOL)ready {
     __weak Lab *weak=self;
     [self appendPreferenceSection:AIText(@"Диагностика",@"Diagnostics")];
-    [self appendPreference:AIText(@"Полное тестирование",@"Full self-test") value:nil icon:@"checklist" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests];}];
+    [self appendPreference:AIText(@"Этапы 0–0.4.0",@"Stages 0–0.4.0") value:nil icon:@"list.number" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests:NO];}];
+    [self appendPreference:AIText(@"Полное тестирование",@"Full self-test") value:nil icon:@"checklist" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests:YES];}];
     NSDictionary *last=DTLast();if(!last)return;
     NSString *title=[last[@"current"] length]?AIText(@"Прерванный тест",@"Interrupted test"):AIText(@"Последний отчёт",@"Last report");
     [self appendPreference:title value:[last[@"current"] length]?last[@"current"]:@"ZIP" icon:@"square.and.arrow.up" enabled:ready action:^(UIButton *b){

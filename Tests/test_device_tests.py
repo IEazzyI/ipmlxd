@@ -12,13 +12,19 @@ STRING = r'@("(?:[^"\\]|\\.)*")'
 
 class DeviceFixtures(unittest.TestCase):
     def test_step_coverage(self):
-        steps = re.findall(r'@"([^"]+)"', CODE.split('self.steps=@[')[1].split('];')[0])
-        self.assertEqual(len(steps), 17)
-        self.assertEqual(len(set(steps)), len(steps))
+        groups = re.findall(r'@\[@"([0-9.]+)",@\[([^\]]+)\]\]', CODE)
+        steps = [name for _,items in groups for name in re.findall(r'@"([^"]+)"',items)]
+        self.assertEqual(len(steps),19)
+        self.assertEqual(len(set(steps)),len(steps))
         for step in steps:
-            self.assertIn('[name isEqual:@"'+step+'"]', CODE)
-        self.assertLess(steps.index('UIKit IPA'), steps.index('Signing'))
-        self.assertLess(steps.index('Signing'), steps.index('SwiftUI IPA'))
+            self.assertIn('[name isEqual:@"'+step+'"]',CODE)
+        self.assertEqual(steps[steps.index('Signing')-1],'UIKit IPA')
+        self.assertEqual([v for v,_ in groups[:5]],['0','0.1.0','0.2.0','0.3.0','0.4.0'])
+        early = [name for _,items in groups[:5] for name in re.findall(r'@"([^"]+)"',items)]
+        self.assertEqual(len(early),13)
+        self.assertEqual(early[-2:],['Swift','SwiftUI compile'])
+        self.assertFalse(set(early) & {'Signing','UIKit IPA','SwiftUI IPA','UIKit','SwiftUI','Project ZIP'})
+        self.assertIn('if(!self.fullSuite && [group[0] isEqual:@"0.4.0"])break;',CODE)
 
     def test_report_allowlist(self):
         export = CODE.split('static NSURL *DTArchive(void)')[1].split('@interface')[0]
