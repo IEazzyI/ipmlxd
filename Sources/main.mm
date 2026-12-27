@@ -73,6 +73,12 @@ static BOOL SwiftNativeUnit(NSString *name){
 static NSString *SwiftNativeObject(NSString *name){
     return [name.pathExtension isEqual:@"mm"]?[name stringByAppendingString:@".o"]:[name.stringByDeletingPathExtension stringByAppendingString:@".o"];
 }
+#include "SwiftPreviews.hpp"
+static NSString *SwiftBuildInput(NSString *body){
+    if(![body containsString:@"#Preview"])return body;
+    auto masked=ipm::buildSource(body.UTF8String);
+    return [NSString stringWithUTF8String:masked.c_str()] ?: body;
+}
 #include "SwiftIDETools.h"
 static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *sources, NSURL *dir, NSURL *sdk, BOOL checkOnly, NSDictionary *settings,NSString *module=@"Demo",NSURL *modules=nil,BOOL library=NO) {
     if (!SwiftCompilerPresent()) return @"FAIL: Swift compiler module is not included in this build.";
@@ -115,6 +121,7 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSString *body=sources[name];
         if([name.pathExtension isEqual:@"swift"] && [body containsString:@"#"]){
+            body=SwiftBuildInput(body);
             std::map<std::string,std::string> literals;
             for(NSString *provider in settings[@"swiftExtras"]){
                 NSDictionary *macros=settings[@"swiftExtras"][provider][@"macros"];

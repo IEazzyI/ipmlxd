@@ -287,6 +287,65 @@ static BOOL AddXcodeSource(NSURL *file, NSURL *base, NSMutableDictionary *source
     origins[name.lowercaseString]=real; sources[name]=source;
     return YES;
 }
+// Only emit identifiers and numeric components. Never splice catalog text into Swift.
+static NSString *CatalogColor(NSDictionary *color){
+    NSDictionary *components=PDict(color[@"components"]);
+    NSString *space=PString(color[@"color-space"]);
+    if(!components || !([space isEqual:@"srgb"] || [space isEqual:@"display-p3"]))return nil;
+    NSMutableArray *values=[NSMutableArray array];
+    for(NSString *key in @[@"red",@"green",@"blue",@"alpha"]){
+        id raw=components[key] ?: ([key isEqual:@"alpha"]?@"1":nil);
+        NSString *v=[raw isKindOfClass:NSNumber.class]?[raw stringValue]:PString(raw);
+        if(!v.length || v.length>24)return nil;
+        double x;
+        if([v rangeOfString:@"^[0][xX][0-9A-Fa-f]{2}$" options:NSRegularExpressionSearch].location!=NSNotFound)
+            x=strtol(v.UTF8String,nullptr,16)/255.0;
+        else if([v rangeOfString:@"^[0-9]+([.][0-9]+)?$" options:NSRegularExpressionSearch].location!=NSNotFound)x=v.doubleValue;
+        else return nil;
+        if(x<0 || x>1)return nil;
+        [values addObject:@(x).stringValue];
+    }
+    return [NSString stringWithFormat:@"Color(%@, red: %@, green: %@, blue: %@, opacity: %@)",[space isEqual:@"display-p3"]?@".displayP3":@".sRGB",values[0],values[1],values[2],values[3]];
+}
+static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString **reason){
+    NSMutableDictionary *colors=[NSMutableDictionary dictionary];
+    NSDirectoryEnumerator *files=[NSFileManager.defaultManager enumeratorAtURL:base includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil];
+    for(NSURL *folder in files){
+        if(![folder.pathExtension isEqual:@"colorset"] || ![folder.path containsString:@".xcassets/"])continue;
+        [files skipDescendants];
+        NSString *name=folder.lastPathComponent.stringByDeletingPathExtension;
+        if([name rangeOfString:@"^[A-Za-z][A-Za-z0-9_]{0,99}$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+        name=[[[name substringToIndex:1] lowercaseString] stringByAppendingString:[name substringFromIndex:1]];
+        NSURL *json=[folder URLByAppendingPathComponent:@"Contents.json"];
+        NSNumber *size=nil;
+        if(![json getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr] || size.unsignedLongLongValue>65536)continue;
+        NSData *data=[NSData dataWithContentsOfURL:json];
+        NSDictionary *doc=data?PDict([NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr]):nil;
+        NSString *light=nil,*dark=nil;
+        for(id item in PArray(doc[@"colors"])){
+            NSDictionary *variant=PDict(item);
+            NSString *value=CatalogColor(PDict(variant[@"color"]));
+            if(!value)continue;
+            NSArray *traits=PArray(variant[@"appearances"]);
+            if(!traits.count)light=value;
+            else if(traits.count==1 && [PDict(traits.firstObject)[@"appearance"] isEqual:@"luminosity"] && [PDict(traits.firstObject)[@"value"] isEqual:@"dark"])dark=value;
+        }
+        if(!light)continue;
+        NSString *expr=dark?[NSString stringWithFormat:@"Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(%@) : UIColor(%@) })",dark,light]:light;
+        if(colors[name] && ![colors[name] isEqual:expr])return Fail(reason,@"Conflicting catalog colors.");
+        if(colors.count>=512)return Fail(reason,@"Too many catalog colors.");
+        colors[name]=expr;
+    }
+    if(!colors.count)return YES;
+    NSString *file=@"IPMLXDCatalogColors.swift";
+    for(NSString *key in sources)if([key caseInsensitiveCompare:file]==NSOrderedSame)return Fail(reason,@"Reserved catalog filename.");
+    NSMutableString *code=[NSMutableString stringWithString:@"import SwiftUI\nimport UIKit\nextension ShapeStyle where Self == Color {\n"];
+    for(NSString *key in [colors.allKeys sortedArrayUsingSelector:@selector(compare:)])
+        [code appendFormat:@"    static var `%@`: Color { %@ }\n",key,colors[key]];
+    [code appendString:@"}\n"];
+    sources[file]=code;
+    return YES;
+}
 static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) {
     NSURL *package=pbx.URLByDeletingLastPathComponent, *base=package.URLByDeletingLastPathComponent;
     NSData *data=[NSData dataWithContentsOfURL:pbx];
@@ -403,6 +462,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift) 
         }
     }
     if(swift){
+        if(!AddCatalogColors(base,sources,reason))return nil;
         if(sources.count>31){Fail(reason,@"Maximum 31 imported source files.");return nil;}
         NSUInteger total=0;for(NSString *name in sources){NSUInteger size=[sources[name] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];if(size>2*1024*1024 || (total+=size)>8*1024*1024){Fail(reason,@"Swift source limit exceeded.");return nil;}}
         NSString *bridge=PString(buildSettings[@"SWIFT_OBJC_BRIDGING_HEADER"]);
@@ -473,7 +533,7 @@ NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
             sources[name]=body;[seen addObject:name.lowercaseString];total+=size.unsignedIntegerValue;
         }
         BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
-        if(valid && hasSwift){
+        if(valid && hasSwift && AddCatalogColors(stage,sources,reason) && sources.count<=31){
             if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
             NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
             id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;
@@ -741,6 +801,7 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
             continue;
         }
         if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
+           !([file.lastPathComponent isEqual:@"Contents.json"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"colorset"]) &&
            ![file.lastPathComponent isEqual:@"project.json"])continue;
         NSString *path=RealPath(file.path);
         if(!path || !Inside(path,root) || path.length<=root.length+1)return Fail(reason,@"Invalid project path.");

@@ -51,6 +51,11 @@ for invalid in [False,True]:
         z.writestr('Example/Sources/Second/B.swift','import First')
         z.writestr('Example/Sources/First/en.lproj/Localizable.strings','hi')
         if invalid: z.writestr('Example/Sources/Second/main.swift','print(answer)')
+with zipfile.ZipFile(root/'catalog.zip','w') as z:
+    z.writestr('App.swift','import SwiftUI\nstruct Sample: View { var body: some View { Color.backgroundSelected.background(.backgroundApp) } }\n#Preview { Sample() }')
+    for name,space in [('BackgroundApp','display-p3'),('BackgroundSelected','srgb')]:
+        color={'color-space':space,'components':dict(red='0.055',green='0.043',blue='0.125',alpha='1.000')}
+        z.writestr('Assets.xcassets/'+name+'.colorset/Contents.json',json.dumps({'colors':[{'color':color}]}))
 with zipfile.ZipFile(root/'mixed.zip','w') as z:
     for path in ['App.swift','Bridge.m','Bridge.mm','Bridge.hpp','Bridging.h']:
         z.writestr(path,'// source')
@@ -60,6 +65,7 @@ xcrun --sdk macosx clang++ -std=c++17 -fno-exceptions Tests/LocalManifest.cpp -o
 bash Tests/make-xcfixture.sh "$TMP/StaticTest.zip"
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
+xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 -typecheck "$TMP/catalog.swift" "$TMP/sample.swift"
 # Link a real arm64 iOS client against the slice staged by the importer.
 printf '%s\n' 'import Answer' 'print(ipm_answer())' > "$TMP/client.swift"
 xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \

@@ -1,3 +1,4 @@
+#include "../Sources/SwiftPreviews.hpp"
 #include "../Sources/SwiftExtras.h"
 #import <Foundation/Foundation.h>
 extern NSDictionary *DefaultProjectSettings(void);
@@ -117,6 +118,13 @@ int main(int argc,char **argv) {
         assetSettings[@"swiftAssets"]=@{@"First":@{@"../escape.txt":@"aGk="}};
         if(ProjectSettingsValid(assetSettings))return 65;
         if(ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"bad-module.zip"],&reason))return 61;
+        NSDictionary *catalog=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"catalog.zip"],&reason)[@"sources"];
+        NSString *generated=catalog[@"IPMLXDCatalogColors.swift"],*sample=catalog[@"App.swift"];
+        if(![generated containsString:@".displayP3"] || ![sample containsString:@"#Preview"])return 91;
+        auto staged=ipm::buildSource(sample.UTF8String);
+        if(staged.find("#Preview")!=std::string::npos || staged.size()!=strlen(sample.UTF8String))return 92;
+        if(![generated writeToURL:[dir URLByAppendingPathComponent:@"catalog.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ||
+           ![[NSString stringWithUTF8String:staged.c_str()] writeToURL:[dir URLByAppendingPathComponent:@"sample.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr])return 93;
         NSDictionary *mixed=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"mixed.zip"],&reason);
         if([mixed[@"sources"] count]!=5 || !mixed[@"sources"][@"Bridge.mm"] || !mixed[@"sources"][@"Bridge.hpp"])return 62;
         reason=nil;
