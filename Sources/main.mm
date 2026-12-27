@@ -2828,6 +2828,16 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [info addAction:[UIAlertAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[s presentViewController:info animated:YES completion:nil];
     }];
     [self sortPreferenceSections];
+    UILabel *versionFooter=[UILabel new];
+    versionFooter.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    versionFooter.adjustsFontForContentSizeCategory=YES;
+    versionFooter.textColor=UIColor.secondaryLabelColor;
+    versionFooter.textAlignment=NSTextAlignmentCenter;
+    versionFooter.numberOfLines=0;
+    NSDictionary *appInfo=NSBundle.mainBundle.infoDictionary;
+    versionFooter.text=[NSString stringWithFormat:AIText(@"ipmlxd · Версия %@ (сборка %@)",@"ipmlxd · Version %@ (build %@)"),
+        appInfo[@"CFBundleShortVersionString"] ?: @"—",appInfo[@"CFBundleVersion"] ?: @"—"];
+    [self.preferencesRows addArrangedSubview:versionFooter];
 }
 - (void)quickBuildTapped:(UIButton *)sender { [self run:self.runButton]; }
 - (void)refreshSignBuildButton {
