@@ -1418,6 +1418,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (BOOL)swiftBuildsIPA;
 - (void)captureSwiftEdit;
 - (void)persistSwiftWorkspace;
+- (BOOL)saveSwiftFiles;
 - (void)showSwiftFile:(NSString *)name;
 - (void)showSwiftFiles;
 - (void)showSwiftSettings;
@@ -1425,7 +1426,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSDictionary *)currentAppSettings;
 - (BOOL)hasAppBuildMode;
 - (NSString *)swiftSettingsKey;
-- (void)showSwiftProjects;
+- (void)createSwiftProjectCopy:(BOOL)copyCurrent;
+- (NSURL *)swiftProjectsRootForMode:(NSInteger)mode;
+- (void)activateSwiftProject:(NSString *)name;
 - (void)exportSwiftProject;
 - (void)readProjectURL:(NSURL *)url cleanup:(NSURL *)cleanup;
 - (NSString *)swiftProjectName;
@@ -4286,9 +4289,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)projects:(UIButton *)sender {
-    if(self.activeMode>=6){[self showSwiftProjects];return;}
+    BOOL swift=self.activeMode>=6;
     if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling || self.presentedViewController)return;
-    [self hideCodeKeyboard:nil];[self captureProjectEdit];if(![self saveProject])return;
+    [self hideCodeKeyboard:nil];
+    if(swift){if(![self saveSwiftFiles]){[self fileNotice:self.logView.text];return;}}
+    else {[self captureProjectEdit];if(![self saveProject])return;}
     NSURL *root=[self projectRoot];NSError *error=nil;
     if(![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]){
         self.logView.text=error.localizedDescription;[self selectWorkspaceTab:2];return;
@@ -4327,7 +4332,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIButton *create=[self projectMenuRow:L(@"Create project") subtitle:nil symbol:@"plus"];
     create.configuration=[UIButtonConfiguration filledButtonConfiguration];
     UIButtonConfiguration *createConfig=create.configuration;createConfig.title=L(@"Create project");createConfig.image=[UIImage systemImageNamed:@"plus"];createConfig.imagePadding=8;createConfig.baseBackgroundColor=[self workspaceColor:2];createConfig.baseForegroundColor=UIColor.whiteColor;create.configuration=createConfig;
-    [create addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *action){afterClose(^(Lab *lab){[lab createTemplate:@"Blank UIKit"];});}] forControlEvents:UIControlEventTouchUpInside];
+    [create addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *action){afterClose(^(Lab *lab){if(swift)[lab createSwiftProjectCopy:NO];else [lab createTemplate:@"Blank UIKit"];});}] forControlEvents:UIControlEventTouchUpInside];
     UIButton *importButton=[self projectMenuRow:L(@"Import") subtitle:nil symbol:@"square.and.arrow.down"];
     UIAction *github=[UIAction actionWithTitle:L(@"Import GitHub Xcode ZIP") image:[UIImage systemImageNamed:@"arrow.down.circle"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab githubImport];});}];
     UIAction *xcode=[UIAction actionWithTitle:L(@"Import Xcode ZIP") image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:3];});}];
@@ -4337,14 +4342,43 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     UIButton *templates=[self projectMenuRow:L(@"New from template") subtitle:nil symbol:@"square.grid.2x2"];
     [templates addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab showTemplates];});}] forControlEvents:UIControlEventTouchUpInside];
     [rows addArrangedSubview:templates];
-    [rows addArrangedSubview:[self projectSectionLabel:[NSString stringWithFormat:@"%@ · %lu",L(@"Saved projects"),(unsigned long)folders.count]]];
-    if(!folders.count){
+    NSMutableArray<NSDictionary *> *saved=[NSMutableArray array];
+    for(NSInteger mode=6;mode<=7;mode++){
+        NSURL *dir=[self swiftProjectsRootForMode:mode];
+        for(NSURL *file in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
+            NSString *name=file.lastPathComponent.stringByDeletingPathExtension;
+            if(![file.pathExtension isEqual:@"json"] || ![self aiRegularFile:file] || !name.length || name.length>60 ||
+               [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+            [saved addObject:@{@"name":name,@"mode":@(mode)}];
+        }
+    }
+    [saved sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){
+        NSComparisonResult result=[a[@"name"] localizedStandardCompare:b[@"name"]];
+        return result==NSOrderedSame?[a[@"mode"] compare:b[@"mode"]]:result;
+    }];
+    NSUInteger count=folders.count+saved.count;
+    [rows addArrangedSubview:[self projectSectionLabel:[NSString stringWithFormat:@"%@ · %lu",L(@"Saved projects"),(unsigned long)count]]];
+    for(NSDictionary *item in saved){
+        NSInteger mode=[item[@"mode"] integerValue];
+        NSString *name=item[@"name"],*language=mode==7?@"SwiftUI":@"Swift";
+        BOOL current=self.activeMode==mode && [name isEqual:[self swiftProjectName]];
+        NSString *subtitle=current?[NSString stringWithFormat:@"%@ · %@",L(@"Current project"),language]:language;
+        UIButton *open=[self projectMenuRow:name subtitle:subtitle symbol:current?@"folder.fill":@"folder"];
+        [open addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
+            if(lab.activeMode!=mode){lab.mode.selectedSegmentIndex=mode;[lab performModeChange:lab.mode];}
+            if(lab.activeMode!=mode)return;
+            if(!current)[lab activateSwiftProject:name];
+            [lab selectWorkspaceTab:1];
+        });}] forControlEvents:UIControlEventTouchUpInside];
+        [rows addArrangedSubview:open];
+    }
+    if(!count){
         UILabel *empty=[UILabel new];empty.text=L(@"No saved projects");empty.textColor=UIColor.secondaryLabelColor;empty.textAlignment=NSTextAlignmentCenter;
         empty.font=[UIFont systemFontOfSize:15];[empty.heightAnchor constraintEqualToConstant:65].active=YES;
         [rows addArrangedSubview:empty];
     }
     for(NSURL *folder in folders){
-        BOOL current=self.projectURL && [self.projectURL.URLByStandardizingPath.path isEqualToString:folder.URLByStandardizingPath.path];
+        BOOL current=!swift && self.projectURL && [self.projectURL.URLByStandardizingPath.path isEqualToString:folder.URLByStandardizingPath.path];
         NSString *title=folder.lastPathComponent;
         if(![folder.URLByDeletingLastPathComponent isEqual:root] && [NSFileManager.defaultManager fileExistsAtPath:[root URLByAppendingPathComponent:title].path])
             title=[title stringByAppendingString:@" (Проекты)"];
@@ -4353,6 +4387,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [open addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
             if([lab openProjectAtURL:folder file:@"main.m"])[lab selectWorkspaceTab:1];else [lab selectWorkspaceTab:2];
         });}] forControlEvents:UIControlEventTouchUpInside];
+        if(swift){[rows addArrangedSubview:open];continue;}
         UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];[more setImage:[UIImage systemImageNamed:@"ellipsis.circle"] forState:UIControlStateNormal];
         more.accessibilityLabel=[NSString stringWithFormat:@"%@: %@",L(@"More actions"),title];
         [more.widthAnchor constraintEqualToConstant:46].active=YES;
@@ -4367,11 +4402,24 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     for(NSUInteger i=0;i<titles.count;i++){
         UIButton *button=[self projectMenuRow:L(titles[i]) subtitle:nil symbol:symbols[i]];
         [button addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
+            if(swift){
+                if(i==0){if([lab saveSwiftFiles])lab.logView.text=L([lab swiftProjectName]?@"Project saved":@"Draft saved");}
+                else if(i==1)[lab createSwiftProjectCopy:YES];
+                else [lab exportSwiftProject];
+                return;
+            }
             if(i==0){if(lab.activeMode!=5 && !lab.projectURL)[lab activateUIKitFile:lab.currentFile ?: @"main.m"];[lab captureProjectEdit];if([lab saveProject])lab.logView.text=L(lab.projectURL?@"Project saved":@"Draft saved");}
             else if(i==1)[lab saveProjectAsNew];
             else [lab exportProjectZIP:lab.projectsButton];
         });}] forControlEvents:UIControlEventTouchUpInside];
         [rows addArrangedSubview:button];
+    }
+    if(swift){
+        UIButton *draft=[self projectMenuRow:AIText(@"Черновик",@"Draft") subtitle:nil symbol:@"doc.text"];
+        [draft addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){
+            afterClose(^(Lab *lab){[lab activateSwiftProject:nil];});
+        }] forControlEvents:UIControlEventTouchUpInside];
+        [rows addArrangedSubview:draft];
     }
     [self presentViewController:nav animated:YES completion:nil];
 }
@@ -4924,8 +4972,9 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:[NSString stringWithFormat:@"SwiftActiveProject-%ld",(long)self.activeMode]];
     return name.length<=60 && [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location!=NSNotFound?name:nil;
 }
-- (NSURL *)swiftProjectsRoot {
-    NSURL *root=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftProjects-%ld",(long)self.activeMode] isDirectory:YES];
+- (NSURL *)swiftProjectsRoot {return [self swiftProjectsRootForMode:self.activeMode];}
+- (NSURL *)swiftProjectsRootForMode:(NSInteger)mode {
+    NSURL *root=[[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:[NSString stringWithFormat:@"SwiftProjects-%ld",(long)mode] isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nullptr];return root;
 }
 - (void)activateSwiftProject:(NSString *)name {
@@ -4936,11 +4985,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.editor.text=[self swiftFiles][@"App.swift"];self.swiftFile=@"App.swift";
     self.buildIssues=nil;[self invalidateBuildExport];[self.editor.undoManager removeAllActions];[self highlight:self.editor];[self updateProjectLabel];[self selectWorkspaceTab:0];
 }
-- (void)showSwiftProjects {
-    if(self.activeMode<6 || !self.editor.editable || self.sdkInstalling)return;
-    [self persistSwiftWorkspace];EditorFlatMenu *menu=[EditorFlatMenu alertControllerWithTitle:L(@"Projects") message:AIText(@"Отдельные проекты текущего режима Swift",@"Separate projects for the current Swift mode") preferredStyle:UIAlertControllerStyleAlert];menu.alphabetize=YES;
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Create project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){
-        UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Create project") message:AIText(@"Имя: латиница, цифры, пробел, дефис и подчёркивание.",@"Name: letters, digits, space, hyphen and underscore.") preferredStyle:UIAlertControllerStyleAlert];
+- (void)createSwiftProjectCopy:(BOOL)copyCurrent {
+        UIAlertController *form=[UIAlertController alertControllerWithTitle:L(copyCurrent?@"Save as new project":@"Create project") message:AIText(@"Имя: латиница, цифры, пробел, дефис и подчёркивание.",@"Name: letters, digits, space, hyphen and underscore.") preferredStyle:UIAlertControllerStyleAlert];
         [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"MyApp";}];
         [form addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         [form addAction:[UIAlertAction actionWithTitle:L(@"Create") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
@@ -4948,22 +4994,15 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             if(!name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound){[self fileNotice:L(@"Invalid or duplicate file")];return;}
             NSURL *url=[[self swiftProjectsRoot] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"json"]];
             if([NSFileManager.defaultManager fileExistsAtPath:url.path]){[self fileNotice:L(@"Invalid or duplicate file")];return;}
-            NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"App.swift":self.drafts[self.activeMode]} options:0 error:nullptr];
+            NSData *data=[NSJSONSerialization dataWithJSONObject:(copyCurrent?[self swiftFiles]:@{@"App.swift":self.drafts[self.activeMode]}) options:0 error:nullptr];
             if(![data writeToURL:url atomically:YES]){[self fileNotice:L(@"File operation failed")];return;}
+            NSString *key=[NSString stringWithFormat:@"SwiftSettings-%ld-%@",(long)self.activeMode,name];
+            if(copyCurrent && !PMSaveSettings(key,[self swiftSettings])){
+                [NSFileManager.defaultManager removeItemAtURL:url error:nullptr];
+                [self fileNotice:L(@"File operation failed")];return;
+            }
             [self activateSwiftProject:name];
         }]];[self presentViewController:form animated:YES completion:nil];
-    }]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Черновик",@"Draft") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self activateSwiftProject:nil];}]];
-    for(NSURL *url in [NSFileManager.defaultManager contentsOfDirectoryAtURL:[self swiftProjectsRoot] includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
-        NSString *name=url.lastPathComponent.stringByDeletingPathExtension;
-        if(![url.pathExtension isEqual:@"json"] || !name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
-        [menu addAction:[EditorFlatAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self activateSwiftProject:name];}]];
-    }
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Import GitHub Xcode ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self githubImport];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Import Xcode ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:3];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импорт ZIP с исходниками",@"Import source ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self pickProjectFile:10];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Export ZIP") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self exportSwiftProject];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:menu animated:YES completion:nil];
 }
 - (void)exportSwiftProject {
     [self captureSwiftEdit];NSMutableDictionary *entries=[NSMutableDictionary dictionary];NSUInteger total=0;
@@ -5041,11 +5080,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)captureSwiftEdit {
     if(self.activeMode>=6 && self.swiftFile.length && self.editor && !self.editor.markedTextRange)[self swiftFiles][self.swiftFile]=self.editor.text ?: @"";
 }
-- (void)persistSwiftWorkspace {
-    if(self.activeMode<6)return;
+- (void)persistSwiftWorkspace { [self saveSwiftFiles]; }
+- (BOOL)saveSwiftFiles {
+    if(self.activeMode<6)return NO;
     [self captureSwiftEdit];
     NSData *data=[NSJSONSerialization dataWithJSONObject:[self swiftFiles] options:0 error:nullptr];
-    if(!data || ![data writeToURL:[self swiftWorkspaceURL] atomically:YES])self.logView.text=AIText(@"Не удалось сохранить Swift-файлы.",@"Could not save Swift files.");
+    if(!data || ![data writeToURL:[self swiftWorkspaceURL] atomically:YES]){self.logView.text=AIText(@"Не удалось сохранить Swift-файлы.",@"Could not save Swift files.");return NO;}
+    return YES;
 }
 - (void)showSwiftFile:(NSString *)name {
     if(self.activeMode<6 || !self.editor.editable || ![self swiftFiles][name])return;
@@ -5071,7 +5112,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         }]];[self presentViewController:form animated:YES completion:nil];
     }]];
     if(![self swiftFiles][@"Bridging.h"])[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Создать Bridging.h",@"Create Bridging.h") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){if([self swiftFiles].count>=32)return;[self swiftFiles][@"Bridging.h"]=@"#import <Foundation/Foundation.h>\n";[self showSwiftFile:@"Bridging.h"];[self persistSwiftWorkspace];[self invalidateBuildExport];}]];
-    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self showSwiftProjects];}]];
+    [menu addAction:[EditorFlatAction actionWithTitle:L(@"Projects") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self projects:self.projectsButton];}]];
     [menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Импортировать исходники Swift / Objective-C",@"Import Swift / Objective-C sources") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self presentMoreFilesPicker:9];}]];
     if(![self.swiftFile isEqual:@"App.swift"] && self.swiftFile.length)[menu addAction:[EditorFlatAction actionWithTitle:AIText(@"Удалить текущий файл",@"Delete current file") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){
         NSString *name=[self.swiftFile copy];UIAlertController *form=[UIAlertController alertControllerWithTitle:L(@"Delete") message:name preferredStyle:UIAlertControllerStyleAlert];
