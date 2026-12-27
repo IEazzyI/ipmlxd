@@ -724,15 +724,13 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
 }
 
 // Snapshot only importable files while the selected folder's security scope is open.
-extern BOOL WriteProjectZIP(NSURL *,NSDictionary<NSString *,NSData *> *,NSError **);
-BOOL ArchiveProjectFolder(NSURL *folder,NSURL *archive,NSString **reason){
+BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *entries,NSString **reason){
     NSString *root=RealPath(folder.path);
     if(!root || [folder.pathExtension isEqual:@"xcodeproj"])
         return Fail(reason,@"Выберите родительскую папку с .xcodeproj и исходниками.");
     __block NSError *issue=nil;
     NSArray *keys=@[NSURLIsSymbolicLinkKey,NSURLIsRegularFileKey,NSURLFileSizeKey];
     NSDirectoryEnumerator *scan=[NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:^BOOL(NSURL *file,NSError *error){issue=error;return NO;}];
-    NSMutableDictionary *entries=[NSMutableDictionary dictionary];
     NSUInteger total=0,count=0;
     for(NSURL *file in scan){
         if(++count>20000)return Fail(reason,@"Выберите папку одного проекта.");
@@ -754,7 +752,5 @@ BOOL ArchiveProjectFolder(NSURL *folder,NSURL *archive,NSString **reason){
         entries[relative]=data;
     }
     if(issue || !entries.count)return Fail(reason,issue.localizedDescription ?: @"В папке нет исходников.");
-    NSError *error=nil;
-    if(!WriteProjectZIP(archive,entries,&error))return Fail(reason,error.localizedDescription ?: @"Cannot stage project.");
     return YES;
 }

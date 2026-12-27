@@ -18,7 +18,7 @@
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
-extern BOOL ArchiveProjectFolder(NSURL *,NSURL *,NSString **);
+extern BOOL ReadProjectFolder(NSURL *,NSMutableDictionary<NSString *,NSData *> *,NSString **);
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 #include "LocalManifest.hpp"
@@ -5854,7 +5854,13 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         NSURL *temporary=nil;
         if(directory.boolValue){
             temporary=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"zip"]]];
-            url=ArchiveProjectFolder(url,temporary,&reason)?temporary:nil;
+            NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+            NSError *error=nil;
+            if(!ReadProjectFolder(url,entries,&reason))url=nil;
+            else if(!WriteProjectZIP(temporary,entries,&error)){
+                reason=error.localizedDescription ?: L(@"ZIP export failed");
+                url=nil;
+            }else url=temporary;
         }
         NSDictionary *project=url?ReadSwiftSourceZIP(url,&reason):nil;
         BOOL swift=project!=nil,xcode=NO;
