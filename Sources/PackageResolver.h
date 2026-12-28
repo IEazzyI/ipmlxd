@@ -102,7 +102,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         BOOL gl=[name hasPrefix:@"gitlab.com:"];
         NSString *project=gl?[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"]:name;
         NSString *api=gl?[NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository",project]:[@"https://api.github.com/repos/" stringByAppendingString:name];
-        NSDictionary *state=locks[PMURL(name)];
+        NSDictionary *state=locks[gl?PMURL(name):PMURL(name).lowercaseString];
         if(state){
             NSString *sha=state[@"revision"],*ver=state[@"version"];
             localpm::Version v;
@@ -180,18 +180,18 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         if(entry.second.refKind.empty())state[@"version"]=[tag hasPrefix:@"v"]?[tag substringFromIndex:1]:tag;
         [pins addObject:@{@"identity":identity,@"kind":@"remoteSourceControl",@"location":url,@"state":state}];
         NSDictionary *pkg=cache[[NSString stringWithFormat:@"%@#%@",@(entry.first.c_str()),@(entry.second.sha.c_str())]];
-        for(NSString *module in pkg[@"modules"]){
+        for(NSString *module in [[pkg[@"modules"] allKeys] sortedArrayUsingSelector:@selector(compare:)]){
             if(modules[module]){*error=[NSString stringWithFormat:@"Повтор модуля %@",module];return nil;}
             modules[module]=pkg[@"modules"][module];[owned addObject:module];
         }
         if(pkg[@"remote"])[remote addEntriesFromDictionary:pkg[@"remote"]];
-        for(NSString *module in pkg[@"modules"]){
+        for(NSString *module in [[pkg[@"modules"] allKeys] sortedArrayUsingSelector:@selector(compare:)]){
             NSMutableDictionary *info=[pkg[@"extras"][module] mutableCopy] ?: [NSMutableDictionary dictionary];
             info[@"packageNames"]=[(info[@"packageNames"] ?: @[]) arrayByAddingObject:identity];
             extras[module]=info;
         }
         [assets addEntriesFromDictionary:pkg[@"assets"]];
-        [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),@(entry.second.tag.c_str())]];
+        [versions addObject:[NSString stringWithFormat:@"%@ %@",@(entry.first.c_str()),state[@"version"] ?: tag]];
     }
     for(NSString *module in remote){
         NSArray *spec=remote[module];
@@ -208,7 +208,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         if(extras[module])[meta addEntriesFromDictionary:extras[module]];
         extras[module]=meta;
     }
-    return @{@"modules":modules,@"assets":assets,@"products":root[@"products"] ?: @[],@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"products":root[@"products"] ?: @[],@"owned":owned,@"roots":[root[@"modules"] allKeys],@"resolved":@{@"version":@2,@"pins":pins}}};
+    return @{@"modules":modules,@"assets":assets,@"products":root[@"products"] ?: @[],@"versions":versions,@"extras":extras,@"graph":@{@"needs":root[@"needs"],@"products":root[@"products"] ?: @[],@"owned":owned,@"roots":[[root[@"modules"] allKeys] sortedArrayUsingSelector:@selector(compare:)],@"resolved":@{@"version":@2,@"pins":pins}}};
 }
 
 static NSDictionary *PMGraph(NSDictionary *settings){

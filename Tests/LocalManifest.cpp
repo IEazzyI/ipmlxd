@@ -126,6 +126,14 @@ let package = Package(name: "Tools", products: [.library(name: "Library", target
     bindings.clear();
     assert(!macroDeclarations(multi+" let x = 0",bindings));
     assert(ipm::buildSource(R"SW(Color("my-color") // Color("my-color"))SW",{{"my-color","myColor"}})==R"SW(Color.`myColor` // Color("my-color"))SW");
+    assert(ipm::buildSource(R"IB(UIStoryboard(name: "Main", bundle: nil) // UIStoryboard(name: "Main"))IB",{},{"Main"}) ==
+           R"IB(IPMStoryboard(name: "Main", bundle: nil) // UIStoryboard(name: "Main"))IB");
+    assert(expandCalls("#id(#answer())",{{"id","@identity"},{"answer","42"}})=="(42)");
+    auto chain=chained;
+    chain.insert(chain.find("return ["),"let second = context.pluginWorkDirectoryURL.appending(path: \"Copy.swift\") ");
+    chain.insert(chain.find("])]")+2,R"PM(, .buildCommand(executable: Path("/bin/cp"), arguments: [output.path, second.path], inputFiles: [output], outputFiles: [second]))PM");
+    std::vector<CopyCommand> generated;
+    assert(CopyPlugin().run(chain,generated) && generated.size()==2 && generated[1].input=="Templates/Value.txt");
     MacroBinding macro;string value;
     assert(macro.declaration(R"PM(@freestanding(expression) public macro answer() -> Int = #externalMacro(module: "Host", type: "AnswerMacro"))PM"));
     assert(macro.expansion(R"PM(import SwiftCompilerPlugin

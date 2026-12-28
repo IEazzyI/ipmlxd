@@ -136,6 +136,17 @@ int main(int argc,char **argv) {
                 NSLog(@"Resource import: %@ %@ keys=%@ settings=%@",path,read[@"error"] ?: project[@"notes"],files.allKeys,cfg.allKeys);return 97;
             }
         }
+        NSDictionary *story=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"story.zip"],&reason);
+        NSDictionary *(^openStory)(void)=story[@"targetChoices"][1][@"load"];
+        if(!openStory)return 98;
+        NSDictionary *output=openStory()[@"project"];
+        NSString *board=output[@"sources"][@"IPMStoryboard.swift"];
+        if(![board containsString:@"NSLayoutConstraint"] || ![output[@"settings"][@"convertedStoryboards"] containsObject:@"Main"]){
+            NSLog(@"Storyboard failure: %@",output[@"notes"]);return 99;
+        }
+        auto clientCode=ipm::buildSource([output[@"sources"][@"App.swift"] UTF8String],{},{"Main"});
+        if(![board writeToURL:[dir URLByAppendingPathComponent:@"board.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ||
+           ![[NSString stringWithUTF8String:clientCode.c_str()] writeToURL:[dir URLByAppendingPathComponent:@"board-client.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr])return 100;
         NSDictionary *catalog=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"catalog.zip"],&reason)[@"sources"];
         NSString *generated=catalog[@"IPMLXDCatalogColors.swift"],*sample=catalog[@"App.swift"];
         if(![generated containsString:@".displayP3"] || ![sample containsString:@"#Preview"])return 91;

@@ -83,10 +83,25 @@
     if(self.sdkInstalling || !self.editor.editable)return;
     NSURL *sdk=swift?[self activeSwiftSDK]:self.sdkURL;
     if(!sdk || (swift && !SwiftSDKReady(sdk))){[self fileNotice:AIText(@"Установите SDK для выбранного проекта.",@"Install the SDK for this project.")];return;}
-    if(project[@"dependencyPlan"]){
-        [self fileNotice:AIText(@"Проект требует разрешения зависимостей. Импортируйте его через меню проектов.",@"Resolve dependencies using project import first.")];return;
+    NSDictionary *plan=project[@"dependencyPlan"];
+    if([plan[@"needs"] count] || [plan[@"remote"] count]){
+        NSMutableArray *lines=[NSMutableArray array];
+        for(NSArray *need in plan[@"needs"])[lines addObject:[need componentsJoinedByString:@" "]];
+        for(NSString *key in plan[@"remote"])[lines addObject:plan[@"remote"][key][0]];
+        [lines addObject:AIText(@"Включая вложенные пакеты GitHub и GitLab. Копия проекта будет удалена после проверки.",@"Includes transitive GitHub and GitLab dependencies. The temporary project is removed afterwards.")];
+        UIAlertController *ask=[UIAlertController alertControllerWithTitle:AIText(@"Загрузить зависимости для проверки?",@"Download test dependencies?") message:[lines componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
+        [ask addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [ask addAction:[UIAlertAction actionWithTitle:AIText(@"Загрузить",@"Download") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [self runImportedProject:project title:title swift:swift sdk:sdk];
+        }]];
+        [self presentViewController:ask animated:YES completion:nil];return;
     }
-    NSDictionary *sources=project[@"sources"],*settings=project[@"settings"];
+    [self runImportedProject:project title:title swift:swift sdk:sdk];
+}
+- (void)runImportedProject:(NSDictionary *)project title:(NSString *)title swift:(BOOL)swift sdk:(NSURL *)sdk {
+    if(![self canStartDeviceTests])return;
+    NSDictionary *sources=project[@"sources"],*plan=project[@"dependencyPlan"];
+    NSMutableDictionary *settings=[project[@"settings"] mutableCopy];
     NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     [self setSDKBusy:YES];
     [self selectWorkspaceTab:2];
@@ -95,7 +110,22 @@
         NSFileManager *fm=NSFileManager.defaultManager;
         NSError *error=nil;
         NSString *log=nil;
-        if([fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:&error]){
+        if(plan){
+            NSString *why=nil;
+            NSDictionary *resolved=PMResolve(plan,^NSData *(NSString *url,NSUInteger limit){return PMFetch(url,limit);},&why);
+            if(!resolved)log=[@"FAIL: " stringByAppendingString:why ?: @"SwiftPM"];
+            else{
+                settings[@"swiftPackages"]=resolved[@"modules"];
+                settings[@"swiftAssets"]=resolved[@"assets"];
+                settings[@"swiftExtras"]=resolved[@"extras"];
+                settings[@"swiftGraph"]=resolved[@"graph"];
+                if(!SwiftPackagesValid(resolved[@"modules"],resolved[@"extras"]))log=@"FAIL: Invalid SwiftPM modules";
+                for(NSString *product in resolved[@"products"])
+                    if(!SwiftProductModules(resolved[@"modules"],resolved[@"extras"],product).count)
+                        log=[@"FAIL: Missing SwiftPM product " stringByAppendingString:product];
+            }
+        }
+        if(!log && [fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:&error]){
             log=swift?BuildSwiftWorkspace(sources,settings,work,sdk,YES):BuildProjectIPA(sources,settings,work,sdk);
             if([log hasPrefix:@"PASS:"]){
                 NSString *check=DTInspect([work URLByAppendingPathComponent:@"Demo-unsigned.ipa"],work,settings[@"identifier"],NO);

@@ -265,9 +265,13 @@ struct CopyPlugin{
     bool run(const string &body,std::vector<CopyCommand> &commands){
         if(!lex(body,tokens))return false;
         while(accept("import")){if(pos>=tokens.size())return false;++pos;}
-        if(!sequence({"@","main","struct"}) || pos>=tokens.size())return false;
+        if(!sequence({"@","main"}))return false;
+        accept("public");
+        if(!accept("struct") || pos>=tokens.size())return false;
         ++pos;
-        if(!sequence({":","BuildToolPlugin","{","func","createBuildCommands","(","context",":","PluginContext",",","target",":"}))return false;
+        if(!sequence({":","BuildToolPlugin","{"}))return false;
+        accept("public");
+        if(!sequence({"func","createBuildCommands","(","context",":","PluginContext",",","target",":"}))return false;
         accept("any");
         if(!sequence({"Target",")"}))return false;
         accept("async");accept("throws");
@@ -308,6 +312,7 @@ struct CopyPlugin{
             accept(";");
         }
         accept("return");
+        std::map<string,string> produced;
         if(!accept("["))return false;
         while(!accept("]")){
             accept("Command");
@@ -327,11 +332,12 @@ struct CopyPlugin{
                 return !accept("(") || accept(")");
             };
             string in,out;
-            if(!pathArg(in) || !accept(",") || !pathArg(out) || !inputs.count(in) || !outputs.count(out))return false;
+            if(!pathArg(in) || !accept(",") || !pathArg(out) || (!inputs.count(in) && !produced.count(in)) || !outputs.count(out) || produced.count(out))return false;
             if(!sequence({"]",",","inputFiles",":","["}) || !accept(in.c_str()) ||
                !sequence({"]",",","outputFiles",":","["}) || !accept(out.c_str()) || !accept("]"))return false;
             accept(",");if(!accept(")") || commands.size()>=128)return false;
-            commands.push_back({inputs.at(in),outputs.at(out)});
+            produced[out]=inputs.count(in)?inputs.at(in):produced.at(in);
+            commands.push_back({produced[out],outputs.at(out)});
             if(!accept(",")){if(!accept("]"))return false;break;}
         }
         return !commands.empty() && sequence({"}","}"}) && pos==tokens.size();
@@ -493,7 +499,7 @@ inline bool expressionCall(const string &s,size_t &pos,const string &kind,string
     return false;
 }
 // Only rewrite complete calls in code; preserve nested comments, strings and raw literals.
-inline string expandCalls(const string &src,const std::map<string,string> &macros){
+inline string expandOnce(const string &src,const std::map<string,string> &macros){
     string out;size_t start=0;
     for(size_t i=0;i<src.size();){
         if(src.compare(i,2,"//")==0){i=src.find('\n',i);continue;}
@@ -535,6 +541,17 @@ inline string expandCalls(const string &src,const std::map<string,string> &macro
         i=j;
     }
     out.append(src,start,string::npos);return out;
+}
+inline string expandCalls(const string &src,const std::map<string,string> &macros){
+    // Expansions are literal or remove an invocation. Stop when no code changes.
+    string result=src;
+    for(unsigned pass=0;pass<64;++pass){
+        auto next=expandOnce(result,macros);
+        if(next==result)break;
+        result.swap(next);
+        if(result.find('#')==string::npos)break;
+    }
+    return result;
 }
 struct Reader {
     Words w;

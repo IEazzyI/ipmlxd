@@ -529,7 +529,9 @@ static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDi
     }
     return plan;
 }
-static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *settings,NSMutableOrderedSet *notes,NSString **reason){
+#include "StoryboardSource.h"
+static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *settings,NSMutableOrderedSet *notes,NSString **reason,NSMutableDictionary *swiftSources){
+    NSMutableDictionary *boards=[NSMutableDictionary dictionary];
     NSFileManager *fm=NSFileManager.defaultManager;
     NSMutableDictionary *files=[NSMutableDictionary dictionary];
     NSMutableSet *visited=[NSMutableSet set];
@@ -539,7 +541,13 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
         if([root.pathExtension isEqual:@"storyboard"]){
             NSURL *compiled=[NSURL fileURLWithPath:[root.path stringByAppendingString:@"c"] isDirectory:YES];
             if(![fm fileExistsAtPath:compiled.path]){
-                [notes addObject:[NSString stringWithFormat:@"Missing compiled storyboard: %@",compiled.lastPathComponent]];
+                NSString *name=root.lastPathComponent.stringByDeletingPathExtension;
+                NSString *why=@"requires a Swift target";
+                NSString *code=swiftSources?IBConvert(root,&why):nil;
+                if(code){
+                    if(!boards[name] || [root.URLByDeletingLastPathComponent.lastPathComponent isEqual:@"Base.lproj"])boards[name]=code;
+                    [notes addObject:[NSString stringWithFormat:@"UIKit XML → Swift: %@ (explicit UIStoryboard calls)",name]];
+                }else [notes addObject:[NSString stringWithFormat:@"Storyboard %@ skipped: %@",name,why]];
                 continue;
             }
             root=compiled;
@@ -607,6 +615,15 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
             if(files[key])return Fail(reason,[@"Duplicate app resource: " stringByAppendingString:key]);
             files[key]=[body base64EncodedStringWithOptions:0];
         }
+    }
+    if(boards.count){
+        if(swiftSources[@"IPMStoryboard.swift"])return Fail(reason,@"Reserved file IPMStoryboard.swift");
+        NSMutableString *swift=[NSMutableString stringWithString:@"import UIKit\n@MainActor final class IPMStoryboard {\nlet name: String\ninit(name: String, bundle: Bundle? = nil) { self.name = name }\nfunc instantiateInitialViewController() -> UIViewController? { make(nil) }\nfunc instantiateViewController(withIdentifier id: String) -> UIViewController { guard let vc = make(id) else { fatalError(\"Unknown scene\") }; return vc }\nprivate func make(_ identifier: String?) -> UIViewController? {\n"];
+        NSArray *names=[boards.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        for(NSString *name in names)[swift appendFormat:@"if name == %@ {\n%@}\n",IBText(name),boards[name]];
+        [swift appendString:@"return nil\n}\n}\n"];
+        swiftSources[@"IPMStoryboard.swift"]=swift;
+        settings[@"convertedStoryboards"]=names;
     }
     if(files.count){
         settings[@"xcodeAssets"]=files;
@@ -804,7 +821,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
         settings[@"ipa"]=@YES;
         NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
     }
-    if(!XcodeResourceFiles(resourceRoots,settings,notes,reason))return nil;
+    if(!XcodeResourceFiles(resourceRoots,settings,notes,reason,swift?sources:nil))return nil;
     for(NSString *field in @[@"UIMainStoryboardFile",@"UILaunchStoryboardName"]){
         NSString *name=PString(buildSettings[[@"INFOPLIST_KEY_" stringByAppendingString:field]]) ?: PString(info[field]);
         if(!name.length || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
@@ -1209,7 +1226,7 @@ static BOOL StageFolder(NSURL *folder,NSURL *stage,NSString **reason){
             if([@[@"DerivedData",@"build",@"xcuserdata"] containsObject:file.lastPathComponent])[scan skipDescendants];
             continue;
         }
-        if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
+        if(![@[@"pbxproj",@"storyboard",@"swift",@"m",@"mm",@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
            !XcodeAssetPath(file.lastPathComponent) &&
            !([file.path containsString:@".storyboardc/"] && [file.pathExtension isEqual:@"nib"]) &&
            !([file.path containsString:@".xcassets/"] && [@[@"jpg",@"jpeg",@"png",@"json"] containsObject:file.pathExtension.lowercaseString]) &&

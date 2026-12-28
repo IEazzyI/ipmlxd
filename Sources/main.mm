@@ -84,8 +84,11 @@ static NSString *SwiftBuildInput(NSString *body,NSDictionary *settings=nil){
                 colors[key.UTF8String]=value.UTF8String;
         }
     }
-    if(colors.empty() && ![body containsString:@"#Preview"])return body;
-    auto masked=ipm::buildSource(body.UTF8String,colors);
+    std::set<std::string> boards;
+    if([settings[@"convertedStoryboards"] isKindOfClass:NSArray.class])
+        for(id name in settings[@"convertedStoryboards"])if([name isKindOfClass:NSString.class])boards.insert([name UTF8String]);
+    if(boards.empty() && colors.empty() && ![body containsString:@"#Preview"])return body;
+    auto masked=ipm::buildSource(body.UTF8String,colors,boards);
     return [NSString stringWithUTF8String:masked.c_str()] ?: body;
 }
 static void AppendXcodeConditions(NSMutableArray *args,NSDictionary *settings){

@@ -1,11 +1,12 @@
 #pragma once
 #include <string>
 #include <map>
+#include <set>
 #include <cctype>
 namespace ipm {
 // Mask declarations in the temporary compiler input only. Preserve byte offsets.
-inline std::string buildSource(std::string s,const std::map<std::string,std::string> &colors={}) {
-    if(colors.empty() && s.find("#Preview")==std::string::npos)return s;
+inline std::string buildSource(std::string s,const std::map<std::string,std::string> &colors={},const std::set<std::string> &boards={}) {
+    if(boards.empty() && colors.empty() && s.find("#Preview")==std::string::npos)return s;
     using std::string;
     size_t start=string::npos;
     int depth=0, parens=0;
@@ -36,6 +37,19 @@ inline std::string buildSource(std::string s,const std::map<std::string,std::str
                 else ++i;
             }
             continue;
+        }
+        if(start==string::npos && !boards.empty() && !s.compare(i,13,"UIStoryboard(") &&
+           (!i || (!std::isalnum((unsigned char)s[i-1]) && s[i-1]!='_' && s[i-1]!='.'))){
+            auto k=s.find_first_not_of(" \t\n\r",i+13);
+            if(k!=string::npos && !s.compare(k,5,"name:")){
+                k=s.find_first_not_of(" \t\n\r",k+5);
+                if(k!=string::npos && s[k]=='"'){
+                    auto end=s.find('"',k+1);
+                    if(end!=string::npos && boards.count(s.substr(k+1,end-k-1))){
+                        s.replace(i,12,"IPMStoryboard");i+=13;continue;
+                    }
+                }
+            }
         }
         if(start==string::npos && !colors.empty() && !s.compare(i,7,"Color(\"") &&
            (!i || (!std::isalnum((unsigned char)s[i-1]) && s[i-1]!='_' && s[i-1]!='.'))){
