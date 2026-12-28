@@ -1,5 +1,6 @@
 #pragma once
 #include <math.h>
+#include "StoryboardCells.h"
 // Convert UIKit XML to Swift. Only allowlisted UIKit types and
 // numeric coordinates are emitted as code. User text travels as Base64.
 static NSString *IBText(NSString *text){
@@ -18,6 +19,9 @@ static NSString *IBText(NSString *text){
 @property(nonatomic,copy) NSString *controller,*variation,*mask,*constraintID;
 @property(nonatomic,strong) NSMutableDictionary *changes;
 @property(nonatomic) NSInteger count;
+@property(nonatomic,strong) NSDictionary *cellScope;
+@property(nonatomic,strong) NSMutableSet *staticTables;
+@property(nonatomic,strong) NSMutableDictionary *visibility;
 @end
 @implementation IPMStoryboardReader
 - (void)parser:(NSXMLParser *)parser didStartElement:(NSString *)tag namespaceURI:(NSString *)uri qualifiedName:(NSString *)q attributes:(NSDictionary *)a {
@@ -26,6 +30,8 @@ static NSString *IBText(NSString *text){
     NSDictionary *controllers=@{@"viewController":@"UIViewController",@"navigationController":@"UINavigationController",@"tabBarController":@"UITabBarController",@"tableViewController":@"UITableViewController"};
     if(controllers[tag]){
         self.controller=tag;
+        self.staticTables=[NSMutableSet set];
+        self.visibility=[NSMutableDictionary dictionary];
         self.kinds=[NSMutableDictionary dictionary];self.changes=[NSMutableDictionary dictionary];
         self.code=[NSMutableString string];
         self.sceneID=a[@"id"];self.identifier=a[@"storyboardIdentifier"];
@@ -39,11 +45,43 @@ static NSString *IBText(NSString *text){
         if(a[@"title"])[self.code appendFormat:@"vc.title = %@\n",IBText(a[@"title"])];
     }else if(self.code){
         NSString *kind=@{@"view":@"UIView",@"label":@"UILabel",@"button":@"UIButton",@"textField":@"UITextField",@"textView":@"UITextView",@"imageView":@"UIImageView",@"slider":@"UISlider",@"switch":@"UISwitch",@"progressView":@"UIProgressView",@"scrollView":@"UIScrollView",@"stackView":@"UIStackView",@"tableView":@"UITableView",@"collectionView":@"UICollectionView",@"segmentedControl":@"UISegmentedControl",@"pageControl":@"UIPageControl",@"stepper":@"UIStepper",@"datePicker":@"UIDatePicker",@"activityIndicatorView":@"UIActivityIndicatorView",@"searchBar":@"UISearchBar",@"pickerView":@"UIPickerView",@"visualEffectView":@"UIVisualEffectView"}[tag];
-        if(kind){
+        if([tag isEqual:@"tableViewSection"]){
+            if(![self.kinds[owner] isEqual:@"tableView"]){self.problem=tag;[parser abortParsing];return;}
+            [self.staticTables addObject:owner];
+            [self.code appendFormat:@"%@.section(%@, %@)\n",owner,a[@"headerTitle"]?IBText(a[@"headerTitle"]):@"nil",a[@"footerTitle"]?IBText(a[@"footerTitle"]):@"nil"];
+        }else if([tag isEqual:@"tableViewCell"] || [tag isEqual:@"collectionViewCell"]){
+            BOOL grid=[tag isEqual:@"collectionViewCell"],fixed=[self.staticTables containsObject:owner];
+            NSString *reuse=a[@"reuseIdentifier"],*type=a[@"customClass"] ?: (grid?@"UICollectionViewCell":@"UITableViewCell");
+            if(self.cellScope || ![self.kinds[owner] isEqual:(grid?@"collectionView":@"tableView")] || (!fixed && !reuse.length) ||
+               [type rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound){
+                self.problem=@"cell class or reuseIdentifier";[parser abortParsing];return;
+            }
+            NSString *style=@{@"IBUITableViewCellStyleSubtitle":@".subtitle",@"IBUITableViewCellStyleValue1":@".value1",@"IBUITableViewCellStyleValue2":@".value2"}[a[@"style"] ?: @""] ?: @".default";
+            self.cellScope=@{@"owner":owner,@"fixed":@(fixed),@"ids":self.ids,@"links":self.links,@"changes":self.changes,@"visibility":self.visibility,@"tag":tag,@"kinds":self.kinds,@"count":@(self.count)};
+            self.ids=[NSMutableDictionary dictionary];self.kinds=[NSMutableDictionary dictionary];self.links=[NSMutableArray array];self.changes=[NSMutableDictionary dictionary];self.visibility=[NSMutableDictionary dictionary];self.count=1;
+            if(grid)[self.code appendFormat:@"%@.prototype(%@, type: %@.self) { [weak vc] cell in\n",owner,IBText(reuse),type];
+            else{
+                if(fixed)[self.code appendString:@"do {\n"];
+                else [self.code appendFormat:@"%@.prototype(%@) { [weak vc] in\n",owner,IBText(reuse)];
+                [self.code appendFormat:@"let cell = %@(style: %@, reuseIdentifier: %@)\n",type,style,reuse?IBText(reuse):@"nil"];
+                if([@[@"checkmark",@"detailButton",@"detailDisclosureButton",@"disclosureIndicator"] containsObject:a[@"accessoryType"] ?: @""])
+                    [self.code appendFormat:@"cell.accessoryType = .%@\n",a[@"accessoryType"]];
+            }
+            [self.code appendString:@"let cellRoot = cell.contentView\n"];
+            if(a[@"id"])self.ids[a[@"id"]]=@"cell";
+            owner=@"cell";
+        }else if(self.cellScope && ([tag isEqual:@"tableViewCellContentView"] || [tag isEqual:@"contentView"] || ([tag isEqual:@"view"] && [a[@"key"] isEqual:@"contentView"]))){
+            kind=nil;owner=@"cellRoot";self.kinds[owner]=@"view";
+            if(a[@"id"])self.ids[a[@"id"]]=owner;
+        }else if(kind){
             if([owner isEqual:@"vc"] && self.count){self.problem=@"multiple root views";[parser abortParsing];return;}
-            NSString *v=[NSString stringWithFormat:@"v%ld",(long)self.count];self.count+=1;
+            NSString *v=[NSString stringWithFormat:self.cellScope?@"cellV%ld":@"v%ld",(long)self.count];self.count+=1;
             NSString *type=a[@"customClass"] ?: kind;
             if([type rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound){self.problem=tag;[parser abortParsing];return;}
+            if([tag isEqual:@"collectionView"] || [tag isEqual:@"tableView"]){
+                if(a[@"customClass"]){self.problem=@"custom list subclass";[parser abortParsing];return;}
+                type=[tag isEqual:@"tableView"]?@"IPMTable":@"IPMGrid";
+            }
             NSString *init=[type stringByAppendingString:@"()"];
             if([type isEqual:@"UIButton"])init=@"UIButton(type: .system)";
             if([tag isEqual:@"collectionView"])init=[type stringByAppendingString:@"(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())"];
@@ -99,7 +137,7 @@ static NSString *IBText(NSString *text){
             [self.code appendFormat:@"%@.autoresizingMask = [%@]\n",owner,[flags componentsJoinedByString:@", "]];
         }else if([tag isEqual:@"fontDescription"] && [@[@"label",@"textField",@"textView"] containsObject:self.kinds[owner] ?: @""] && [a[@"pointSize"] doubleValue]>0){
             [self.code appendFormat:@"%@.font = UIFont.%@(ofSize: %.8g)\n",owner,[a[@"type"] isEqual:@"boldSystem"]?@"boldSystemFont":@"systemFont",[a[@"pointSize"] doubleValue]];
-        }else if([tag isEqual:@"rect"] && [a[@"key"] isEqual:@"frame"] && [owner hasPrefix:@"v"] && ![owner isEqual:@"vc"]){
+        }else if([tag isEqual:@"rect"] && [a[@"key"] isEqual:@"frame"] && self.kinds[owner] && ![owner isEqual:@"cellRoot"]){
             [self.code appendFormat:@"%@.frame = CGRect(x: %.8g, y: %.8g, width: %.8g, height: %.8g)\n",owner,[a[@"x"] doubleValue],[a[@"y"] doubleValue],[a[@"width"] doubleValue],[a[@"height"] doubleValue]];
         }else if([tag isEqual:@"state"] && [a[@"key"] isEqual:@"normal"] && a[@"title"]){
             [self.code appendFormat:@"(%@ as? UIButton)?.setTitle(%@, for: .normal)\n",owner,IBText(a[@"title"])];
@@ -144,11 +182,16 @@ static NSString *IBText(NSString *text){
             self.mask=a[@"key"];
         }else if(([tag isEqual:@"include"] || [tag isEqual:@"exclude"]) && self.variation){
             NSString *key=a[@"reference"];
+            if(key && [self.mask isEqual:@"subviews"]){
+                if(!self.visibility[key])self.visibility[key]=[NSMutableArray array];
+                [self.visibility[key] addObject:@[self.variation,@([tag isEqual:@"include"])]];
+                [self.stack addObject:owner];return;
+            }
             if(!key || ![self.mask isEqual:@"constraints"]){self.problem=@"non-constraint variation";[parser abortParsing];return;}
             if(!self.changes[key])self.changes[key]=[NSMutableArray array];
             [self.changes[key] addObject:@[self.variation,@"active",[tag isEqual:@"include"]?@"true":@"false"]];
-        }else if([tag isEqual:@"prototypes"] || [tag isEqual:@"cells"]){
-            self.problem=tag;[parser abortParsing];return;
+        }else if([tag isEqual:@"size"] && [self.kinds[owner] isEqual:@"collectionView"] && [a[@"key"] isEqual:@"itemSize"]){
+            [self.code appendFormat:@"(%@.collectionViewLayout as? UICollectionViewFlowLayout)?.itemSize = CGSize(width: %.8g, height: %.8g)\n",owner,[a[@"width"] doubleValue],[a[@"height"] doubleValue]];
         }else if([tag isEqual:@"constraint"]){
             self.constraintID=a[@"id"];
             [self.links addObject:@[owner,tag,a]];
@@ -165,7 +208,8 @@ static NSString *IBText(NSString *text){
     if([tag isEqual:@"constraint"])self.constraintID=nil;
     if([tag isEqual:@"variation"])self.variation=nil;
     if([tag isEqual:@"mask"])self.mask=nil;
-    if(![tag isEqual:self.controller] || !self.code)return;
+    BOOL endingCell=[tag isEqual:self.cellScope[@"tag"]];
+    if((![tag isEqual:self.controller] && !endingCell) || !self.code)return;
     BOOL nav=[tag isEqual:@"navigationController"],tabs=[tag isEqual:@"tabBarController"];
     if(!self.count && !nav && !tabs){self.problem=@"empty view";[parser abortParsing];return;}
     NSMutableArray *constraints=[NSMutableArray array];
@@ -173,6 +217,16 @@ static NSString *IBText(NSString *text){
     for(NSArray *link in self.links)if(![link[1] isEqual:@"constraint"])[constraints addObject:link];
     NSUInteger nextConstraint=0,relationships=0;
     NSMutableString *adaptive=[NSMutableString string],*deactivate=[NSMutableString string],*activate=[NSMutableString string];
+    for(NSString *key in [self.visibility.allKeys sortedArrayUsingSelector:@selector(compare:)]){
+        NSString *view=self.ids[key];
+        if(!view || !self.kinds[view] || [view isEqual:@"v0"] || [view isEqual:@"cellRoot"]){self.problem=@"unresolved adaptive view";[parser abortParsing];return;}
+        [adaptive appendFormat:@"var show%@ = true\n",view];
+        for(int pass=0;pass<2;pass++)for(NSArray *rule in self.visibility[key]){
+            if([rule[0] isEqual:@"true"]!=(pass==0))continue;
+            [adaptive appendFormat:@"if %@ { show%@ = %@ }\n",rule[0],view,[rule[1] boolValue]?@"true":@"false"];
+        }
+        [activate appendFormat:@"%@.isHidden = !show%@\n",view,view];
+    }
     for(NSArray *link in constraints){
         NSString *sender=link[0];NSDictionary *a=link[2];
         if([link[1] isEqual:@"segue"]){
@@ -182,9 +236,20 @@ static NSString *IBText(NSString *text){
             if([kind isEqual:@"relationship"] && ((nav && [a[@"relationship"] isEqual:@"rootViewController"]) || (tabs && [a[@"relationship"] isEqual:@"viewControllers"]))){
                 ++relationships;
                 [self.code appendFormat:@"guard let child%lu = make(nil, scene: %@, visited: path) else { return nil }\nchildren.append(child%lu)\n",(unsigned long)relationships,IBText(dest),(unsigned long)relationships];
-            }else if([@[@"button",@"switch",@"segmentedControl"] containsObject:self.kinds[sender] ?: @""] && [@[@"show",@"push",@"presentation",@"modal",@"showDetail"] containsObject:kind ?: @""]){
+            }else if([@[@"button",@"switch",@"segmentedControl"] containsObject:self.kinds[sender] ?: @""] && [@[@"show",@"push",@"presentation",@"modal",@"showDetail",@"custom"] containsObject:kind ?: @""]){
+                NSString *segueType=@"UIStoryboardSegue";
+                if([kind isEqual:@"custom"]){
+                    segueType=a[@"customClass"];
+                    if(!segueType.length || [segueType rangeOfString:@"\\A[A-Za-z_][A-Za-z0-9_]*\\z" options:NSRegularExpressionSearch].location==NSNotFound){
+                        self.problem=@"custom segue class";[parser abortParsing];return;
+                    }
+                }
                 NSString *verb=([kind isEqual:@"modal"] || [kind isEqual:@"presentation"])?@"vc.present(next, animated: true)":([kind isEqual:@"showDetail"]?@"vc.showDetailViewController(next, sender: action.sender)":@"vc.show(next, sender: action.sender)");
-                [self.code appendFormat:@"%@.addAction(UIAction { [weak vc, self] action in\nguard let vc = vc, let next = self.make(nil, scene: %@) else { return }\nlet segue = UIStoryboardSegue(identifier: %@, source: vc, destination: next)\nif let id = segue.identifier, !vc.shouldPerformSegue(withIdentifier: id, sender: action.sender) { return }\nvc.prepare(for: segue, sender: action.sender)\n%@\n}, for: .%@)\n",sender,IBText(dest),a[@"identifier"]?IBText(a[@"identifier"]):@"nil",verb,[self.kinds[sender] isEqual:@"button"]?@"touchUpInside":@"valueChanged"];
+                if([kind isEqual:@"custom"])verb=@"segue.perform()";
+                NSString *style=a[@"modalPresentationStyle"];
+                if([@[@"fullScreen",@"pageSheet",@"formSheet",@"overFullScreen",@"overCurrentContext",@"currentContext"] containsObject:style ?: @""])
+                    verb=[NSString stringWithFormat:@"next.modalPresentationStyle = .%@\n%@",style,verb];
+                [self.code appendFormat:@"%@.addAction(UIAction { [weak vc, self] action in\nguard let vc = vc, let next = self.make(nil, scene: %@) else { return }\nlet segue = %@(identifier: %@, source: vc, destination: next)\nif let id = segue.identifier, !vc.shouldPerformSegue(withIdentifier: id, sender: action.sender) { return }\nvc.prepare(for: segue, sender: action.sender)\n%@\n}, for: .%@)\n",sender,IBText(dest),segueType,a[@"identifier"]?IBText(a[@"identifier"]):@"nil",verb,[self.kinds[sender] isEqual:@"button"]?@"touchUpInside":@"valueChanged"];
             }else{self.problem=[NSString stringWithFormat:@"segue %@",kind];[parser abortParsing];return;}
             continue;
         }
@@ -218,7 +283,12 @@ static NSString *IBText(NSString *text){
             if(a[@"identifier"])[self.code appendFormat:@"%@.identifier = %@\n",c,IBText(a[@"identifier"])];
             BOOL enabled=![a[@"placeholder"] boolValue] && ![a[@"installed"] isEqual:@"NO"];
             NSArray *rules=self.changes[a[@"id"] ?: @""];
-            if(rules.count){
+            NSMutableString *visible=[NSMutableString string];
+            for(NSString *key in self.visibility){
+                NSString *view=self.ids[key];
+                if([view isEqual:first] || [view isEqual:second])[visible appendFormat:@" && show%@",view];
+            }
+            if(rules.count || visible.length){
                 [adaptive appendFormat:@"var use%@ = %@\nvar value%@: CGFloat = %.9g\n",c,enabled?@"true":@"false",c,constant];
                 for(int pass=0;pass<2;pass++)for(NSArray *rule in rules){
                     if([rule[0] isEqual:@"true"]!=(pass==0))continue;
@@ -228,16 +298,20 @@ static NSString *IBText(NSString *text){
                         [adaptive appendFormat:@"if %@ { value%@ = %.9g }\n",rule[0],c,value];
                     }else [adaptive appendFormat:@"if %@ { use%@ = %@ }\n",rule[0],c,rule[2]];
                 }
+                if(visible.length)[adaptive appendFormat:@"use%@ = use%@%@\n",c,c,visible];
                 [deactivate appendFormat:@"if !use%@ { %@.isActive = false }\n",c,c];
                 [activate appendFormat:@"%@.constant = value%@\n%@.isActive = use%@\n",c,c,c,c];
-                [self.changes removeObjectForKey:a[@"id"]];
+                if(a[@"id"])[self.changes removeObjectForKey:a[@"id"]];
             }else if(enabled)[self.code appendFormat:@"%@.isActive = true\n",c];
             continue;
         }
         NSString *dest=self.ids[a[@"destination"] ?: @""];
-        if([link[1] isEqual:@"outlet"] && dest && [sender isEqual:@"vc"] && [a[@"property"] length]){
+        if([link[1] isEqual:@"outlet"] && [dest isEqual:@"vc"] && [@[@"dataSource",@"delegate"] containsObject:a[@"property"] ?: @""] && [@[@"tableView",@"collectionView"] containsObject:self.kinds[sender] ?: @""]){
+            NSString *protocol=[NSString stringWithFormat:@"%@%@",[self.kinds[sender] isEqual:@"tableView"]?@"UITableView":@"UICollectionView",[a[@"property"] isEqual:@"delegate"]?@"Delegate":@"DataSource"];
+            [self.code appendFormat:@"%@.%@ = vc as? %@\n",sender,a[@"property"],protocol];
+        }else if([link[1] isEqual:@"outlet"] && dest && ([sender isEqual:@"vc"] || [sender isEqual:@"cell"]) && [a[@"property"] length]){
             NSString *key=a[@"property"];
-            [self.code appendFormat:@"if vc.responds(to: NSSelectorFromString(%@)) { vc.setValue(%@, forKey: %@) }\n",IBText([NSString stringWithFormat:@"set%@%@:",[key substringToIndex:1].uppercaseString,[key substringFromIndex:1]]),dest,IBText(key)];
+            [self.code appendFormat:@"if %@.responds(to: NSSelectorFromString(%@)) { %@.setValue(%@, forKey: %@) }\n",sender,IBText([NSString stringWithFormat:@"set%@%@:",[key substringToIndex:1].uppercaseString,[key substringFromIndex:1]]),sender,dest,IBText(key)];
         }else if([link[1] isEqual:@"action"] && [a[@"destination"] isEqual:self.sceneID] && a[@"selector"]){
             NSString *event=a[@"eventType"] ?: @"touchUpInside";
             if(![@[@"touchUpInside",@"valueChanged",@"editingChanged",@"editingDidEndOnExit"] containsObject:event]){self.problem=event;[parser abortParsing];return;}
@@ -247,13 +321,22 @@ static NSString *IBText(NSString *text){
     if(self.changes.count){self.problem=@"unresolved size class";[parser abortParsing];return;}
     if(adaptive.length){
         if(!self.count){self.problem=@"missing adaptive root";[parser abortParsing];return;}
-        [self.code appendFormat:@"let update: (UITraitCollection) -> Void = { traits in\n%@%@%@}\nupdate(v0.traitCollection)\nv0.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (view: UIView, _: UITraitCollection) in update(view.traitCollection) }\n",adaptive,deactivate,activate];
+        [self.code appendFormat:@"let update: (UITraitCollection) -> Void = { traits in\n%@%@%@}\nupdate(%@.traitCollection)\n%@.registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (view: UIView, _: UITraitCollection) in update(view.traitCollection) }\n",adaptive,deactivate,activate,endingCell?@"cellRoot":@"v0",endingCell?@"cellRoot":@"v0"];
+    }
+    if(endingCell){
+        NSDictionary *outer=self.cellScope;
+        if([outer[@"fixed"] boolValue])[self.code appendFormat:@"%@.appendRow(cell)\n",outer[@"owner"]];
+        else if([tag isEqual:@"tableViewCell"])[self.code appendString:@"return cell\n"];
+        [self.code appendString:@"}\n"];
+        self.ids=outer[@"ids"];self.links=outer[@"links"];self.kinds=outer[@"kinds"];self.changes=outer[@"changes"];self.visibility=outer[@"visibility"];self.count=[outer[@"count"] integerValue];self.cellScope=nil;
+        return;
     }
     if(nav || tabs){
         if(!relationships || (nav && relationships!=1)){self.problem=@"container relationship";[parser abortParsing];return;}
         [self.code appendString:@"vc.viewControllers = children\n"];
     }else if([tag isEqual:@"tableViewController"])[self.code appendString:@"vc.tableView = v0\n"];
     else [self.code appendString:@"vc.view = v0\n"];
+    for(NSString *table in self.staticTables)[self.code appendFormat:@"%@.dataSource = %@\n%@.reloadData()\n",table,table,table];
     [self.code appendString:@"return vc\n"];
     [self.scenes addObject:@{@"id":self.sceneID,@"name":self.identifier ?: @"",@"code":self.code}];
     self.code=nil;

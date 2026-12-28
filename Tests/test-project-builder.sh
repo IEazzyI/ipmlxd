@@ -60,6 +60,8 @@ with zipfile.ZipFile(root/'targets.zip','w',compression=zipfile.ZIP_DEFLATED) as
     z.writestr(base+'Base.lproj/Main.storyboardc/Info.plist','mock')
     z.writestr(base+'Base.lproj/Main.storyboardc/Scene.nib','mock')
     base+='Assets.xcassets/'
+    z.writestr(base+'cup.symbolset/Contents.json',json.dumps({'symbols':[{'filename':'cup.svg','idiom':'universal'}]}))
+    z.writestr(base+'cup.symbolset/cup.svg','<svg><g id="Regular-M" transform="translate(50 30)"><path d="M1 1h10v10l-5 8c-3 0 -5 -5 -5 -8Z"/></g></svg>')
     z.writestr(base+'ingredient/Contents.json',json.dumps({'properties':{'provides-namespace':True}}))
     z.writestr(base+'ingredient/fruit.imageset/Contents.json',json.dumps({'images':[{'filename':'fruit@2x.png','idiom':'universal','scale':'2x'}]}))
     z.writestr(base+'ingredient/fruit.imageset/fruit@2x.png',png)
@@ -72,6 +74,7 @@ with zipfile.ZipFile(root/'story.zip','w') as z:
    BOARD =""")
     z.writestr('Demo/Demo.xcodeproj/project.pbxproj',modified)
     z.writestr('Demo/Sample/SceneDelegate.swift',"""import UIKit
+final class DemoTransition: UIStoryboardSegue { override func perform() { source.show(destination, sender: self) } }
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
  var window: UIWindow?
  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {}
@@ -91,13 +94,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     <viewLayoutGuide key="safeArea" id="safe"/>
     <constraints><constraint firstItem="stack" firstAttribute="top" secondItem="safe" secondAttribute="top" constant="20" id="pad"/>
     <constraint firstItem="stack" firstAttribute="centerX" secondItem="root" secondAttribute="centerXWithinMargins"/></constraints>
-    <variation key="heightClass=compact"><mask key="constraints"><exclude reference="pad"/></mask></variation>
+    <variation key="heightClass=compact"><mask key="subviews"><exclude reference="text"/></mask><mask key="constraints"><exclude reference="pad"/></mask></variation>
     </view><navigationItem title="Main"/></viewController></objects></scene>
     <scene><objects><viewController id="detail" storyboardIdentifier="detail"><view key="view" id="v">
     <subviews><scrollView id="scroll"><viewLayoutGuide key="contentLayoutGuide" id="content"/><viewLayoutGuide key="frameLayoutGuide" id="frame"/>
     <constraints><constraint firstItem="content" firstAttribute="width" secondItem="frame" secondAttribute="width"/></constraints></scrollView>
     <segmentedControl id="switch"><segments><segment title="A"/><segment title="B"/></segments></segmentedControl>
-    <collectionView id="grid"/><tableView id="table" style="insetGrouped"/></subviews></view></viewController></objects></scene>
+    <collectionView id="grid"><cells><collectionViewCell id="c" reuseIdentifier="Card"><view key="contentView" id="cardBody"><subviews>
+    <label text="Card" id="cardLabel"/></subviews></view></collectionViewCell></cells></collectionView>
+    <tableView id="table" style="insetGrouped"><prototypes><tableViewCell id="proto" reuseIdentifier="Row">
+    <tableViewCellContentView id="body"><subviews><label id="title" text="Row"/><switch id="enabled"/></subviews>
+    <constraints><constraint firstItem="title" firstAttribute="leading" secondItem="body" secondAttribute="leading" constant="8"/></constraints>
+    </tableViewCellContentView></tableViewCell></prototypes></tableView>
+    <tableView id="fixed" dataMode="static"><sections><tableViewSection headerTitle="Options"><cells>
+    <tableViewCell id="one"><tableViewCellContentView><subviews><label text="Static"/></subviews></tableViewCellContentView></tableViewCell>
+    </cells></tableViewSection></sections></tableView>
+    <button id="custom"><connections><segue kind="custom" customClass="DemoTransition" destination="scene"/></connections></button></subviews></view></viewController></objects></scene>
     </scenes></document>""")
 for invalid in [False,True]:
     with zipfile.ZipFile(root/('bad-module.zip' if invalid else 'modules.zip'),'w') as z:
@@ -118,7 +130,7 @@ PY
 xcrun --sdk macosx clang++ -std=c++17 -fno-exceptions Tests/LocalManifest.cpp -o "$TMP/test-manifest"
 "$TMP/test-manifest"
 bash Tests/make-xcfixture.sh "$TMP/StaticTest.zip"
-xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
+xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -framework CoreGraphics -framework ImageIO -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
 xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 -typecheck "$TMP/catalog.swift" "$TMP/sample.swift" "$TMP/board.swift" "$TMP/board-client.swift" "$TMP/scene.swift"
 # Link a real arm64 iOS client against the slice staged by the importer.

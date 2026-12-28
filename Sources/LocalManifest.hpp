@@ -68,6 +68,56 @@ inline bool lex(const string &s,Words &w,bool macroBody=false){
     }
     return true;
 }
+struct ManifestCondition {
+    const Words &words; size_t &at;
+    bool take(const string &s){
+        if(at==words.size() || words[at]!=s)return false;
+        ++at;return true;
+    }
+    bool primary(bool &result,int depth){
+        if(depth>48 || at>=words.size())return false;
+        if(take("!")){if(!primary(result,depth+1))return false;result=!result;return true;}
+        if(take("("))return expression(result,depth+1) && take(")");
+        string kind=words[at++];
+        if(kind=="true" || kind=="false"){result=kind=="true";return true;}
+        if(!take("(") || at>=words.size())return false;
+        if(kind=="compiler"){
+            bool lower=take("<");
+            if(!lower && (!take(">") || !take("=")))return false;
+            int parts[3]={};
+            for(int i=0;i<3;i++){
+                if(at>=words.size() || words[at].size()>4 || !numeric(words[at]))return false;
+                for(char c:words[at++])parts[i]=parts[i]*10+c-'0';
+                if(i==2 || !take("."))break;
+            }
+            // Version of the Swift compiler shipped in the unified IPA.
+            result=(parts[0]<6 || (parts[0]==6 && (parts[1]<4 || (parts[1]==4 && parts[2]<=2))))!=lower;
+            return take(")");
+        }
+        string value=words[at++];
+        if(kind=="os")result=value=="iOS";
+        else if(kind=="arch")result=value=="arm64";
+        else if(kind=="targetEnvironment" && (value=="simulator" || value=="macCatalyst"))result=false;
+        else return false;
+        return take(")");
+    }
+    bool term(bool &result,int depth){
+        if(!primary(result,depth))return false;
+        while(take("&")){
+            bool other;if(!take("&") || !primary(other,depth))return false;
+            result=result && other;
+        }
+        return true;
+    }
+    bool expression(bool &result,int depth=0){
+        if(!term(result,depth))return false;
+        while(take("|")){
+            bool other;if(!take("|") || !term(other,depth))return false;
+            result=result || other;
+        }
+        return true;
+    }
+};
 // Evaluate a bounded subset of manifest expressions without running a host executable.
 inline bool evaluate(Words &tokens){
     Words active;
@@ -88,12 +138,9 @@ inline bool evaluate(Words &tokens){
             auto &c=conditions.back();enabled=c.parent && !c.matched;c.otherwise=true;continue;
         }
         if(op!="if" && op!="elseif")return false;
-        bool negate=i<tokens.size() && tokens[i]=="!";
-        if(negate)++i;
-        if(i+3>=tokens.size() || tokens[i+1]!="(" || tokens[i+3]!=")")return false;
-        auto kind=tokens[i],value=tokens[i+2];i+=4;
-        if(kind!="os" && kind!="arch")return false;
-        bool match=(kind=="os"?value=="iOS":value=="arm64")!=negate;
+        bool match=false;
+        ManifestCondition parser{tokens,i};
+        if(!parser.expression(match))return false;
         if(op=="if")conditions.push_back({enabled,false,false});
         if(conditions.empty() || conditions.back().otherwise)return false;
         auto &c=conditions.back();enabled=c.parent && !c.matched && match;c.matched|=match;
@@ -321,7 +368,11 @@ struct CopyPlugin{
                 if(!accept(":") || pos>=tokens.size() || tokens[pos++].front()!='"' || !accept(","))return false;
             }
             if(!sequence({"executable",":"}))return false;
-            if(accept("URL")){if(!sequence({"(","fileURLWithPath",":","\"/bin/cp\"",")"}))return false;}
+            if(accept(".")){if(!accept("init"))return false;
+                if(!accept("("))return false;
+                if(accept("fileURLWithPath") && !accept(":"))return false;
+                if(!accept("\"/bin/cp\"") || !accept(")"))return false;
+            }else if(accept("URL")){if(!sequence({"(","fileURLWithPath",":","\"/bin/cp\"",")"}))return false;}
             else if(!sequence({"Path","(","\"/bin/cp\"",")"}))return false;
             if(!sequence({",","arguments",":","["}))return false;
             auto pathArg=[&](string &key){
@@ -331,6 +382,7 @@ struct CopyPlugin{
                 if(!(accept("path") || accept("string")))return false;
                 return !accept("(") || accept(")");
             };
+            if(accept("\"-f\"") && !accept(","))return false;
             string in,out;
             if(!pathArg(in) || !accept(",") || !pathArg(out) || (!inputs.count(in) && !produced.count(in)) || !outputs.count(out) || produced.count(out))return false;
             if(!sequence({"]",",","inputFiles",":","["}) || !accept(in.c_str()) ||
@@ -424,7 +476,11 @@ struct MacroBinding {
                 auto literal=*it++;
                 string expr="\\("+arg+")";
                 string text="\\(literal: "+arg+".description)";
-                if(literal=="\"("+expr+", "+text+")\"")value="@stringify";
+                string trimmed="\\(literal: "+arg+".trimmedDescription)";
+                if(literal=="\""+trimmed+"\"")value="@description";
+                else if(literal=="\"("+expr+", "+trimmed+")\"")value="@stringify";
+                else if(literal=="\"!\\("+arg+")\"" || literal=="\"!("+expr+")\"")value="@negate";
+                else if(literal=="\"("+expr+", "+text+")\"")value="@stringify";
                 else if(literal=="\""+expr+"\"")value="@identity";
                 else if(literal=="\""+text+"\"")value="@description";
                 else return false;
@@ -435,6 +491,11 @@ struct MacroBinding {
         if(it==w.end() || it->size()<3 || it->front()!='"')return false;
         value=it->substr(1,it->size()-2);++it;
         if(!eat("}") || !eat("}"))return false;
+        if(result=="Double" || result=="Float"){
+            auto dot=value.find('.');
+            return dot!=string::npos && numeric(value.substr(0,dot)) && numeric(value.substr(dot+1));
+        }
+        if(result=="Int" && value.size()>1 && value[0]=='-')return numeric(value.substr(1));
         if(result!="Bool" && result!="Int")return false;
         return result=="Bool"?(value=="true" || value=="false"):numeric(value);
     }
@@ -491,6 +552,7 @@ inline bool expressionCall(const string &s,size_t &pos,const string &kind,string
         }
         text+='"';
         if(kind=="@identity")replacement="("+arg+")";
+        else if(kind=="@negate")replacement="!("+arg+")";
         else if(kind=="@description")replacement=text;
         else if(kind=="@stringify")replacement="("+arg+", "+text+")";
         else return false;
@@ -806,7 +868,12 @@ struct Reader {
                         string name,path;
                         if(!take("(") || !take("name") || !take(":") || !literal(name) || !take(",") || !take("capability") ||
                            !take(":") || !take(".") || !take("buildTool") || !take("(") || !take(")"))return false;
-                        if(take(",")){if(!take("path") || !take(":") || !literal(path))return false;}
+                        while(take(",")){
+                            if(pos<w.size() && w[pos]==")")break;
+                            if(take("dependencies")){
+                                if(!take(":") || !take("[") || !take("]"))return false;
+                            }else if(!take("path") || !take(":") || !literal(path))return false;
+                        }
                         if(!take(")") || tools.count(name))return false;
                         tools[name]=path.empty()?"Plugins/"+name:path;
                     }else{

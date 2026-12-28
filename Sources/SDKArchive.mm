@@ -530,6 +530,7 @@ static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDi
     return plan;
 }
 #include "StoryboardSource.h"
+#include "VectorAssets.h"
 #include "SceneBootstrap.h"
 static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *settings,NSMutableOrderedSet *notes,NSString **reason,NSMutableDictionary *swiftSources){
     NSMutableDictionary *boards=[NSMutableDictionary dictionary];
@@ -586,24 +587,38 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
             NSURL *parent=file.URLByDeletingLastPathComponent;
             NSString *key=file.lastPathComponent;
             if([file.path containsString:@".xcassets/"]){
-                if(![parent.pathExtension isEqual:@"imageset"] || ![key isEqual:@"Contents.json"])continue;
+                BOOL symbol=[parent.pathExtension isEqual:@"symbolset"];
+                if((!symbol && ![parent.pathExtension isEqual:@"imageset"]) || ![key isEqual:@"Contents.json"])continue;
                 NSData *bytes=[NSData dataWithContentsOfURL:file];
                 if(!bytes.length)continue;
                 NSDictionary *doc=PDict([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nullptr]);
-                for(id raw in PArray(doc[@"images"])) @autoreleasepool {
+                NSArray *renditions=PArray(doc[symbol?@"symbols":@"images"]);
+                NSMutableSet *emitted=[NSMutableSet set];
+                // Prefer explicit iPhone renditions, then universal fallbacks.
+                for(NSString *idiom in @[@"iphone",@"universal"])for(id raw in renditions) @autoreleasepool {
                     NSDictionary *image=PDict(raw);
-                    NSString *filename=PString(image[@"filename"]),*scale=PString(image[@"scale"]) ?: @"1x";
+                    NSString *filename=PString(image[@"filename"]),*scale=PString(image[@"scale"]);
+                    NSString *ext=filename.pathExtension.lowercaseString;
                     if(!filename.length || ![filename isEqual:filename.lastPathComponent] || !SafePath(filename) ||
-                       ![@[@"universal",@"iphone"] containsObject:image[@"idiom"]] || PArray(image[@"appearances"]).count ||
-                       ![@[@"1x",@"2x",@"3x"] containsObject:scale] ||
-                       ![@[@"png",@"jpg",@"jpeg"] containsObject:filename.pathExtension.lowercaseString])continue;
-                    NSString *suffix=[scale isEqual:@"1x"]?@"":[@"@" stringByAppendingString:scale];
-                    NSString *name=[NSString stringWithFormat:@"%@%@.%@",CatalogName(parent),suffix,filename.pathExtension.lowercaseString];
-                    if(!XcodeAssetPath(name))continue;
+                       ![image[@"idiom"] isEqual:idiom] || PArray(image[@"appearances"]).count ||
+                       (scale && ![@[@"1x",@"2x",@"3x"] containsObject:scale]))continue;
+                    BOOL vector=[ext isEqual:@"pdf"] || [ext isEqual:@"svg"];
+                    if(!vector && ![@[@"png",@"jpg",@"jpeg"] containsObject:ext])continue;
                     NSData *body=[NSData dataWithContentsOfURL:[parent URLByAppendingPathComponent:filename]];
                     if(!body)return Fail(reason,@"Cannot read catalog image.");
-                    if(files[name] && ![files[name] isEqual:[body base64EncodedStringWithOptions:0]])return Fail(reason,@"Duplicate catalog image.");
-                    files[name]=[body base64EncodedStringWithOptions:0];
+                    int first=scale?scale.intValue:1,last=(!scale && vector)?3:first;
+                    for(int density=first;density<=last;density++) @autoreleasepool {
+                        if([emitted containsObject:@(density)])continue;
+                        NSString *suffix=density==1?@"":[NSString stringWithFormat:@"@%dx",density];
+                        NSString *name=[NSString stringWithFormat:@"%@%@.%@",CatalogName(parent),suffix,vector?@"png":ext];
+                        if(!XcodeAssetPath(name))continue;
+                        NSData *payload=vector?IPMVectorPNG(body,[ext isEqual:@"pdf"],symbol,density):body;
+                        if(!payload){[notes addObject:[@"Unsupported vector: " stringByAppendingString:filename]];continue;}
+                        NSString *encoded=[payload base64EncodedStringWithOptions:0];
+                        if(files[name] && ![files[name] isEqual:encoded])return Fail(reason,@"Duplicate catalog image.");
+                        files[name]=encoded;
+                        [emitted addObject:@(density)];
+                    }
                 }
                 continue;
             }
@@ -623,6 +638,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
         NSArray *names=[boards.allKeys sortedArrayUsingSelector:@selector(compare:)];
         for(NSString *name in names)[swift appendFormat:@"if name == %@ {\n%@}\n",IBText(name),boards[name]];
         [swift appendString:@"return nil\n}\n}\n"];
+        if([swift containsString:@"IPMTable("] || [swift containsString:@"IPMGrid("])[swift appendString:IBCellRuntime()];
         swiftSources[@"IPMStoryboard.swift"]=swift;
         settings[@"convertedStoryboards"]=names;
     }

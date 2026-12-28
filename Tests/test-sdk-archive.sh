@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/SDKArchive.mm Tests/SDKArchiveTest.mm -o "$TMP/test-sdk"
+xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -framework CoreGraphics -framework ImageIO -lz Sources/SDKArchive.mm Tests/SDKArchiveTest.mm -o "$TMP/test-sdk"
 python3 - "$TMP" <<'PY'
 import pathlib, sys, zipfile, stat
 p = pathlib.Path(sys.argv[1])

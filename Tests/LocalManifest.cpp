@@ -151,6 +151,23 @@ public struct AnswerMacro: ExpressionMacro {
     assert(!macro.expansion("struct AnswerMacro: ExpressionMacro { static func expansion() -> ExprSyntax { return foo() } }",value));
     assert(expandCalls(R"PM(#answer() + /* #answer() */ #answer() + "#answer()" // #answer())PM",{{"answer","42"}})==R"PM(42 + /* #answer() */ 42 + "#answer()" // #answer())PM");
     assert(expandCalls("let x = #other()",{{"answer","42"}})=="let x = #other()");
+    items.clear();
+    assert(Reader().parse(R"PKG(
+        #if (os(iOS) && arch(arm64)) && !targetEnvironment(simulator) && compiler(>=6.3)
+        let package = Package(targets:[.target(name:"Phone")])
+        #elseif compiler(<6.3)
+        let package = Package(targets:[.target(name:"Old")])
+        #else
+        let package = Package(targets:[.target(name:"Other")])
+        #endif
+    )PKG",items) && items.size()==1 && items.front().name=="Phone");
+    auto initCopy=chained;
+    initCopy.replace(initCopy.find("URL(fileURLWithPath:"),3,".init");
+    initCopy.insert(initCopy.find("arguments: [")+12,"\"-f\", ");
+    assert(CopyPlugin().run(initCopy,command));
+    macro.result="Double";
+    assert(macro.expansion(R"PM(struct AnswerMacro: ExpressionMacro { static func expansion() -> ExprSyntax { return "3.14" } })PM",value) && value=="3.14");
+    assert(expandCalls("#flip(flag)",{{"flip","@negate"}})=="!(flag)");
     Reader local;items.clear();
     assert(local.parse(R"(Package(dependencies:[.package(path:"Vendor/Lib")],targets:[.target(name:"Client")]))",items));
     assert(local.local==Words{"Vendor/Lib"});

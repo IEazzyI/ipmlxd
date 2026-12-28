@@ -79,8 +79,8 @@ static BOOL PMExtrasValid(NSDictionary *settings){
         if(macros && ![macros isKindOfClass:NSDictionary.class])return NO;
         for(NSString *name in macros){
             NSString *literal=macros[name];
-            if(!PMComponent(name) || ![literal isKindOfClass:NSString.class] ||
-               [literal rangeOfString:@"\\A(true|false|[0-9]{1,18}|@identity|@description|@stringify)\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
+            if(!PMComponent(name) || ![literal isKindOfClass:NSString.class] || literal.length>18 ||
+               [literal rangeOfString:@"\\A(true|false|-?[0-9]{1,18}|[0-9]+[.][0-9]+|@negate|@identity|@description|@stringify)\\z" options:NSRegularExpressionSearch].location==NSNotFound)return NO;
         }
         for(NSString *key in @[@"dependencies",@"requiredTargets",@"usesProducts",@"providesProducts",@"packageNames"]){
             if(!item[key])continue;

@@ -131,7 +131,7 @@ int main(int argc,char **argv) {
             NSDictionary *(^load)(void)=item[@"load"];
             NSDictionary *read=load(),*project=read[@"project"],*cfg=project[@"settings"],*files=cfg[@"xcodeAssets"];
             if(![item[@"name"] isEqual:@"Sample"] || ![read[@"swift"] boolValue] ||
-               !files[@"ingredient/fruit@2x.png"] || !files[@"Base.lproj/Main.storyboardc/Scene.nib"] ||
+               ![files[@"cup@3x.png"] hasPrefix:@"iVBOR"] || !files[@"cup.png"] || !files[@"cup@2x.png"] || !files[@"ingredient/fruit@2x.png"] || !files[@"Base.lproj/Main.storyboardc/Scene.nib"] ||
                ![cfg[@"UIMainStoryboardFile"] isEqual:@"Main"] || !ProjectSettingsValid(cfg) ||
                ![cfg[@"catalogColorNames"][@"bubbles-background"] isEqual:@"bubblesBackground"]){
                 NSLog(@"Resource import: %@ %@ keys=%@ settings=%@",path,read[@"error"] ?: project[@"notes"],files.allKeys,cfg.allKeys);return 97;
@@ -145,7 +145,7 @@ int main(int argc,char **argv) {
         if(![board containsString:@"NSLayoutConstraint"] || ![output[@"settings"][@"convertedStoryboards"] containsObject:@"Main"]){
             NSLog(@"Storyboard failure: %@",output[@"notes"]);return 99;
         }
-        for(NSString *feature in @[@"UITabBarController",@"UINavigationController",@"addArrangedSubview",@"UIStoryboardSegue",@"registerForTraitChanges",@"contentLayoutGuide",@"setContentHuggingPriority",@"centerXWithinMargins",@"vc.show(next"]){
+        for(NSString *feature in @[@"UITabBarController",@"UINavigationController",@"addArrangedSubview",@"UIStoryboardSegue",@"registerForTraitChanges",@"contentLayoutGuide",@"setContentHuggingPriority",@"centerXWithinMargins",@"vc.show(next",@"appendRow(cell)",@"type: UICollectionViewCell.self",@"segue.perform()",@".isHidden = !show",@"cellRoot.addSubview"]){
             if(![board containsString:feature]){NSLog(@"Missing: %@",feature);return 101;}
         }
         NSString *delegate=output[@"sources"][@"SceneDelegate.swift"];
