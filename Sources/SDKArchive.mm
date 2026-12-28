@@ -525,7 +525,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
     for(NSURL *requested in roots){
         NSURL *root=requested;
         if([root.pathExtension isEqual:@"storyboard"]){
-            NSURL *compiled=[root.URLByDeletingPathExtension URLByAppendingPathExtension:@"storyboardc"];
+            NSURL *compiled=[NSURL fileURLWithPath:[root.path stringByAppendingString:@"c"] isDirectory:YES];
             if(![fm fileExistsAtPath:compiled.path]){
                 [notes addObject:[NSString stringWithFormat:@"Missing compiled storyboard: %@",compiled.lastPathComponent]];
                 continue;
@@ -567,8 +567,13 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
                 continue;
             }
             if([root.pathExtension isEqual:@"storyboardc"]){
-                if(![file.path hasPrefix:[root.path stringByAppendingString:@"/"]])continue;
-                key=[file.path substringFromIndex:root.URLByDeletingLastPathComponent.path.length+1];
+                NSURL *container=parent;
+                if([parent.pathExtension isEqual:@"nib"]){
+                    key=[parent.lastPathComponent stringByAppendingPathComponent:key];
+                    container=parent.URLByDeletingLastPathComponent;
+                }
+                if(![container.lastPathComponent isEqual:root.lastPathComponent])continue;
+                key=[root.lastPathComponent stringByAppendingPathComponent:key];
                 NSURL *locale=root.URLByDeletingLastPathComponent;
                 if([locale.pathExtension isEqual:@"lproj"])key=[locale.lastPathComponent stringByAppendingPathComponent:key];
                 if(!CompiledInterfacePath(key))continue;

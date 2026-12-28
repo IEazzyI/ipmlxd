@@ -133,7 +133,7 @@ int main(int argc,char **argv) {
                !files[@"ingredient/fruit@2x.png"] || !files[@"Base.lproj/Main.storyboardc/Scene.nib"] ||
                ![cfg[@"UIMainStoryboardFile"] isEqual:@"Main"] || !ProjectSettingsValid(cfg) ||
                ![cfg[@"catalogColorNames"][@"bubbles-background"] isEqual:@"bubblesBackground"]){
-                NSLog(@"Resource import: %@ keys=%@ settings=%@",read[@"error"],files.allKeys,cfg.allKeys);return 97;
+                NSLog(@"Resource import: %@ %@ keys=%@ settings=%@",path,read[@"error"] ?: project[@"notes"],files.allKeys,cfg.allKeys);return 97;
             }
         }
         NSDictionary *catalog=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"catalog.zip"],&reason)[@"sources"];
