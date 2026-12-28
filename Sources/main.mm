@@ -18,6 +18,9 @@
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
+extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
+extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
+extern NSDictionary *ReadSwiftSourceZIP(NSURL *, NSString **);
 extern NSDictionary *ImportProjectAtURL(NSURL *,BOOL,BOOL *,BOOL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 #include "LocalManifest.hpp"
