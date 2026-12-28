@@ -1079,7 +1079,7 @@ static NSDictionary *PMReadTree(NSArray<NSURL *> *manifests,NSString **reason,NS
     NSMutableSet *seen=[NSMutableSet setWithObject:base],*names=[NSMutableSet set];
     for(NSUInteger i=0;i<queue.count;i++){
         NSString *directory=queue[i];
-        NSDictionary *pkg=PMReadManifest(index[directory],!stage || ![directory isEqual:stage.path]);
+        NSDictionary *pkg=PMReadManifest(index[directory],!stage || ![directory.lastPathComponent isEqual:stage.lastPathComponent]);
         if(!pkg){Fail(reason,[NSString stringWithFormat:@"Unsupported Package.swift or missing files in %@",directory.lastPathComponent]);return nil;}
         if(!i && pkg[@"lock"])result[@"lock"]=pkg[@"lock"];
         [requirements addObjectsFromArray:pkg[@"needs"]];

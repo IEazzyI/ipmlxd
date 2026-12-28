@@ -25,7 +25,11 @@ static NSString *CheckPackageLock(NSURL *dir){
     if(!pinned)return reason ?: @"Cannot read lock";
     if(calls!=1)return @"Pinned branch fetched again";
     if(![pinned[@"graph"][@"resolved"][@"pins"][0][@"state"][@"revision"] isEqual:sha])return @"Locked revision changed";
-    if(![one isEqual:pinned])return @"Lock drift";
+    if(![one isEqual:pinned]){
+        for(NSString *key in one)if(![one[key] isEqual:pinned[key]])
+            return [NSString stringWithFormat:@"Lock drift in %@: %@ vs %@",key,one[key],pinned[key]];
+        return @"Lock drift: extra fields";
+    }
     [input removeObjectForKey:@"lock"];
     NSDictionary *fresh=PMResolve(input,mock,&reason);
     if(calls!=2 || ![fresh[@"graph"][@"resolved"][@"pins"][0][@"state"][@"revision"] isEqual:next])return @"Update";
