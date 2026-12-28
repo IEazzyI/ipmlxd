@@ -340,8 +340,20 @@ static NSURL *XcodePath(NSDictionary *node, NSURL *parent, NSURL *base) {
     NSString *path=PString(node[@"path"]);
     if (!path.length) return root;
     if ([path hasPrefix:@"/"] || [path containsString:@"$("] || [path containsString:@"${"] || [path containsString:@"\\"]) return nil;
-    NSURL *resolved=[root URLByAppendingPathComponent:path];
-    if (!Inside(resolved.path.stringByStandardizingPath,base.path.stringByStandardizingPath)) return nil;
+    // Both roots belong to a private, symlink-free import. Normalize components
+    // without resolving /var aliases differently for missing source files.
+    NSURL *resolved=root;
+    for(NSString *part in path.pathComponents){
+        if([part isEqual:@"."])continue;
+        if([part isEqual:@".."]){
+            if([resolved.path isEqual:base.path])return nil;
+            resolved=resolved.URLByDeletingLastPathComponent;
+        }else{
+            if(!SafePath(part))return nil;
+            resolved=[resolved URLByAppendingPathComponent:part];
+        }
+    }
+    if(!Inside(resolved.path,base.path))return nil;
     return resolved;
 }
 static BOOL MapXcodeGroup(NSString *key, NSURL *parent, NSURL *base, NSDictionary *objects, NSMutableDictionary *paths, NSMutableSet *visited, NSUInteger depth) {
@@ -683,7 +695,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
                 NSDictionary *build=PDict(objects[PString(item) ?: @""]);
                 NSString *ref=PString(build[@"fileRef"]) ?: @"";
                 if(paths[ref])[resourceRoots addObject:paths[ref]];
-                else if(![objects[ref][@"isa"] isEqual:@"PBXVariantGroup"])[notes addObject:[@"Unresolved resource: " stringByAppendingString:ref]];
+                else if(![PDict(objects[ref])[@"isa"] isEqual:@"PBXVariantGroup"])[notes addObject:[@"Unresolved resource: " stringByAppendingString:ref]];
                 NSDictionary *group=PDict(objects[ref]);
                 if([group[@"isa"] isEqual:@"PBXVariantGroup"])
                     for(id child in PArray(group[@"children"]))if(PString(child) && paths[child])[resourceRoots addObject:paths[child]];
