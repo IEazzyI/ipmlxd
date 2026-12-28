@@ -32,6 +32,7 @@ NSString *CompileProjectUnit(NSString *source,NSURL *work,NSString *name,NSURL *
 NSString *LinkUIKitProjectObjects(NSArray<NSURL *> *objects,NSURL *out,NSURL *sdk,NSArray<NSString *> *frameworks,BOOL objcxx){return LinkUIKitWithFrameworks(objects,out,sdk,frameworks);}
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 #include "../Sources/PackageResolver.h"
+#include "../Sources/PackageLockCheck.h"
 extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
 int main(int argc,char **argv) {
     @autoreleasepool {
@@ -45,6 +46,8 @@ int main(int argc,char **argv) {
         for (NSString *path in @[@"usr/lib/libSystem.tbd",@"System/Library/Frameworks/UIKit.framework/Headers/UIKit.h",@"System/Library/Frameworks/Foundation.framework/Headers/Foundation.h"]) {
             if (![@"stub" writeToURL:[sdk URLByAppendingPathComponent:path] atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) return 4;
         }
+        NSString *lockFailure=CheckPackageLock(dir);
+        if(lockFailure){NSLog(@"Swift lockfile: %@",lockFailure);return 95;}
         NSDictionary *settings=@{@"name":@"Multi Test",@"identifier":@"com.ipmlxd.multitest",@"version":@"2.3",@"build":@"9"};
         if (!ProjectSettingsValid(DefaultProjectSettings()) || !ProjectSettingsValid(settings) ||
             ProjectFileNameValid(@"../bad.m") || ProjectFileNameValid(@"bad.cpp") || !ProjectFileNameValid(@"Helper.h") || !ProjectFileNameValid(@"Bridge.mm") || !ProjectFileNameValid(@"Bridge.hpp")) return 5;

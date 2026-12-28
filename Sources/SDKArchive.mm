@@ -432,7 +432,7 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
     sources[file]=code;
     return YES;
 }
-static NSDictionary *PMReadTree(NSArray<NSURL *> *,NSString **);
+static NSDictionary *PMReadTree(NSArray<NSURL *> *,NSString **,NSURL *stage=nil);
 static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDictionary *target,NSMutableOrderedSet *notes){
     NSMutableArray *needs=[NSMutableArray array],*products=[NSMutableArray array];
     NSMutableSet *seen=[NSMutableSet set];
@@ -863,7 +863,7 @@ NSDictionary *ReadBinaryZIP(NSData *zip,NSString *module,NSString **reason){
     [fm removeItemAtURL:temp error:nullptr];return answer;
 }
 
-static NSDictionary *PMReadManifest(NSURL *manifestURL){
+static NSDictionary *PMReadManifest(NSURL *manifestURL,BOOL useFolderName){
     NSFileManager *fm=NSFileManager.defaultManager;
     NSDictionary *result=nil;
     NSURL *root=[manifestURL URLByDeletingLastPathComponent],*sourcesRoot=[root URLByAppendingPathComponent:@"Sources" isDirectory:YES];
@@ -1041,7 +1041,11 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
             {
                 for(NSString *name in modules){
                     NSMutableDictionary *info=[extras[name] mutableCopy] ?: [NSMutableDictionary dictionary];
-                    info[@"packageNames"]=reader.packageName.empty()?@[root.lastPathComponent.lowercaseString]:@[[@(reader.packageName.c_str()) lowercaseString] ?: @"",root.lastPathComponent.lowercaseString];
+                    // The extraction UUID is not a package alias for a root-level manifest.
+                    NSMutableOrderedSet *aliases=[NSMutableOrderedSet orderedSet];
+                    if(!reader.packageName.empty())[aliases addObject:[@(reader.packageName.c_str()) lowercaseString]];
+                    if(useFolderName)[aliases addObject:root.lastPathComponent.lowercaseString];
+                    if(aliases.count)info[@"packageNames"]=aliases.array;
                     extras[name]=info;
                 }
                 NSMutableArray *paths=[NSMutableArray array];
@@ -1057,7 +1061,7 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL){
     return result;
 }
 
-static NSDictionary *PMReadTree(NSArray<NSURL *> *manifests,NSString **reason){
+static NSDictionary *PMReadTree(NSArray<NSURL *> *manifests,NSString **reason,NSURL *stage){
     NSURL *top=nil;
     for(NSURL *file in manifests)if(!top || file.pathComponents.count<top.pathComponents.count)top=file;
     if(!top){Fail(reason,@"Package.swift not found.");return nil;}
@@ -1075,7 +1079,7 @@ static NSDictionary *PMReadTree(NSArray<NSURL *> *manifests,NSString **reason){
     NSMutableSet *seen=[NSMutableSet setWithObject:base],*names=[NSMutableSet set];
     for(NSUInteger i=0;i<queue.count;i++){
         NSString *directory=queue[i];
-        NSDictionary *pkg=PMReadManifest(index[directory]);
+        NSDictionary *pkg=PMReadManifest(index[directory],!stage || ![directory isEqual:stage.path]);
         if(!pkg){Fail(reason,[NSString stringWithFormat:@"Unsupported Package.swift or missing files in %@",directory.lastPathComponent]);return nil;}
         if(!i && pkg[@"lock"])result[@"lock"]=pkg[@"lock"];
         [requirements addObjectsFromArray:pkg[@"needs"]];
@@ -1103,7 +1107,7 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
         for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
             if([file.lastPathComponent isEqual:@"Package.swift"]){NSNumber *regular=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];if(regular.boolValue)[manifests addObject:file];}
         }
-        result=PMReadTree(manifests,reason);
+        result=PMReadTree(manifests,reason,stage);
     }
     [fm removeItemAtURL:stage error:nullptr];return result;
 }
