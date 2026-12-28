@@ -532,6 +532,26 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
             }
             root=compiled;
         }
+        if([root.pathExtension isEqual:@"storyboardc"]){
+            NSString *prefix=root.lastPathComponent;
+            NSString *locale=root.URLByDeletingLastPathComponent.lastPathComponent;
+            if([locale.pathExtension isEqual:@"lproj"])prefix=[locale stringByAppendingPathComponent:prefix];
+            NSString *info=[prefix stringByAppendingPathComponent:@"Info.plist"];
+            if(files[info])continue;
+            NSArray *paths=[fm subpathsOfDirectoryAtPath:root.path error:nullptr];
+            if(![paths containsObject:@"Info.plist"])return Fail(reason, [@"Missing storyboard metadata: " stringByAppendingString:prefix]);
+            for(NSString *relative in paths){
+                NSString *key=[prefix stringByAppendingPathComponent:relative];
+                NSString *path=[root.path stringByAppendingPathComponent:relative];
+                BOOL directory=NO;
+                if(![fm fileExistsAtPath:path isDirectory:&directory] || directory)continue;
+                if(!CompiledInterfacePath(key))return Fail(reason,[@"Unsupported storyboard file: " stringByAppendingString:key]);
+                NSData *bytes=[NSData dataWithContentsOfFile:path];
+                if(!bytes)return Fail(reason,@"Cannot read storyboard");
+                files[key]=[bytes base64EncodedStringWithOptions:0];
+            }
+            continue;
+        }
         if([root.pathExtension isEqual:@"xcassets"]){
             NSURL *car=[root.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Assets.car"];
             if([fm fileExistsAtPath:car.path])root=car;
@@ -566,18 +586,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
                 }
                 continue;
             }
-            if([root.pathExtension isEqual:@"storyboardc"]){
-                NSURL *container=parent;
-                if([parent.pathExtension isEqual:@"nib"]){
-                    key=[parent.lastPathComponent stringByAppendingPathComponent:key];
-                    container=parent.URLByDeletingLastPathComponent;
-                }
-                if(![container.lastPathComponent isEqual:root.lastPathComponent])continue;
-                key=[root.lastPathComponent stringByAppendingPathComponent:key];
-                NSURL *locale=root.URLByDeletingLastPathComponent;
-                if([locale.pathExtension isEqual:@"lproj"])key=[locale.lastPathComponent stringByAppendingPathComponent:key];
-                if(!CompiledInterfacePath(key))continue;
-            }else if([parent.pathExtension isEqual:@"lproj"])key=[parent.lastPathComponent stringByAppendingPathComponent:key];
+            if([parent.pathExtension isEqual:@"lproj"])key=[parent.lastPathComponent stringByAppendingPathComponent:key];
             if(!XcodeAssetPath(key) || [key isEqual:@"project.json"])continue;
             NSNumber *regular=nil;
             if(![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue)continue;
@@ -674,6 +683,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
                 NSDictionary *build=PDict(objects[PString(item) ?: @""]);
                 NSString *ref=PString(build[@"fileRef"]) ?: @"";
                 if(paths[ref])[resourceRoots addObject:paths[ref]];
+                else if(![objects[ref][@"isa"] isEqual:@"PBXVariantGroup"])[notes addObject:[@"Unresolved resource: " stringByAppendingString:ref]];
                 NSDictionary *group=PDict(objects[ref]);
                 if([group[@"isa"] isEqual:@"PBXVariantGroup"])
                     for(id child in PArray(group[@"children"]))if(PString(child) && paths[child])[resourceRoots addObject:paths[child]];
