@@ -8,9 +8,22 @@ static BOOL PackageAssetPath(NSString *path){
     return ![path.lastPathComponent.lowercaseString isEqual:@"info.plist"] &&
         [path rangeOfString:pattern options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
 }
+static BOOL CompiledInterfacePath(NSString *path){
+    if(![path isKindOfClass:NSString.class])return NO;
+    return [path rangeOfString:@"\\A(?:[a-zA-Z0-9_-]+[.]lproj/)?[A-Za-z0-9_ -]+[.]storyboardc/(?:Info[.]plist|[A-Za-z0-9_ .~-]+[.]nib(?:/(?:runtime|objects|keyedobjects)[.]nib)?)\\z" options:NSRegularExpressionSearch].location!=NSNotFound;
+}
 static BOOL XcodeAssetPath(NSString *path){
     if(![path isKindOfClass:NSString.class] || path.length>220 || [path.lastPathComponent.lowercaseString hasPrefix:@"appicon"])return NO;
-    if(path.pathComponents.count>1 && (path.pathComponents.count!=2 || ![path.pathComponents.firstObject.pathExtension isEqual:@"lproj"]))return NO;
+    if(CompiledInterfacePath(path) || [path isEqual:@"Assets.car"])return YES;
+    if(path.pathComponents.count>1 && ![path.pathComponents.firstObject.pathExtension isEqual:@"lproj"]){
+        // Asset namespaces cannot overlap executable or bundle directories.
+        for(NSString *part in [path.pathComponents subarrayWithRange:NSMakeRange(0,path.pathComponents.count-1)]){
+            if([part rangeOfString:@"^[A-Za-z0-9_][A-Za-z0-9_ -]{0,95}$" options:NSRegularExpressionSearch].location==NSNotFound ||
+               [@[@"frameworks",@"plugins",@"watch",@"appclips",@"_codesignature",@"demo"] containsObject:part.lowercaseString])return NO;
+        }
+        return [@[@"jpg",@"jpeg",@"png"] containsObject:path.pathExtension.lowercaseString] && XcodeAssetPath(path.lastPathComponent);
+    }
+    if(path.pathComponents.count>2)return NO;
     return PackageAssetPath(path) || [path rangeOfString:@"\\A[A-Za-z0-9_][A-Za-z0-9_ .-]{0,95}@[23]x[.](png|jpg|jpeg)\\z" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
 static BOOL XcodeAssetsValid(NSDictionary *settings){

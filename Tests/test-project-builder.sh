@@ -44,6 +44,28 @@ for filename,unsupported in [('xcode.zip',False),('swift.zip',True)]:
         z.writestr('Sample/Sample/main.m','#import "Helper.h"\nint main(void){return helper();}')
         z.writestr('Sample/Sample/Helper.h','int helper(void);')
         z.writestr('Sample/Sample/'+('Helper.swift' if unsupported else 'Helper.m'),'int helper(void){return 0;}')
+# Two iOS apps, a namespaced image, a named color and a localized storyboard.
+project=pbx.replace('targets = (TARGET)', 'targets = (TARGET,OTHER)').replace('children = (MAIN,HELPER,HEADER)', 'children = (MAIN,CATALOG,BOARD)').replace('path = main.m;', 'path = App.swift;').replace('files = (MAINBUILD, HELPBUILD)', 'files = (MAINBUILD)').replace('buildPhases = (PHASE)', 'buildPhases = (PHASE,RES)').replace('PRODUCT_NAME =', 'INFOPLIST_KEY_UIMainStoryboardFile = Main; PRODUCT_NAME =')
+project=project.replace('   PROJLIST =', """   OTHER = { isa = PBXNativeTarget; name = Alternate; productType = "com.apple.product-type.application"; buildPhases = (PHASE); };
+   CATALOG = { isa = PBXFileReference; path = Assets.xcassets; sourceTree = "<group>"; };
+   BOARD = { isa = PBXFileReference; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
+   ASSET = { isa = PBXBuildFile; fileRef = CATALOG; };
+   UI = { isa = PBXBuildFile; fileRef = BOARD; };
+   RES = { isa = PBXResourcesBuildPhase; files = (ASSET,UI); };
+   PROJLIST =""")
+with zipfile.ZipFile(root/'targets.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+    z.writestr('Demo/Demo.xcodeproj/project.pbxproj',project)
+    base='Demo/Sample/'
+    z.writestr(base+'App.swift','import SwiftUI\nlet paint = Color("bubbles-background")')
+    z.writestr(base+'Base.lproj/Main.storyboardc/Info.plist','mock')
+    z.writestr(base+'Base.lproj/Main.storyboardc/Scene.nib','mock')
+    base+='Assets.xcassets/'
+    z.writestr(base+'ingredient/Contents.json',json.dumps({'properties':{'provides-namespace':True}}))
+    z.writestr(base+'ingredient/fruit.imageset/Contents.json',json.dumps({'images':[{'filename':'fruit@2x.png','idiom':'universal','scale':'2x'}]}))
+    z.writestr(base+'ingredient/fruit.imageset/fruit@2x.png',png)
+    z.writestr(base+'bubbles-background.colorset/Contents.json',json.dumps({'colors':[{'color':{'color-space':'srgb','components':dict(red='0.1',blue='0.3',green='0.4')}}]}))
+with zipfile.ZipFile(root/'targets.zip') as z:
+    z.extractall(root/'folder')
 for invalid in [False,True]:
     with zipfile.ZipFile(root/('bad-module.zip' if invalid else 'modules.zip'),'w') as z:
         z.writestr('Example/Package.swift','// fixture')

@@ -305,6 +305,14 @@ static NSString *PackageApplication(NSURL *ipa,NSURL *app,NSDictionary *settings
         plist[@"CFBundleIcons"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60"]}};
         plist[@"CFBundleIcons~ipad"]=@{@"CFBundlePrimaryIcon":@{@"CFBundleIconFiles":@[@"AppIcon60x60",@"AppIcon76x76",@"AppIcon83.5x83.5"]}};
     }
+    for(NSString *key in @[@"UIMainStoryboardFile",@"UILaunchStoryboardName"]){
+        NSString *value=settings[key];
+        if(![value isKindOfClass:NSString.class] || [value rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+        NSString *path=[value stringByAppendingString:@".storyboardc/Info.plist"];
+        if(!settings[@"xcodeAssets"][path] && !settings[@"xcodeAssets"][[@"Base.lproj/" stringByAppendingString:path]])continue;
+        if([key isEqual:@"UILaunchStoryboardName"])[plist removeObjectForKey:@"UILaunchScreen"];
+        plist[key]=value;
+    }
     NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
     if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];

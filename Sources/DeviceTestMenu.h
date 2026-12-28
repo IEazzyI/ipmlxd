@@ -79,11 +79,45 @@
     [alert addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)probeImportedProject:(NSDictionary *)project title:(NSString *)title swift:(BOOL)swift {
+    if(self.sdkInstalling || !self.editor.editable)return;
+    NSURL *sdk=swift?[self activeSwiftSDK]:self.sdkURL;
+    if(!sdk || (swift && !SwiftSDKReady(sdk))){[self fileNotice:AIText(@"Установите SDK для выбранного проекта.",@"Install the SDK for this project.")];return;}
+    if(project[@"dependencyPlan"]){
+        [self fileNotice:AIText(@"Проект требует разрешения зависимостей. Импортируйте его через меню проектов.",@"Resolve dependencies using project import first.")];return;
+    }
+    NSDictionary *sources=project[@"sources"],*settings=project[@"settings"];
+    NSURL *work=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    [self setSDKBusy:YES];
+    [self selectWorkspaceTab:2];
+    self.logView.text=AIText(@"Проверяю сборку проекта во временной папке…",@"Checking build in a temporary directory…");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        NSFileManager *fm=NSFileManager.defaultManager;
+        NSError *error=nil;
+        NSString *log=nil;
+        if([fm createDirectoryAtURL:work withIntermediateDirectories:NO attributes:nil error:&error]){
+            log=swift?BuildSwiftWorkspace(sources,settings,work,sdk,YES):BuildProjectIPA(sources,settings,work,sdk);
+            if([log hasPrefix:@"PASS:"]){
+                NSString *check=DTInspect([work URLByAppendingPathComponent:@"Demo-unsigned.ipa"],work,settings[@"identifier"],NO);
+                if(![check hasPrefix:@"PASS:"])log=check;
+            }
+            [fm removeItemAtURL:work error:nullptr];
+        }
+        NSString *report=[NSString stringWithFormat:@"%@ · %lu %@ · %lu %@\n%@\n%@",title,(unsigned long)sources.count,AIText(@"файлов",@"files"),(unsigned long)[settings[@"xcodeAssets"] count],AIText(@"ресурсов",@"assets"),log ?: error.localizedDescription ?: @"FAIL",project[@"notes"] ?: @""];
+        dispatch_async(dispatch_get_main_queue(),^{
+            [self setSDKBusy:NO];
+            self.logView.text=report;
+            [self selectWorkspaceTab:2];
+            [self fileNotice:report];
+        });
+    });
+}
 - (void)deviceTestRows:(BOOL)ready {
     __weak Lab *weak=self;
     [self appendPreferenceSection:AIText(@"Диагностика",@"Diagnostics")];
     [self appendPreference:AIText(@"Этапы 0–0.4.0",@"Stages 0–0.4.0") value:nil icon:@"list.number" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests:NO];}];
     [self appendPreference:AIText(@"Полное тестирование",@"Full self-test") value:nil icon:@"checklist" enabled:ready action:^(UIButton *b){[weak confirmDeviceTests:YES];}];
+    [self appendPreference:AIText(@"Проверить проект Xcode из ZIP",@"Check Xcode project ZIP") value:@"IPA" icon:@"archivebox" enabled:ready action:^(UIButton *b){[weak pickProjectFile:12];}];
     NSDictionary *last=DTLast();if(!last)return;
     NSString *title=[last[@"current"] length]?AIText(@"Прерванный тест",@"Interrupted test"):AIText(@"Последний отчёт",@"Last report");
     [self appendPreference:title value:[last[@"current"] length]?last[@"current"]:@"ZIP" icon:@"square.and.arrow.up" enabled:ready action:^(UIButton *b){

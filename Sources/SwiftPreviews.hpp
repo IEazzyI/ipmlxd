@@ -1,10 +1,11 @@
 #pragma once
 #include <string>
+#include <map>
 #include <cctype>
 namespace ipm {
 // Mask declarations in the temporary compiler input only. Preserve byte offsets.
-inline std::string buildSource(std::string s) {
-    if(s.find("#Preview")==std::string::npos)return s;
+inline std::string buildSource(std::string s,const std::map<std::string,std::string> &colors={}) {
+    if(colors.empty() && s.find("#Preview")==std::string::npos)return s;
     using std::string;
     size_t start=string::npos;
     int depth=0, parens=0;
@@ -35,6 +36,17 @@ inline std::string buildSource(std::string s) {
                 else ++i;
             }
             continue;
+        }
+        if(start==string::npos && !colors.empty() && !s.compare(i,7,"Color(\"") &&
+           (!i || (!std::isalnum((unsigned char)s[i-1]) && s[i-1]!='_' && s[i-1]!='.'))){
+            auto end=s.find('"',i+7);
+            if(end!=string::npos && end-i<=167 && end+1<s.size() && s[end+1]==')'){
+                auto match=colors.find(s.substr(i+7,end-i-7));
+                if(match!=colors.end()){
+                    auto value="Color.`"+match->second+"`";
+                    s.replace(i,end+2-i,value);i+=value.size();continue;
+                }
+            }
         }
         if(start==string::npos && !s.compare(i,8,"#Preview")){
             size_t line=s.find_last_of("\r\n",i);

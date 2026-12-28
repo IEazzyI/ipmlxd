@@ -1,6 +1,7 @@
 #include "../Sources/AppleSlice.hpp"
 #include "../Sources/LocalManifest.hpp"
 #include <cassert>
+#include "../Sources/SwiftPreviews.hpp"
 using namespace localpm;
 int main(){
     std::vector<Target> items;
@@ -91,6 +92,13 @@ import PackagePlugin
 }
 )PM";
     assert(CopyPlugin().run(tool,command) && command.output=="Generated.swift");
+    auto chained=tool;
+    auto location=chained.find("let input =");
+    chained.replace(location,chained.find("let output",location)-location,
+        R"(let folder: URL = context.package.directoryURL.appending(path: "Templates")
+           let input = folder.appendingPathComponent("Value.txt")
+           )");
+    assert(CopyPlugin().run(chained,command) && command.input=="Templates/Value.txt");
     auto other=tool;other.replace(other.find("/bin/cp"),7,"/bin/sh");
     assert(!CopyPlugin().run(other,command));
     tool.replace(tool.find("Templates/"),10,"../");
@@ -111,6 +119,13 @@ let package = Package(name: "Tools", products: [.library(name: "Library", target
     ])
 )PM",items));
     assert(items.size()==1 && macros.macroHosts.at("Host")=="Sources/Host");
+    std::vector<MacroBinding> bindings;
+    string multi=R"PM(@freestanding(expression) public macro a() -> Int = #externalMacro(module: "Host", type: "A")
+        @freestanding(expression) public macro b() -> Bool = #externalMacro(module: "Host", type: "B"))PM";
+    assert(macroDeclarations(multi,bindings) && bindings.size()==2 && bindings[1].name=="b");
+    bindings.clear();
+    assert(!macroDeclarations(multi+" let x = 0",bindings));
+    assert(ipm::buildSource(R"SW(Color("my-color") // Color("my-color"))SW",{{"my-color","myColor"}})==R"SW(Color.`myColor` // Color("my-color"))SW");
     MacroBinding macro;string value;
     assert(macro.declaration(R"PM(@freestanding(expression) public macro answer() -> Int = #externalMacro(module: "Host", type: "AnswerMacro"))PM"));
     assert(macro.expansion(R"PM(import SwiftCompilerPlugin

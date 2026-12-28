@@ -75,6 +75,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             if(![pin isKindOfClass:NSDictionary.class] || !PMString(pin[@"location"]) || ![pin[@"state"] isKindOfClass:NSDictionary.class] ||
                 !PMSHA(pin[@"state"][@"revision"])){*error=@"Invalid Package.resolved pin";return nil;}
             NSString *url=pin[@"location"];
+            if([url hasSuffix:@"/"])url=[url substringToIndex:url.length-1];
             if([url hasSuffix:@".git"])url=[url substringToIndex:url.length-4];
             if([url hasPrefix:@"https://github.com/"])url=url.lowercaseString;
             if(locks[url]){*error=@"Duplicate Package.resolved pin";return nil;}
@@ -142,7 +143,8 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
     };
     auto load=[&](const std::string &repo,const localpm::Candidate &c,localpm::Needs &needs){
         NSString *sha=@(c.sha.c_str()),*name=@(repo.c_str());
-        NSDictionary *pkg=cache[sha];
+        NSString *cacheKey=[NSString stringWithFormat:@"%@#%@",name,sha];
+        NSDictionary *pkg=cache[cacheKey];
         if(!pkg){
             NSString *path=[name hasPrefix:@"gitlab.com:"]?
                 [NSString stringWithFormat:@"https://gitlab.com/api/v4/projects/%@/repository/archive.zip?sha=%@",[[name substringFromIndex:11] stringByReplacingOccurrencesOfString:@"/" withString:@"%2F"],sha]:
@@ -153,7 +155,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
             if(zip && [zip writeToURL:temp atomically:YES])pkg=ReadSwiftPackageZIP(temp,&why);
             [NSFileManager.defaultManager removeItemAtURL:temp error:nullptr];
             if(!pkg){issue=[NSString stringWithFormat:@"%@ %@ — %@",name,@(c.tag.c_str()),why ?: @"Ошибка загрузки или превышен лимит"];return false;}
-            cache[sha]=pkg;
+            cache[cacheKey]=pkg;
         }
         return PMNeeds(pkg,needs)==YES;
     };
@@ -177,7 +179,7 @@ static NSDictionary *PMResolve(NSDictionary *root,NSData *(^fetch)(NSString *,NS
         if(entry.second.refKind=="branch")state[@"branch"]=tag;
         if(entry.second.refKind.empty())state[@"version"]=[tag hasPrefix:@"v"]?[tag substringFromIndex:1]:tag;
         [pins addObject:@{@"identity":identity,@"kind":@"remoteSourceControl",@"location":url,@"state":state}];
-        NSDictionary *pkg=cache[@(entry.second.sha.c_str())];
+        NSDictionary *pkg=cache[[NSString stringWithFormat:@"%@#%@",@(entry.first.c_str()),@(entry.second.sha.c_str())]];
         for(NSString *module in pkg[@"modules"]){
             if(modules[module]){*error=[NSString stringWithFormat:@"Повтор модуля %@",module];return nil;}
             modules[module]=pkg[@"modules"][module];[owned addObject:module];

@@ -276,6 +276,7 @@ struct CopyPlugin{
         while(accept("let")){
             if(pos==tokens.size())return false;
             string key=tokens[pos++],path;
+            if(accept(":") && !(accept("URL") || accept("Path")))return false;
             if(inputs.count(key) || outputs.count(key) || !accept("="))return false;
             bool package=false,output=false;
             if(accept("context")){
@@ -286,6 +287,10 @@ struct CopyPlugin{
                 else return false;
             }else if(accept("target")){
                 if(!accept(".") || !(accept("directoryURL") || accept("directory")))return false;
+            }else if(pos<tokens.size() && inputs.count(tokens[pos])){
+                path=inputs.at(tokens[pos++]);
+                package=path.find("@target/")!=0;
+                if(!package)path.erase(0,8);
             }else return false;
             while(accept(".")){
                 if(!(accept("appending") || accept("appendingPathComponent")) || !accept("("))return false;
@@ -342,7 +347,11 @@ struct MacroBinding {
     bool argument=false;
     bool declaration(const string &source){
         Words w;
-        if(!lex(source,w) || w.size()<24)return false;
+        if(!lex(source,w))return false;
+        return declarationTokens(w);
+    }
+    bool declarationTokens(const Words &w){
+        if(w.size()<24)return false;
         size_t p=0;
         auto take=[&](const string &s){if(p==w.size() || w[p]!=s)return false;++p;return true;};
         while(take("import")){if(p==w.size())return false;++p;}
@@ -424,6 +433,23 @@ struct MacroBinding {
         return result=="Bool"?(value=="true" || value=="false"):numeric(value);
     }
 };
+// Parse a file of declarations as a unit. Reject any other code instead of dropping it.
+inline bool macroDeclarations(const string &source,std::vector<MacroBinding> &all){
+    Words words;
+    if(!lex(source,words))return false;
+    size_t start=0;
+    for(size_t i=0;i<words.size();++i){
+        if(words[i]!="@" || i+1==words.size() || words[i+1]!="freestanding")continue;
+        size_t end=i+2;
+        while(end<words.size() && words[end]!="@")++end;
+        auto stop=end;
+        if(stop>i && words[stop-1]==";")--stop;
+        MacroBinding binding;
+        if(!binding.declarationTokens(Words(words.begin()+start,words.begin()+stop)))return false;
+        all.push_back(binding);start=end;i=end-1;
+    }
+    return !all.empty() && start==words.size();
+}
 inline bool expressionCall(const string &s,size_t &pos,const string &kind,string &replacement){
     if(pos>=s.size() || s[pos]!='(')return false;
     size_t start=pos+1;
@@ -581,7 +607,9 @@ struct Reader {
                 continue;
             }
             if(!take("url") || !take(":") || pos>=w.size())return false;
-            string url=w[pos++],prefix="\"https://github.com/";
+            string url=w[pos++];
+            if(url.size()>2 && url[url.size()-2]=='/')url.erase(url.size()-2,1);
+            string prefix="\"https://github.com/";
             bool gitlab=url.find("\"https://gitlab.com/")==0;
             if(gitlab)prefix="\"https://gitlab.com/";
             if(url.find(prefix)!=0 || url.back()!='"' || url.size()>200)return false;

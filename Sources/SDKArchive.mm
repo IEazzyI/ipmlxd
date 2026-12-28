@@ -394,15 +394,32 @@ static NSString *CatalogColor(NSDictionary *color){
     }
     return [NSString stringWithFormat:@"Color(%@, red: %@, green: %@, blue: %@, opacity: %@)",[space isEqual:@"display-p3"]?@".displayP3":@".sRGB",values[0],values[1],values[2],values[3]];
 }
-static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString **reason){
+static NSString *CatalogName(NSURL *set){
+    NSString *name=set.lastPathComponent.stringByDeletingPathExtension;
+    for(NSURL *dir=set.URLByDeletingLastPathComponent;dir.path.length>1 && ![dir.pathExtension isEqual:@"xcassets"];dir=dir.URLByDeletingLastPathComponent){
+        NSData *bytes=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"Contents.json"]];
+        NSDictionary *doc=bytes?PDict([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nullptr]):nil;
+        id flag=PDict(doc[@"properties"])[@"provides-namespace"];
+        if([flag isEqual:@YES])name=[dir.lastPathComponent stringByAppendingPathComponent:name];
+    }
+    return name;
+}
+static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString **reason,NSMutableDictionary *settings=nil){
+    NSMutableDictionary *aliases=[NSMutableDictionary dictionary];
     NSMutableDictionary *colors=[NSMutableDictionary dictionary];
     NSDirectoryEnumerator *files=[NSFileManager.defaultManager enumeratorAtURL:base includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil];
     for(NSURL *folder in files){
         if(![folder.pathExtension isEqual:@"colorset"] || ![folder.path containsString:@".xcassets/"])continue;
         [files skipDescendants];
-        NSString *name=folder.lastPathComponent.stringByDeletingPathExtension;
-        if([name rangeOfString:@"^[A-Za-z][A-Za-z0-9_]{0,99}$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
-        name=[[[name substringToIndex:1] lowercaseString] stringByAppendingString:[name substringFromIndex:1]];
+        NSString *literal=CatalogName(folder);
+        if([literal rangeOfString:@"^[A-Za-z][A-Za-z0-9_ /-]{0,159}$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+        NSMutableString *name=[NSMutableString string];
+        for(NSString *word in [literal componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" /-"]]){
+            if(!word.length)continue;
+            NSString *first=[word substringToIndex:1];
+            [name appendString:name.length?first.uppercaseString:first.lowercaseString];
+            [name appendString:[word substringFromIndex:1]];
+        }
         NSURL *json=[folder URLByAppendingPathComponent:@"Contents.json"];
         NSNumber *size=nil;
         if(![json getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr])continue;
@@ -420,7 +437,7 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
         if(!light)continue;
         NSString *expr=dark?[NSString stringWithFormat:@"Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(%@) : UIColor(%@) })",dark,light]:light;
         if(colors[name] && ![colors[name] isEqual:expr])return Fail(reason,@"Conflicting catalog colors.");
-        colors[name]=expr;
+        colors[name]=expr;aliases[literal]=name;
     }
     if(!colors.count)return YES;
     NSString *file=@"IPMLXDCatalogColors.swift";
@@ -429,6 +446,7 @@ static BOOL AddCatalogColors(NSURL *base,NSMutableDictionary *sources,NSString *
     for(NSString *key in [colors.allKeys sortedArrayUsingSelector:@selector(compare:)])
         [code appendFormat:@"    static var `%@`: Color { %@ }\n",key,colors[key]];
     [code appendString:@"}\n"];
+    if(settings)settings[@"catalogColorNames"]=aliases;
     sources[file]=code;
     return YES;
 }
@@ -480,6 +498,7 @@ static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDi
             [notes addObject:[@"Unsupported package reference: " stringByAppendingString:name]];continue;
         }
         NSString *repo=[url substringFromIndex:(gitlab?@"https://gitlab.com/":@"https://github.com/").length];
+        if([repo hasSuffix:@"/"])repo=[repo substringToIndex:repo.length-1];
         if([repo hasSuffix:@".git"])repo=[repo substringToIndex:repo.length-4];
         if(!SafePath(repo) || ![repo containsString:@"/"] || [repo rangeOfString:@"[^a-zA-Z0-9_/.-]" options:NSRegularExpressionSearch].location!=NSNotFound){
             [notes addObject:[@"Invalid repository: " stringByAppendingString:name]];continue;
@@ -503,7 +522,20 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
     NSMutableDictionary *files=[NSMutableDictionary dictionary];
     NSMutableSet *visited=[NSMutableSet set];
 
-    for(NSURL *root in roots){
+    for(NSURL *requested in roots){
+        NSURL *root=requested;
+        if([root.pathExtension isEqual:@"storyboard"]){
+            NSURL *compiled=[root.URLByDeletingPathExtension URLByAppendingPathExtension:@"storyboardc"];
+            if(![fm fileExistsAtPath:compiled.path]){
+                [notes addObject:[NSString stringWithFormat:@"Missing compiled storyboard: %@",compiled.lastPathComponent]];
+                continue;
+            }
+            root=compiled;
+        }
+        if([root.pathExtension isEqual:@"xcassets"]){
+            NSURL *car=[root.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Assets.car"];
+            if([fm fileExistsAtPath:car.path])root=car;
+        }
         NSNumber *dir=nil;
         if(![root getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nullptr])continue;
         id list=dir.boolValue?(id)[fm enumeratorAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]:(id)@[root];
@@ -525,7 +557,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
                        ![@[@"1x",@"2x",@"3x"] containsObject:scale] ||
                        ![@[@"png",@"jpg",@"jpeg"] containsObject:filename.pathExtension.lowercaseString])continue;
                     NSString *suffix=[scale isEqual:@"1x"]?@"":[@"@" stringByAppendingString:scale];
-                    NSString *name=[NSString stringWithFormat:@"%@%@.%@",parent.lastPathComponent.stringByDeletingPathExtension,suffix,filename.pathExtension.lowercaseString];
+                    NSString *name=[NSString stringWithFormat:@"%@%@.%@",CatalogName(parent),suffix,filename.pathExtension.lowercaseString];
                     if(!XcodeAssetPath(name))continue;
                     NSData *body=[NSData dataWithContentsOfURL:[parent URLByAppendingPathComponent:filename]];
                     if(!body)return Fail(reason,@"Cannot read catalog image.");
@@ -534,7 +566,13 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
                 }
                 continue;
             }
-            if([parent.pathExtension isEqual:@"lproj"])key=[parent.lastPathComponent stringByAppendingPathComponent:key];
+            if([root.pathExtension isEqual:@"storyboardc"]){
+                if(![file.path hasPrefix:[root.path stringByAppendingString:@"/"]])continue;
+                key=[file.path substringFromIndex:root.URLByDeletingLastPathComponent.path.length+1];
+                NSURL *locale=root.URLByDeletingLastPathComponent;
+                if([locale.pathExtension isEqual:@"lproj"])key=[locale.lastPathComponent stringByAppendingPathComponent:key];
+                if(!CompiledInterfacePath(key))continue;
+            }else if([parent.pathExtension isEqual:@"lproj"])key=[parent.lastPathComponent stringByAppendingPathComponent:key];
             if(!XcodeAssetPath(key) || [key isEqual:@"project.json"])continue;
             NSNumber *regular=nil;
             if(![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue)continue;
@@ -727,7 +765,7 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
             }
             if(symbols.count)settings[[@"xcodeFlags" stringByAppendingString:configuration]]=symbols.array;
         }
-        if(!AddCatalogColors(base,sources,reason))return nil;
+        if(!AddCatalogColors(base,sources,reason,settings))return nil;
         NSString *bridge=PString(buildSettings[@"SWIFT_OBJC_BRIDGING_HEADER"]);
         if(bridge.length){
             NSString *name=bridge.lastPathComponent;
@@ -740,6 +778,12 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
         NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
     }
     if(!XcodeResourceFiles(resourceRoots,settings,notes,reason))return nil;
+    for(NSString *field in @[@"UIMainStoryboardFile",@"UILaunchStoryboardName"]){
+        NSString *name=PString(buildSettings[[@"INFOPLIST_KEY_" stringByAppendingString:field]]) ?: PString(info[field]);
+        if(!name.length || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;
+        NSString *path=[name stringByAppendingString:@".storyboardc/Info.plist"];
+        if(settings[@"xcodeAssets"][path] || settings[@"xcodeAssets"][[@"Base.lproj/" stringByAppendingString:path]])settings[field]=name;
+    }
     NSMutableDictionary *imported=[@{@"sources":sources,@"settings":settings,@"notes":[[notes array] componentsJoinedByString:@"\n"]} mutableCopy];
     if(plan)imported[@"dependencyPlan"]=plan;
     return imported;
@@ -826,11 +870,14 @@ NSDictionary *ImportProjectAtURL(NSURL *input,BOOL folder,BOOL *swift,BOOL *xcod
         sources[name]=body;[seen addObject:name.lowercaseString];
     }
     BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
-    if(valid && hasSwift && AddCatalogColors(stage,sources,reason)){
+    NSMutableDictionary *catalog=[NSMutableDictionary dictionary];
+    if(valid && hasSwift && AddCatalogColors(stage,sources,reason,catalog)){
         if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
         NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
         id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;
-        if(valid)result=@{@"sources":sources,@"settings":ProjectSettingsValid(settings)?settings:DefaultProjectSettings()};
+        NSMutableDictionary *merged=[(ProjectSettingsValid(settings)?settings:DefaultProjectSettings()) mutableCopy];
+        [merged addEntriesFromDictionary:catalog];
+        if(valid)result=@{@"sources":sources,@"settings":merged};
     }
     if(!result)Fail(reason,@"Expected Swift source files with unique names.");
     return result;
@@ -974,20 +1021,24 @@ static NSDictionary *PMReadManifest(NSURL *manifestURL,BOOL useFolderName){
                 for(NSString *filename in files.allKeys){
                     NSString *source=files[filename];
                     if(![source containsString:@"#externalMacro"])continue;
-                    localpm::MacroBinding binding;
-                    if(!binding.declaration(source.UTF8String) || !reader.macroHosts.count(binding.host)){ok=NO;break;}
-                    auto &host=reader.macroHosts.at(binding.host);
-                    if(!localpm::safe(host)){ok=NO;break;}
-                    NSURL *hostDir=[root URLByAppendingPathComponent:@(host.c_str())];
-                    std::string value;bool found=false;
-                    for(NSURL *impl in [fm contentsOfDirectoryAtURL:hostDir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
-                        if(![impl.pathExtension isEqual:@"swift"])continue;
-                        NSString *body=[NSString stringWithContentsOfURL:impl encoding:NSUTF8StringEncoding error:nullptr];
-                        if(body && binding.expansion(body.UTF8String,value)){found=true;break;}
+                    std::vector<localpm::MacroBinding> bindings;
+                    if(!localpm::macroDeclarations(source.UTF8String,bindings)){ok=NO;break;}
+                    for(const auto &binding:bindings){
+                        if(!reader.macroHosts.count(binding.host)){ok=NO;break;}
+                        auto &host=reader.macroHosts.at(binding.host);
+                        if(!localpm::safe(host)){ok=NO;break;}
+                        NSURL *hostDir=[root URLByAppendingPathComponent:@(host.c_str())];
+                        std::string value;bool found=false;
+                        for(NSURL *impl in [fm contentsOfDirectoryAtURL:hostDir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]){
+                            if(![impl.pathExtension isEqual:@"swift"])continue;
+                            NSString *body=[NSString stringWithContentsOfURL:impl encoding:NSUTF8StringEncoding error:nullptr];
+                            if(body && binding.expansion(body.UTF8String,value)){found=true;break;}
+                        }
+                        NSString *key=@(binding.name.c_str());
+                        if(!found || macros[key] || value.size()>18){ok=NO;break;}
+                        macros[key]=@(value.c_str());
                     }
-                    NSString *key=@(binding.name.c_str());
-                    if(!found || macros[key] || value.size()>18){ok=NO;break;}
-                    macros[key]=@(value.c_str());
+                    if(!ok)break;
                     files[filename]=@"// Expression macro handled by the local compiler adapter.\n";
                 }
                 if(macros.count){
@@ -1133,6 +1184,7 @@ static BOOL StageFolder(NSURL *folder,NSURL *stage,NSString **reason){
         }
         if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
            !XcodeAssetPath(file.lastPathComponent) &&
+           !([file.path containsString:@".storyboardc/"] && [file.pathExtension isEqual:@"nib"]) &&
            !([file.path containsString:@".xcassets/"] && [@[@"jpg",@"jpeg",@"png",@"json"] containsObject:file.pathExtension.lowercaseString]) &&
            !([file.lastPathComponent isEqual:@"Contents.json"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"colorset"]) &&
            ![file.lastPathComponent isEqual:@"Package.resolved"] && ![file.lastPathComponent isEqual:@"project.json"])continue;

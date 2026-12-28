@@ -6,6 +6,7 @@ extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
 extern NSString *BuildProjectIPA(NSDictionary<NSString *,NSString *> *, NSDictionary *, NSURL *, NSURL *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
+extern NSDictionary *ImportProjectAtURL(NSURL *,BOOL,BOOL *,BOOL *,NSString **);
 extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
 extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 extern NSString *CheckObjectiveCProject(NSDictionary<NSString *,NSString *> *, NSURL *);
@@ -121,6 +122,20 @@ int main(int argc,char **argv) {
         assetSettings[@"swiftAssets"]=@{@"First":@{@"../escape.txt":@"aGk="}};
         if(ProjectSettingsValid(assetSettings))return 65;
         if(ReadSwiftPackageZIP([dir URLByAppendingPathComponent:@"bad-module.zip"],&reason))return 61;
+        for(NSString *path in @[@"targets.zip",@"folder"]){
+            BOOL swift=NO,xc=NO;
+            NSDictionary *choice=ImportProjectAtURL([dir URLByAppendingPathComponent:path],[path isEqual:@"folder"],&swift,&xc,&reason);
+            if(!xc || [choice[@"targetChoices"] count]!=2){NSLog(@"Targets: %@",reason);return 96;}
+            NSDictionary *item=choice[@"targetChoices"][1];
+            NSDictionary *(^load)(void)=item[@"load"];
+            NSDictionary *read=load(),*project=read[@"project"],*cfg=project[@"settings"],*files=cfg[@"xcodeAssets"];
+            if(![item[@"name"] isEqual:@"Sample"] || ![read[@"swift"] boolValue] ||
+               !files[@"ingredient/fruit@2x.png"] || !files[@"Base.lproj/Main.storyboardc/Scene.nib"] ||
+               ![cfg[@"UIMainStoryboardFile"] isEqual:@"Main"] || !ProjectSettingsValid(cfg) ||
+               ![cfg[@"catalogColorNames"][@"bubbles-background"] isEqual:@"bubblesBackground"]){
+                NSLog(@"Resource import: %@ keys=%@ settings=%@",read[@"error"],files.allKeys,cfg.allKeys);return 97;
+            }
+        }
         NSDictionary *catalog=ReadSwiftSourceZIP([dir URLByAppendingPathComponent:@"catalog.zip"],&reason)[@"sources"];
         NSString *generated=catalog[@"IPMLXDCatalogColors.swift"],*sample=catalog[@"App.swift"];
         if(![generated containsString:@".displayP3"] || ![sample containsString:@"#Preview"])return 91;

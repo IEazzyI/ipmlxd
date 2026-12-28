@@ -74,9 +74,18 @@ static NSString *SwiftNativeObject(NSString *name){
     return [name.pathExtension isEqual:@"mm"]?[name stringByAppendingString:@".o"]:[name.stringByDeletingPathExtension stringByAppendingString:@".o"];
 }
 #include "SwiftPreviews.hpp"
-static NSString *SwiftBuildInput(NSString *body){
-    if(![body containsString:@"#Preview"])return body;
-    auto masked=ipm::buildSource(body.UTF8String);
+static NSString *SwiftBuildInput(NSString *body,NSDictionary *settings=nil){
+    std::map<std::string,std::string> colors;
+    id aliases=settings[@"catalogColorNames"];
+    if([body containsString:@"Color("] && [aliases isKindOfClass:NSDictionary.class]){
+        for(NSString *key in aliases){
+            NSString *value=aliases[key];
+            if([value isKindOfClass:NSString.class] && [value rangeOfString:@"^[A-Za-z][A-Za-z0-9_]*$" options:NSRegularExpressionSearch].location!=NSNotFound)
+                colors[key.UTF8String]=value.UTF8String;
+        }
+    }
+    if(colors.empty() && ![body containsString:@"#Preview"])return body;
+    auto masked=ipm::buildSource(body.UTF8String,colors);
     return [NSString stringWithUTF8String:masked.c_str()] ?: body;
 }
 static void AppendXcodeConditions(NSMutableArray *args,NSDictionary *settings){
@@ -127,8 +136,8 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     NSMutableSet *seen=[NSMutableSet set];NSUInteger swiftCount=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSString *body=sources[name];
+        if([name.pathExtension isEqual:@"swift"])body=SwiftBuildInput(body,library?nil:settings);
         if([name.pathExtension isEqual:@"swift"] && [body containsString:@"#"]){
-            body=SwiftBuildInput(body);
             std::map<std::string,std::string> literals;
             for(NSString *provider in settings[@"swiftExtras"]){
                 NSDictionary *macros=settings[@"swiftExtras"][provider][@"macros"];
@@ -1457,7 +1466,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSURL *)swiftProjectsRootForMode:(NSInteger)mode;
 - (void)activateSwiftProject:(NSString *)name;
 - (void)exportSwiftProject;
-- (void)readProjectURL:(NSURL *)url folder:(BOOL)folder cleanup:(NSURL *)cleanup;
+- (void)readProjectURL:(NSURL *)url folder:(BOOL)folder probe:(BOOL)probe cleanup:(NSURL *)cleanup;
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
 - (void)swiftSemanticRequest:(NSInteger)kind;
@@ -3927,8 +3936,8 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if (!url)return;
     if(self.sdkInstalling){[self fileNotice:AIText(@"Дождитесь завершения текущей операции.",@"Wait for the active operation to finish.")];return;}
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
-    if(purpose==1 || purpose==3 || purpose==10){
-        void (^open)(void)=^{[self readProjectURL:url folder:(purpose==3) cleanup:nil];};
+    if(purpose==1 || purpose==3 || purpose==10 || purpose==12){
+        void (^open)(void)=^{[self readProjectURL:url folder:(purpose==3) probe:(purpose==12) cleanup:nil];};
         if(controller.isBeingDismissed && [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){open();}])return;
         if(self.presentedViewController==controller)[controller dismissViewControllerAnimated:YES completion:open];
         else open();
@@ -5876,7 +5885,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 [self setSDKBusy:NO];
                 if(ok && self.activeMode==importMode && (!package || [key isEqual:[self swiftSettingsKey]])){
                     if(package)[self importSwiftPackage:copy];
-                    else {[self readProjectURL:copy folder:NO cleanup:stage];return;}
+                    else {[self readProjectURL:copy folder:NO probe:NO cleanup:stage];return;}
                 }else {
                     NSString *why=error.localizedDescription;
                     NSInteger status=[(NSHTTPURLResponse *)response statusCode];
@@ -5932,7 +5941,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 }
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
-    NSArray *types=(purpose==1 || purpose==3 || purpose==10 || purpose==11) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
+    NSArray *types=(purpose==1 || purpose==3 || purpose==10 || purpose==11 || purpose==12) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
     if(purpose==3)types=@[UTTypeFolder];
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:purpose!=3];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
@@ -5960,7 +5969,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
     [self presentViewController:share animated:YES completion:nil];
 }
-- (void)readProjectURL:(NSURL *)original folder:(BOOL)folder cleanup:(NSURL *)cleanup {
+- (void)readProjectURL:(NSURL *)original folder:(BOOL)folder probe:(BOOL)probe cleanup:(NSURL *)cleanup {
     if(!self.editor.editable || self.sdkInstalling){
         if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
         [self fileNotice:L(@"File operation failed")];return;
@@ -5985,11 +5994,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setSDKBusy:NO];
-            [self finishProjectImport:project stem:stem swift:swift xcode:xcode reason:reason];
+            [self finishProjectImport:project stem:stem swift:swift xcode:xcode probe:probe reason:reason];
         });
     });
 }
-- (void)finishProjectImport:(NSDictionary *)project stem:(NSString *)stem swift:(BOOL)swift xcode:(BOOL)xcode reason:(NSString *)reason {
+- (void)finishProjectImport:(NSDictionary *)project stem:(NSString *)stem swift:(BOOL)swift xcode:(BOOL)xcode probe:(BOOL)probe reason:(NSString *)reason {
     if(!project){
         [self fileNotice:[NSString stringWithFormat:@"%@\n%@",L(@"Import project failed"),reason ?: @"ZIP"]];return;
     }
@@ -6006,7 +6015,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                     dispatch_async(dispatch_get_main_queue(),^{
                         void (^finish)(void)=^{
                             [self setSDKBusy:NO];
-                            [self finishProjectImport:result[@"project"] stem:name swift:[result[@"swift"] boolValue] xcode:YES reason:result[@"error"]];
+                            [self finishProjectImport:result[@"project"] stem:name swift:[result[@"swift"] boolValue] xcode:YES probe:probe reason:result[@"error"]];
                         };
                         UIViewController *modal=self.presentedViewController;
                         if(modal.isBeingDismissed && [modal.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context){finish();}])return;
@@ -6018,6 +6027,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [picker addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:picker animated:YES completion:nil];return;
     }
+    if(probe){[self probeImportedProject:project title:stem swift:swift];return;}
     if(swift){[self offerSwiftImport:project stem:stem];return;}
     if(self.activeMode!=5){self.mode.selectedSegmentIndex=5;[self performModeChange:self.mode];}
     if(self.activeMode!=5)return;
