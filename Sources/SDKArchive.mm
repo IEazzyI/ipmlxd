@@ -530,6 +530,7 @@ static NSDictionary *XcodeDependencies(NSURL *package,NSDictionary *objects,NSDi
     return plan;
 }
 #include "StoryboardSource.h"
+#include "SceneBootstrap.h"
 static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *settings,NSMutableOrderedSet *notes,NSString **reason,NSMutableDictionary *swiftSources){
     NSMutableDictionary *boards=[NSMutableDictionary dictionary];
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -618,7 +619,7 @@ static BOOL XcodeResourceFiles(NSArray<NSURL *> *roots,NSMutableDictionary *sett
     }
     if(boards.count){
         if(swiftSources[@"IPMStoryboard.swift"])return Fail(reason,@"Reserved file IPMStoryboard.swift");
-        NSMutableString *swift=[NSMutableString stringWithString:@"import UIKit\n@MainActor final class IPMStoryboard {\nlet name: String\ninit(name: String, bundle: Bundle? = nil) { self.name = name }\nfunc instantiateInitialViewController() -> UIViewController? { make(nil) }\nfunc instantiateViewController(withIdentifier id: String) -> UIViewController { guard let vc = make(id) else { fatalError(\"Unknown scene\") }; return vc }\nprivate func make(_ identifier: String?) -> UIViewController? {\n"];
+        NSMutableString *swift=[NSMutableString stringWithString:@"import UIKit\n@MainActor final class IPMStoryboard {\nlet name: String\ninit(name: String, bundle: Bundle? = nil) { self.name = name }\nfunc instantiateInitialViewController() -> UIViewController? { make(nil) }\nfunc instantiateViewController(withIdentifier id: String) -> UIViewController { guard let vc = make(id) else { fatalError(\"Unknown scene\") }; return vc }\nprivate func make(_ identifier: String?, scene: String? = nil, visited: Set<String> = []) -> UIViewController? {\n"];
         NSArray *names=[boards.allKeys sortedArrayUsingSelector:@selector(compare:)];
         for(NSString *name in names)[swift appendFormat:@"if name == %@ {\n%@}\n",IBText(name),boards[name]];
         [swift appendString:@"return nil\n}\n}\n"];
@@ -821,7 +822,28 @@ static NSDictionary *ReadXcodeProject(NSURL *pbx, NSString **reason,BOOL swift,N
         settings[@"ipa"]=@YES;
         NSString *optimization=PString(buildSettings[@"SWIFT_OPTIMIZATION_LEVEL"]);if([optimization isEqual:@"-Onone"])settings[@"configuration"]=@"Debug";else if([optimization hasPrefix:@"-O"])settings[@"configuration"]=@"Release";
     }
+    // Synchronized groups may list the parent directory rather than each storyboard.
+    for(NSURL *folder in [resourceRoots copy]){
+        NSNumber *directory=nil;
+        if(folder.pathExtension.length || ![folder getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr] || !directory.boolValue)continue;
+        for(NSURL *resource in [NSFileManager.defaultManager enumeratorAtURL:folder includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil])
+            if([resource.pathExtension isEqual:@"storyboard"] && ![resourceRoots containsObject:resource])[resourceRoots addObject:resource];
+    }
     if(!XcodeResourceFiles(resourceRoots,settings,notes,reason,swift?sources:nil))return nil;
+    if(swift && settings[@"convertedStoryboards"]){
+        NSDictionary *manifest=PDict(info[@"UIApplicationSceneManifest"]);
+        NSArray *configs=PArray(PDict(manifest[@"UISceneConfigurations"])[@"UIWindowSceneSessionRoleApplication"]);
+        NSDictionary *config=PDict(configs.firstObject);
+        NSString *board=PString(config[@"UISceneStoryboardFile"]) ?: PString(buildSettings[@"INFOPLIST_KEY_UIMainStoryboardFile"]) ?: PString(info[@"UIMainStoryboardFile"]);
+        if([settings[@"convertedStoryboards"] containsObject:board ?: @""]){
+            NSString *source=sources[@"SceneDelegate.swift"];
+            if(source && IPMConnectScene(source,board)!=source){
+                settings[@"ipmSceneBoard"]=board;
+                settings[@"ipmSceneName"]=PString(config[@"UISceneConfigurationName"]) ?: @"Default Configuration";
+                [notes addObject:[NSString stringWithFormat:@"SceneDelegate → %@",board]];
+            }else [notes addObject:[NSString stringWithFormat:@"Use UIStoryboard(name: \"%@\", bundle: nil) to open the converted scene.",board]];
+        }
+    }
     for(NSString *field in @[@"UIMainStoryboardFile",@"UILaunchStoryboardName"]){
         NSString *name=PString(buildSettings[[@"INFOPLIST_KEY_" stringByAppendingString:field]]) ?: PString(info[field]);
         if(!name.length || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)continue;

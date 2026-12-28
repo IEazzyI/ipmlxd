@@ -67,16 +67,38 @@ with zipfile.ZipFile(root/'targets.zip','w',compression=zipfile.ZIP_DEFLATED) as
 with zipfile.ZipFile(root/'targets.zip') as z:
     z.extractall(root/'folder')
 with zipfile.ZipFile(root/'story.zip','w') as z:
-    z.writestr('Demo/Demo.xcodeproj/project.pbxproj',project)
+    modified=project.replace('MAIN,CATALOG,BOARD','MAIN,CATALOG,BOARD,DELEGATE').replace('files = (MAINBUILD);','files = (MAINBUILD,DBUILD);').replace('   BOARD =', """   DELEGATE = { isa = PBXFileReference; path = SceneDelegate.swift; sourceTree = "<group>"; };
+   DBUILD = { isa = PBXBuildFile; fileRef = DELEGATE; };
+   BOARD =""")
+    z.writestr('Demo/Demo.xcodeproj/project.pbxproj',modified)
+    z.writestr('Demo/Sample/SceneDelegate.swift',"""import UIKit
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+ var window: UIWindow?
+ func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {}
+}
+""")
     z.writestr('Demo/Sample/App.swift','import UIKit\n@MainActor func show() -> UIViewController? { UIStoryboard(name: "Main", bundle: nil).instantiateInitialViewController() }')
-    z.writestr('Demo/Sample/Base.lproj/Main.storyboard',"""<document initialViewController="scene"><scenes><scene><objects>
-    <viewController id="scene" storyboardIdentifier="home"><view key="view" id="root">
+    z.writestr('Demo/Sample/Base.lproj/Main.storyboard',"""<document initialViewController="tabs"><scenes>
+    <scene><objects><tabBarController id="tabs"><connections><segue destination="nav" kind="relationship" relationship="viewControllers"/></connections></tabBarController></objects></scene>
+    <scene><objects><navigationController id="nav"><tabBarItem title="Test"/><connections><segue destination="scene" kind="relationship" relationship="rootViewController"/></connections></navigationController></objects></scene>
+    <scene><objects><viewController id="scene" storyboardIdentifier="home"><view key="view" id="root">
     <rect key="frame" x="0" y="0" width="390" height="844"/><subviews>
-    <label id="text" text="A &amp; B" translatesAutoresizingMaskIntoConstraints="NO"><rect key="frame" x="24" y="80" width="200" height="30"/></label>
-    <button id="b"><state key="normal" title="Next"/></button></subviews>
+    <stackView axis="vertical" distribution="fillEqually" alignment="center" spacing="12" translatesAutoresizingMaskIntoConstraints="NO" id="stack">
+    <subviews><label id="text" text="A &amp; B" horizontalHuggingPriority="251"><fontDescription type="boldSystem" pointSize="17"/></label>
+    <button id="b"><state key="normal" title="Next"/><connections><segue kind="show" destination="detail" identifier="next"/></connections></button></subviews>
+    <constraints><constraint firstAttribute="width" constant="200" id="w" priority="750"><variation key="widthClass=regular" constant="360"/></constraint></constraints>
+    </stackView></subviews>
     <viewLayoutGuide key="safeArea" id="safe"/>
-    <constraints><constraint firstItem="text" firstAttribute="top" secondItem="safe" secondAttribute="top" constant="20"/></constraints>
-    </view></viewController></objects></scene></scenes></document>""")
+    <constraints><constraint firstItem="stack" firstAttribute="top" secondItem="safe" secondAttribute="top" constant="20" id="pad"/>
+    <constraint firstItem="stack" firstAttribute="centerX" secondItem="root" secondAttribute="centerXWithinMargins"/></constraints>
+    <variation key="heightClass=compact"><mask key="constraints"><exclude reference="pad"/></mask></variation>
+    </view><navigationItem title="Main"/></viewController></objects></scene>
+    <scene><objects><viewController id="detail" storyboardIdentifier="detail"><view key="view" id="v">
+    <subviews><scrollView id="scroll"><viewLayoutGuide key="contentLayoutGuide" id="content"/><viewLayoutGuide key="frameLayoutGuide" id="frame"/>
+    <constraints><constraint firstItem="content" firstAttribute="width" secondItem="frame" secondAttribute="width"/></constraints></scrollView>
+    <segmentedControl id="switch"><segments><segment title="A"/><segment title="B"/></segments></segmentedControl>
+    <collectionView id="grid"/><tableView id="table" style="insetGrouped"/></subviews></view></viewController></objects></scene>
+    </scenes></document>""")
 for invalid in [False,True]:
     with zipfile.ZipFile(root/('bad-module.zip' if invalid else 'modules.zip'),'w') as z:
         z.writestr('Example/Package.swift','// fixture')
@@ -98,7 +120,7 @@ xcrun --sdk macosx clang++ -std=c++17 -fno-exceptions Tests/LocalManifest.cpp -o
 bash Tests/make-xcfixture.sh "$TMP/StaticTest.zip"
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -framework Foundation -lz Sources/AppBuilder.mm Sources/SDKArchive.mm Tests/ProjectBuilderTest.mm -o "$TMP/test-builder"
 "$TMP/test-builder" "$TMP"
-xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 -typecheck "$TMP/catalog.swift" "$TMP/sample.swift" "$TMP/board.swift" "$TMP/board-client.swift"
+xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 -typecheck "$TMP/catalog.swift" "$TMP/sample.swift" "$TMP/board.swift" "$TMP/board-client.swift" "$TMP/scene.swift"
 # Link a real arm64 iOS client against the slice staged by the importer.
 printf '%s\n' 'import Answer' 'print(ipm_answer())' > "$TMP/client.swift"
 xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \

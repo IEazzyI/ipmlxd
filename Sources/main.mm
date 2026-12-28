@@ -74,6 +74,7 @@ static NSString *SwiftNativeObject(NSString *name){
     return [name.pathExtension isEqual:@"mm"]?[name stringByAppendingString:@".o"]:[name.stringByDeletingPathExtension stringByAppendingString:@".o"];
 }
 #include "SwiftPreviews.hpp"
+#include "SceneBootstrap.h"
 static NSString *SwiftBuildInput(NSString *body,NSDictionary *settings=nil){
     std::map<std::string,std::string> colors;
     id aliases=settings[@"catalogColorNames"];
@@ -139,6 +140,8 @@ static NSString *CompileSwiftSources(NSDictionary<NSString *,NSString *> *source
     NSMutableSet *seen=[NSMutableSet set];NSUInteger swiftCount=0;
     for(NSString *name in [sources.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSString *body=sources[name];
+        if(!library && [name isEqual:@"SceneDelegate.swift"] && sources[@"IPMStoryboard.swift"])
+            body=IPMConnectScene(body,settings[@"ipmSceneBoard"]);
         if([name.pathExtension isEqual:@"swift"])body=SwiftBuildInput(body,library?nil:settings);
         if([name.pathExtension isEqual:@"swift"] && [body containsString:@"#"]){
             std::map<std::string,std::string> literals;

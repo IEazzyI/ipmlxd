@@ -313,6 +313,10 @@ static NSString *PackageApplication(NSURL *ipa,NSURL *app,NSDictionary *settings
         if([key isEqual:@"UILaunchStoryboardName"])[plist removeObjectForKey:@"UILaunchScreen"];
         plist[key]=value;
     }
+    if([kind isEqual:@"Swift"] && [settings[@"ipmSceneBoard"] isKindOfClass:NSString.class] && [settings[@"ipmSceneName"] isKindOfClass:NSString.class]){
+        NSDictionary *scene=@{@"UISceneConfigurationName":settings[@"ipmSceneName"],@"UISceneDelegateClassName":@"Demo.SceneDelegate"};
+        plist[@"UIApplicationSceneManifest"]=@{@"UIApplicationSupportsMultipleScenes":@NO,@"UISceneConfigurations":@{@"UIWindowSceneSessionRoleApplication":@[scene]}};
+    }
     NSData *xml = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
     if (!xml || ![xml writeToURL:[app URLByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&err])
         return [NSString stringWithFormat:@"FAIL: %@", err.localizedDescription];

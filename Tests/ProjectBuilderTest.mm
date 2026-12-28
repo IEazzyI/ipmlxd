@@ -1,4 +1,5 @@
 #include "../Sources/SwiftPreviews.hpp"
+#include "../Sources/SceneBootstrap.h"
 #include "../Sources/SwiftExtras.h"
 #import <Foundation/Foundation.h>
 extern NSDictionary *DefaultProjectSettings(void);
@@ -144,6 +145,14 @@ int main(int argc,char **argv) {
         if(![board containsString:@"NSLayoutConstraint"] || ![output[@"settings"][@"convertedStoryboards"] containsObject:@"Main"]){
             NSLog(@"Storyboard failure: %@",output[@"notes"]);return 99;
         }
+        for(NSString *feature in @[@"UITabBarController",@"UINavigationController",@"addArrangedSubview",@"UIStoryboardSegue",@"registerForTraitChanges",@"contentLayoutGuide",@"setContentHuggingPriority",@"centerXWithinMargins",@"vc.show(next"]){
+            if(![board containsString:feature]){NSLog(@"Missing: %@",feature);return 101;}
+        }
+        NSString *delegate=output[@"sources"][@"SceneDelegate.swift"];
+        NSString *prepared=IPMConnectScene(delegate,output[@"settings"][@"ipmSceneBoard"]);
+        if(![prepared containsString:@"makeKeyAndVisible()"] || [delegate isEqual:prepared] ||
+           ![prepared isEqual:IPMConnectScene(prepared,@"Main")] ||
+           ![prepared writeToURL:[dir URLByAppendingPathComponent:@"scene.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr])return 102;
         auto clientCode=ipm::buildSource([output[@"sources"][@"App.swift"] UTF8String],{},{"Main"});
         if(![board writeToURL:[dir URLByAppendingPathComponent:@"board.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr] ||
            ![[NSString stringWithUTF8String:clientCode.c_str()] writeToURL:[dir URLByAppendingPathComponent:@"board-client.swift"] atomically:YES encoding:NSUTF8StringEncoding error:nullptr])return 100;
