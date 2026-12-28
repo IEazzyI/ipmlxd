@@ -292,6 +292,28 @@ NSURL *InstallSDKArchive(NSURL *archive, NSURL *root, NSString **reason) {
 extern NSDictionary *DefaultProjectSettings(void);
 extern BOOL ProjectSettingsValid(NSDictionary *);
 extern BOOL ProjectFileNameValid(NSString *);
+static NSDictionary *ReadFlatProject(NSURL *stage,NSString **reason){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSDictionary *result=nil;
+    NSMutableDictionary *sources=[NSMutableDictionary dictionary];
+    BOOL ok=YES;
+    for (NSURL *file in [fm contentsOfDirectoryAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:0 error:nullptr]) {
+        NSString *name=file.lastPathComponent;
+        if ([name isEqualToString:@"project.json"]) continue;
+        NSNumber *regular=nil;
+        [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
+        if (!regular.boolValue || !ProjectFileNameValid(name)) { ok=NO; break; }
+        NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
+        if (!source) { ok=NO; break; }
+        sources[name]=source;
+    }
+    NSData *data=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
+    id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+    if (ok && sources[@"main.m"] && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
+        result=@{@"sources":sources,@"settings":settings};
+    else Fail(reason,@"Invalid project ZIP: expected main.m, flat .m/.h files and project.json.");
+    return result;
+}
 NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
@@ -300,23 +322,7 @@ NSDictionary *ReadProjectZIP(NSURL *archive, NSString **reason) {
     }
     NSDictionary *result=nil;
     if (Extract(archive,stage,[NSMutableArray array],reason,YES)) {
-        NSMutableDictionary *sources=[NSMutableDictionary dictionary];
-        BOOL ok=YES;
-        for (NSURL *file in [fm contentsOfDirectoryAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:0 error:nullptr]) {
-            NSString *name=file.lastPathComponent;
-            if ([name isEqualToString:@"project.json"]) continue;
-            NSNumber *regular=nil;
-            [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];
-            if (!regular.boolValue || !ProjectFileNameValid(name)) { ok=NO; break; }
-            NSString *source=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];
-            if (!source) { ok=NO; break; }
-            sources[name]=source;
-        }
-        NSData *data=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
-        id settings=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
-        if (ok && sources[@"main.m"] && [settings isKindOfClass:NSDictionary.class] && ProjectSettingsValid(settings))
-            result=@{@"sources":sources,@"settings":settings};
-        else Fail(reason,@"Invalid project ZIP: expected main.m, flat .m/.h files and project.json.");
+        result=ReadFlatProject(stage,reason);
     }
     [fm removeItemAtURL:stage error:nullptr];
     return result;
@@ -770,41 +776,71 @@ BOOL ExtractGeneratedIPA(NSURL *archive,NSURL *stage,NSString **reason) {
     return YES;
 }
 
-NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason) {
+static BOOL StageFolder(NSURL *,NSURL *,NSString **);
+NSDictionary *ImportProjectAtURL(NSURL *input,BOOL folder,BOOL *swift,BOOL *xcode,NSString **reason){
     NSFileManager *fm=NSFileManager.defaultManager;
+    IPMImportStage *owner=[IPMImportStage new];
     NSURL *stage=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
-    if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:nullptr]){Fail(reason,@"Cannot create Swift staging directory.");return nil;}
-    NSDictionary *result=nil;
-    if(Extract(archive,stage,[NSMutableArray array],reason,YES)){
-        NSMutableArray *projects=[NSMutableArray array];
-        for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil])
-            if([file.lastPathComponent isEqual:@"project.pbxproj"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"xcodeproj"])[projects addObject:file];
-        if(projects.count){
-            IPMImportStage *owner=[IPMImportStage new];owner.directory=stage;
-            if(projects.count!=1){Fail(reason,@"Выберите папку одного проекта .xcodeproj.");return nil;}
-            return ReadXcodeProject(projects.firstObject,reason,YES,nil,owner);
-        }
-        NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];BOOL valid=YES;
-        for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
-            NSString *name=file.lastPathComponent;
-            if(![@[@"swift",@"m",@"mm",@"h",@"hpp"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
-            NSString *relative=[file.path substringFromIndex:stage.path.length];
-            if([relative containsString:@"/Tests/"] || [relative containsString:@"/UITests/"])continue;
-            NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
-            if(!regular.boolValue || !size || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.](swift|m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
-            NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){valid=NO;break;}
-            sources[name]=body;[seen addObject:name.lowercaseString];
-        }
-        BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
-        if(valid && hasSwift && AddCatalogColors(stage,sources,reason)){
-            if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
-            NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
-            id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;
-            if(valid)result=@{@"sources":sources,@"settings":ProjectSettingsValid(settings)?settings:DefaultProjectSettings()};
-        }
-        if(!result)Fail(reason,@"Expected Swift source files with unique names.");
+    NSError *error=nil;
+    if(![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:&error]){
+        Fail(reason,error.localizedDescription);return nil;
     }
-    [fm removeItemAtURL:stage error:nullptr];return result;
+    owner.directory=stage;
+    // Retain the directory during enumeration and in each pending target loader.
+    __attribute__((objc_precise_lifetime)) IPMImportStage *lease=owner;
+    BOOL ready=folder ? StageFolder(input,stage,reason) : Extract(input,stage,[NSMutableArray array],reason,YES);
+    if(!ready)return nil;
+    *swift=YES;*xcode=NO;
+    NSMutableArray *projects=[NSMutableArray array];
+    for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+        if([file.lastPathComponent isEqual:@"project.pbxproj"] && [file.URLByDeletingLastPathComponent.pathExtension.lowercaseString isEqual:@"xcodeproj"])
+            [projects addObject:file];
+    }
+    if(projects.count){
+        *xcode=YES;
+        if(projects.count!=1){Fail(reason,@"Выберите папку одного проекта .xcodeproj.");return nil;}
+        NSString *failure=nil;
+        NSDictionary *parsed=ReadXcodeProject(projects.firstObject,&failure,YES,nil,lease);
+        if(!parsed && [failure isEqual:@"The application target has no Swift files."]){
+            *swift=NO;
+            parsed=ReadXcodeProject(projects.firstObject,&failure,NO,nil,lease);
+        }
+        if(!parsed)Fail(reason,failure ?: @"Cannot read Xcode target.");
+        return parsed;
+    }
+    if([fm fileExistsAtPath:[stage URLByAppendingPathComponent:@"main.m"].path] &&
+       [fm fileExistsAtPath:[stage URLByAppendingPathComponent:@"project.json"].path]){
+        NSDictionary *flat=ReadFlatProject(stage,nullptr);
+        if(flat){*swift=NO;return flat;}
+    }
+    NSDictionary *result=nil;
+    NSMutableDictionary *sources=[NSMutableDictionary dictionary];NSMutableSet *seen=[NSMutableSet set];BOOL valid=YES;
+    for(NSURL *file in [fm enumeratorAtURL:stage includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil]){
+        NSString *name=file.lastPathComponent;
+        if(![@[@"swift",@"m",@"mm",@"h",@"hpp"] containsObject:file.pathExtension] || [name isEqual:@"Package.swift"])continue;
+        NSString *relative=[file.path substringFromIndex:stage.path.length];
+        if([relative containsString:@"/Tests/"] || [relative containsString:@"/UITests/"])continue;
+        NSNumber *regular=nil,*size=nil;[file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr];[file getResourceValue:&size forKey:NSURLFileSizeKey error:nullptr];
+        if(!regular.boolValue || !size || name.length>100 || [name rangeOfString:@"^[A-Za-z_][A-Za-z0-9_+-]*[.](swift|m|mm|h|hpp)$" options:NSRegularExpressionSearch].location==NSNotFound || [seen containsObject:name.lowercaseString]){valid=NO;break;}
+        NSString *body=[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nullptr];if(!body){valid=NO;break;}
+        sources[name]=body;[seen addObject:name.lowercaseString];
+    }
+    BOOL hasSwift=NO;for(NSString *name in sources)if([name.pathExtension isEqual:@"swift"])hasSwift=YES;
+    if(valid && hasSwift && AddCatalogColors(stage,sources,reason)){
+        if(!sources[@"App.swift"]){if([seen containsObject:@"app.swift"])valid=NO;else sources[@"App.swift"]=@"// Imported Swift sources\n";}
+        NSData *raw=[NSData dataWithContentsOfURL:[stage URLByAppendingPathComponent:@"project.json"]];
+        id settings=raw?[NSJSONSerialization JSONObjectWithData:raw options:0 error:nullptr]:nil;
+        if(valid)result=@{@"sources":sources,@"settings":ProjectSettingsValid(settings)?settings:DefaultProjectSettings()};
+    }
+    if(!result)Fail(reason,@"Expected Swift source files with unique names.");
+    return result;
+}
+
+NSDictionary *ReadSwiftSourceZIP(NSURL *archive,NSString **reason){
+    BOOL swift=NO,xcode=NO;
+    NSDictionary *result=ImportProjectAtURL(archive,NO,&swift,&xcode,reason);
+    if(result && !swift){Fail(reason,@"The application target has no Swift files.");return nil;}
+    return result;
 }
 
 // Accept a single xcframework and never use paths from an unchecked archive.
@@ -1073,7 +1109,10 @@ NSDictionary *ReadSwiftPackageZIP(NSURL *archive,NSString **reason) {
 }
 
 // Snapshot only importable files while the selected folder's security scope is open.
-BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *entries,NSString **reason){
+static BOOL StageFolder(NSURL *folder,NSURL *stage,NSString **reason){
+    NSUInteger copied=0;
+    NSString *stageRoot=RealPath(stage.path);
+    if(!stageRoot)return Fail(reason,@"Invalid staging directory.");
     NSString *root=RealPath(folder.path);
     if(!root || [folder.pathExtension isEqual:@"xcodeproj"])
         return Fail(reason,@"Выберите родительскую папку с .xcodeproj и исходниками.");
@@ -1090,6 +1129,7 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
         }
         if(![@[@"pbxproj",@"swift",@"m",@"mm",@"h",@"hpp",@"hh",@"hxx",@"inc",@"inl",@"plist",@"c",@"cpp",@"cc",@"cxx",@"metal",@"s"] containsObject:file.pathExtension.lowercaseString] &&
            !XcodeAssetPath(file.lastPathComponent) &&
+           !([file.path containsString:@".xcassets/"] && [@[@"jpg",@"jpeg",@"png",@"json"] containsObject:file.pathExtension.lowercaseString]) &&
            !([file.lastPathComponent isEqual:@"Contents.json"] && [file.URLByDeletingLastPathComponent.pathExtension isEqual:@"colorset"]) &&
            ![file.lastPathComponent isEqual:@"Package.resolved"] && ![file.lastPathComponent isEqual:@"project.json"])continue;
         NSString *path=RealPath(file.path);
@@ -1097,10 +1137,17 @@ BOOL ReadProjectFolder(NSURL *folder,NSMutableDictionary<NSString *,NSData *> *e
         NSString *relative=[path substringFromIndex:root.length+1];
         if(!SafePath(relative) || !meta[NSURLFileSizeKey])
             return Fail(reason,@"Недопустимый путь или файл недоступен.");
-        NSData *data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nullptr];
-        if(!data)return Fail(reason,@"Файл недоступен.");
-        entries[relative]=data;
+        NSURL *dest=[stage URLByAppendingPathComponent:relative isDirectory:NO];
+        NSFileManager *fm=NSFileManager.defaultManager;
+        NSError *error=nil;
+        if(![fm createDirectoryAtURL:dest.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error] ||
+           ![fm copyItemAtURL:file toURL:dest error:&error])
+            return Fail(reason,error.localizedDescription ?: file.lastPathComponent);
+        NSNumber *regular=nil;
+        if(![dest getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nullptr] || !regular.boolValue ||
+           !Inside(RealPath(dest.path),stageRoot))return Fail(reason,@"Invalid copied file.");
+        copied++;
     }
-    if(issue || !entries.count)return Fail(reason,issue.localizedDescription ?: @"В папке нет исходников.");
+    if(issue || !copied)return Fail(reason,issue.localizedDescription ?: @"В папке нет исходников.");
     return YES;
 }

@@ -18,8 +18,7 @@
 
 extern UIView *CreateSourcePreview(NSString *,BOOL,BOOL);
 extern UIView *CreateSwiftSourcePreview(NSString *,BOOL,BOOL);
-extern BOOL ReadProjectFolder(NSURL *,NSMutableDictionary<NSString *,NSData *> *,NSString **);
-extern NSDictionary *ReadSwiftSourceZIP(NSURL *,NSString **);
+extern NSDictionary *ImportProjectAtURL(NSURL *,BOOL,BOOL *,BOOL *,NSString **);
 extern NSDictionary *ReadSwiftPackageZIP(NSURL *,NSString **);
 #include "LocalManifest.hpp"
 #include "PackageResolver.h"
@@ -49,8 +48,6 @@ extern NSString *FormatNativeSourceRange(NSString *, BOOL, NSRange);
 extern NSArray<NSString *> *AvailableProjectFrameworks(void);
 extern BOOL ProjectResourceNameValid(NSString *);
 extern BOOL WriteProjectZIP(NSURL *, NSDictionary<NSString *,NSData *> *, NSError **);
-extern NSDictionary *ReadProjectZIP(NSURL *, NSString **);
-extern NSDictionary *ReadXcodeZIP(NSURL *, NSString **);
 extern NSURL *InstallSDKArchive(NSURL *, NSURL *, NSString **);
 
 // The Swift compiler is a signed framework inside the same app bundle.
@@ -1457,7 +1454,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (NSURL *)swiftProjectsRootForMode:(NSInteger)mode;
 - (void)activateSwiftProject:(NSString *)name;
 - (void)exportSwiftProject;
-- (void)readProjectURL:(NSURL *)url cleanup:(NSURL *)cleanup;
+- (void)readProjectURL:(NSURL *)url folder:(BOOL)folder cleanup:(NSURL *)cleanup;
 - (NSString *)swiftProjectName;
 - (void)reloadSwiftNavigator;
 - (void)swiftSemanticRequest:(NSInteger)kind;
@@ -1497,7 +1494,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 @property (nonatomic, strong) UILabel *projectLabel;
 @property (nonatomic, strong) UIStackView *projectBar;
 @property (nonatomic, strong) UIButton *createProjectButton;
-@property (nonatomic, strong) UIButton *deleteProjectButton;
 @property (nonatomic, copy) NSString *blankUIKitSource;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *languageButton;
@@ -3455,12 +3451,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self.createProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
     [self.createProjectButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
     [self.createProjectButton addTarget:self action:@selector(newProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
-    self.deleteProjectButton=[UIButton buttonWithType:UIButtonTypeSystem];
-    [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
-    [self.deleteProjectButton setImage:[UIImage systemImageNamed:@"trash"] forState:UIControlStateNormal];
-    self.deleteProjectButton.tintColor=UIColor.systemRedColor;
-    [self.deleteProjectButton addTarget:self action:@selector(deleteProjectTapped:) forControlEvents:UIControlEventTouchUpInside];
-    for(UIButton *button in @[self.createProjectButton,self.deleteProjectButton]) {
+    for(UIButton *button in @[self.createProjectButton]) {
         button.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
         button.titleLabel.adjustsFontSizeToFitWidth=YES;
         button.titleLabel.minimumScaleFactor=0.75;
@@ -3599,7 +3590,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.languageButton.accessibilityLabel = L(@"Language");
     [self refreshSDKButton];
     [self.createProjectButton setTitle:L(@"Create project") forState:UIControlStateNormal];
-    [self.deleteProjectButton setTitle:L(@"Delete project") forState:UIControlStateNormal];
     [self.projectsButton setTitle:L(@"Projects") forState:UIControlStateNormal];
     [self.findButton setTitle:L(@"Find") forState:UIControlStateNormal];
     self.findButton.accessibilityLabel = L(@"Find / replace");
@@ -3695,7 +3685,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     self.buildIssues=nil; [self highlight:self.editor]; [self highlight:self.helper];
     self.toolsButton.enabled=NO;
     self.sdkButton.enabled = NO; self.projectsButton.enabled = NO;
-    self.createProjectButton.enabled=NO; self.deleteProjectButton.enabled=NO;
+    self.createProjectButton.enabled=NO;
     self.fileButton.enabled=NO; self.settingsButton.enabled=NO;
     self.findButton.enabled=NO; self.findHelperButton.enabled=NO;
     sender.enabled = NO; self.quickBuildButton.enabled=NO; self.addSourceButton.enabled=NO; self.mode.enabled = NO; self.modePickerButton.enabled=NO; self.editor.editable = NO; self.helper.editable = NO;
@@ -3745,7 +3735,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 self.findButton.enabled=YES; self.findHelperButton.enabled=YES;
                 self.logView.text = result; [self.logView setContentOffset:CGPointMake(0, 0) animated:NO]; sender.enabled = YES; self.quickBuildButton.enabled=YES; self.addSourceButton.enabled=YES; self.mode.enabled = YES; self.modePickerButton.enabled=YES;
                 self.editor.editable = YES; self.helper.editable = YES; self.sdkButton.enabled = YES; self.projectsButton.enabled = YES;
-                self.createProjectButton.enabled=YES; self.deleteProjectButton.enabled=YES;
+                self.createProjectButton.enabled=YES;
                 self.exportFiles = [files copy]; self.exportButton.enabled = [self buildProducts].count > 0;
                 [self refreshUndo]; [self reloadNavigator]; if(self.workspaceTab==3) [self reloadPreferences];
                 if(signAfter && [result hasPrefix:@"PASS:"] && [self unsignedBuildIPA] &&
@@ -3803,7 +3793,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     }
     self.runButton.enabled = !busy; self.quickBuildButton.enabled=!busy; self.addSourceButton.enabled=!busy; self.mode.enabled = !busy; self.modePickerButton.enabled=!busy; self.toolsButton.enabled=!busy;
     self.projectsButton.enabled = !busy;
-    self.createProjectButton.enabled=!busy; self.deleteProjectButton.enabled=!busy;
+    self.createProjectButton.enabled=!busy;
     self.fileButton.enabled = !busy; self.settingsButton.enabled = !busy;
     self.editor.editable = !busy; self.helper.editable = !busy;
     self.sdkButton.enabled = !busy || self.sdkTask != nil;
@@ -3935,7 +3925,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     if(self.sdkInstalling){[self fileNotice:AIText(@"Дождитесь завершения текущей операции.",@"Wait for the active operation to finish.")];return;}
     NSInteger purpose=self.pickerPurpose; self.pickerPurpose=0;
     if(purpose==1 || purpose==3 || purpose==10){
-        void (^open)(void)=^{[self readProjectURL:url cleanup:nil];};
+        void (^open)(void)=^{[self readProjectURL:url folder:(purpose==3) cleanup:nil];};
         if(controller.isBeingDismissed && [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){open();}])return;
         if(self.presentedViewController==controller)[controller dismissViewControllerAnimated:YES completion:open];
         else open();
@@ -4167,48 +4157,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self hideCodeKeyboard:nil];
     [self createTemplate:@"Blank UIKit"];
 }
-- (void)deleteProjectTapped:(UIButton *)sender {
-    if(!self.editor.editable || !self.projectsButton.enabled || self.sdkInstalling) return;
-    [self hideCodeKeyboard:nil];
-    [self captureProjectEdit];
-    if(![self saveProject]) return;
-    NSMutableArray<NSURL *> *folders=[NSMutableArray array];
-    for(NSURL *root in [self projectRoots]) {
-        for(NSURL *folder in [NSFileManager.defaultManager contentsOfDirectoryAtURL:root includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nullptr]) {
-            if([self isManagedProjectFolder:folder]) [folders addObject:folder];
-        }
-    }
-    [folders sortUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){
-        NSComparisonResult order=[a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
-        return order==NSOrderedSame ? [a.path compare:b.path] : order;
-    }];
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:L(@"Delete project")
-        message:L(folders.count ? @"Choose a project to delete" : @"No saved projects")
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    for(NSURL *folder in folders) {
-        NSString *title=folder.lastPathComponent;
-        if([folder.URLByDeletingLastPathComponent.lastPathComponent isEqualToString:@"Проекты"])
-            title=[title stringByAppendingString:@" (Проекты)"];
-        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-            [self confirmProjectDeletion:folder];
-        }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    UIView *anchor=(sender.window && !self.projectBar.hidden) ? sender : self.overflowButton;
-    menu.popoverPresentationController.sourceView=anchor;
-    menu.popoverPresentationController.sourceRect=anchor.bounds;
-    [self presentViewController:menu animated:YES completion:nil];
-}
-- (UIButton *)projectTrash:(NSString *)name action:(dispatch_block_t)action {
-    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
-    [button setImage:[UIImage systemImageNamed:@"trash"] forState:UIControlStateNormal];
-    button.tintColor=UIColor.systemRedColor;
-    button.accessibilityLabel=[NSString stringWithFormat:@"%@ • %@",L(@"Delete project"),name];
-    [button.widthAnchor constraintEqualToConstant:46].active=YES;
-    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
-    [button addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *sender){action();}] forControlEvents:UIControlEventTouchUpInside];
-    return button;
-}
 - (void)confirmSwiftRemoval:(NSString *)name mode:(NSInteger)mode {
     if((mode!=6 && mode!=7) || !name.length || name.length>60 || [name rangeOfString:@"^[A-Za-z0-9_ -]+$" options:NSRegularExpressionSearch].location==NSNotFound)return;
     NSString *message=[NSString stringWithFormat:@"%@ (%@)\n\n%@",name,mode==7?@"SwiftUI":@"Swift",L(@"All source files and settings of this project will be deleted.")];
@@ -4361,7 +4309,6 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     EditorFlatMenu *m=[EditorFlatMenu alertControllerWithTitle:folder.lastPathComponent message:nil preferredStyle:UIAlertControllerStyleAlert];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Переименовать проект",@"Rename project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSavedProject:folder duplicate:NO];}]];
     [m addAction:[EditorFlatAction actionWithTitle:AIText(@"Дублировать проект",@"Duplicate project") style:UIAlertActionStyleDefault handler:^(EditorFlatAction *a){[self editSavedProject:folder duplicate:YES];}]];
-    [m addAction:[EditorFlatAction actionWithTitle:L(@"Delete project") style:UIAlertActionStyleDestructive handler:^(EditorFlatAction *a){[self confirmProjectDeletion:folder];}]];
     [m addAction:[EditorFlatAction actionWithTitle:L(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:m animated:YES completion:nil];
 }
 - (void)projects:(UIButton *)sender {
@@ -4411,7 +4358,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [create addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *action){afterClose(^(Lab *lab){if(swift)[lab createSwiftProjectCopy:NO];else [lab createTemplate:@"Blank UIKit"];});}] forControlEvents:UIControlEventTouchUpInside];
     UIButton *importButton=[self projectMenuRow:L(@"Import") subtitle:nil symbol:@"square.and.arrow.down"];
     UIAction *github=[UIAction actionWithTitle:L(@"Import GitHub Xcode ZIP") image:[UIImage systemImageNamed:@"arrow.down.circle"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab githubImport];});}];
-    UIAction *xcode=[UIAction actionWithTitle:L(@"Import Xcode ZIP") image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:3];});}];
+    UIAction *xcode=[UIAction actionWithTitle:AIText(@"Выбрать папку с .xcodeproj",@"Select folder containing .xcodeproj") image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:3];});}];
     UIAction *zip=[UIAction actionWithTitle:L(@"Import ZIP") image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab pickProjectFile:1];});}];
     importButton.menu=[UIMenu menuWithTitle:L(@"Import") children:@[github,xcode,zip]];importButton.showsMenuAsPrimaryAction=YES;
     [rows addArrangedSubview:create];[rows addArrangedSubview:importButton];
@@ -4433,6 +4380,28 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         return result==NSOrderedSame?[a[@"mode"] compare:b[@"mode"]]:result;
     }];
     NSUInteger count=folders.count+saved.count;
+    UIButton *remove=[self projectMenuRow:L(@"Delete project") subtitle:nil symbol:@"trash"];
+    UIButtonConfiguration *red=remove.configuration;
+    red.baseForegroundColor=UIColor.systemRedColor;remove.configuration=red;
+    remove.tintColor=UIColor.systemRedColor;
+    NSMutableArray<UIMenuElement *> *choices=[NSMutableArray array];
+    for(NSDictionary *item in saved){
+        NSInteger mode=[item[@"mode"] integerValue];
+        NSString *name=item[@"name"];
+        NSString *label=[NSString stringWithFormat:@"%@ · %@",name,mode==7?@"SwiftUI":@"Swift"];
+        [choices addObject:[UIAction actionWithTitle:label image:nil identifier:nil handler:^(__kindof UIAction *a){
+            afterClose(^(Lab *lab){[lab confirmSwiftRemoval:name mode:mode];});
+        }]];
+    }
+    for(NSURL *folder in folders){
+        NSString *label=[NSString stringWithFormat:@"%@ · Objective-C (%@)",folder.lastPathComponent,folder.URLByDeletingLastPathComponent.lastPathComponent];
+        [choices addObject:[UIAction actionWithTitle:label image:nil identifier:nil handler:^(__kindof UIAction *a){
+            afterClose(^(Lab *lab){[lab confirmProjectDeletion:folder];});
+        }]];
+    }
+    remove.menu=[UIMenu menuWithTitle:L(@"Choose a project to delete") children:choices];
+    remove.showsMenuAsPrimaryAction=YES;remove.enabled=count>0;
+    [rows addArrangedSubview:remove];
     [rows addArrangedSubview:[self projectSectionLabel:[NSString stringWithFormat:@"%@ · %lu",L(@"Saved projects"),(unsigned long)count]]];
     for(NSDictionary *item in saved){
         NSInteger mode=[item[@"mode"] integerValue];
@@ -4446,8 +4415,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
             if(!current)[lab activateSwiftProject:name];
             [lab selectWorkspaceTab:1];
         });}] forControlEvents:UIControlEventTouchUpInside];
-        UIButton *trash=[self projectTrash:name action:^{afterClose(^(Lab *lab){[lab confirmSwiftRemoval:name mode:mode];});}];
-        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[open,trash]];
+        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:@[open]];
         row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=12;
         [rows addArrangedSubview:row];
     }
@@ -4466,12 +4434,11 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         [open addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){
             if([lab openProjectAtURL:folder file:@"main.m"])[lab selectWorkspaceTab:1];else [lab selectWorkspaceTab:2];
         });}] forControlEvents:UIControlEventTouchUpInside];
-        UIButton *trash=[self projectTrash:title action:^{afterClose(^(Lab *lab){[lab confirmProjectDeletion:folder];});}];
         UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];[more setImage:[UIImage systemImageNamed:@"ellipsis.circle"] forState:UIControlStateNormal];
         more.accessibilityLabel=[NSString stringWithFormat:@"%@: %@",L(@"More actions"),title];
         [more.widthAnchor constraintEqualToConstant:46].active=YES;
         [more addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a){afterClose(^(Lab *lab){[lab showSavedProjectActions:folder];});}] forControlEvents:UIControlEventTouchUpInside];
-        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:(swift?@[open,trash]:@[open,more,trash])];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentFill;
+        UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:(swift?@[open]:@[open,more])];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentFill;
         row.backgroundColor=[self workspaceColor:1];row.layer.cornerRadius=12;
         [rows addArrangedSubview:row];
     }
@@ -5106,6 +5073,10 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
         if([name.pathExtension isEqual:@"swift"] && ![name isEqual:@"App.swift"]){entry=name;break;}
     NSString *suggestion=[stem stringByReplacingOccurrencesOfString:@"[^A-Za-z0-9_ -]" withString:@"_" options:NSRegularExpressionSearch range:NSMakeRange(0,stem.length)];
     if(!suggestion.length || suggestion.length>60)suggestion=@"ImportedSwift";
+    NSURL *destination=[self swiftProjectsRootForMode:mode];
+    NSString *baseName=[suggestion substringToIndex:MIN(suggestion.length,48)];
+    for(NSUInteger i=2;[NSFileManager.defaultManager fileExistsAtPath:[destination URLByAppendingPathComponent:[suggestion stringByAppendingPathExtension:@"json"]].path];i++)
+        suggestion=[NSString stringWithFormat:@"%@-%lu",baseName,(unsigned long)i];
     UIAlertController *form=[UIAlertController alertControllerWithTitle:AIText(@"Импорт Swift",@"Import Swift") message:project[@"notes"] ?: AIText(@"Создать отдельный проект из исходников. Скрипты Xcode/SwiftPM не выполняются.",@"Create a separate source project. Xcode/SwiftPM scripts are not executed.") preferredStyle:UIAlertControllerStyleAlert];
     __weak UIAlertController *weakImportForm=form;
     [form addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=suggestion;}];
@@ -5902,7 +5873,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                 [self setSDKBusy:NO];
                 if(ok && self.activeMode==importMode && (!package || [key isEqual:[self swiftSettingsKey]])){
                     if(package)[self importSwiftPackage:copy];
-                    else {[self readProjectURL:copy cleanup:stage];return;}
+                    else {[self readProjectURL:copy folder:NO cleanup:stage];return;}
                 }else {
                     NSString *why=error.localizedDescription;
                     NSInteger status=[(NSHTTPURLResponse *)response statusCode];
@@ -5959,7 +5930,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
 - (void)pickProjectFile:(NSInteger)purpose {
     self.pickerPurpose=purpose;
     NSArray *types=(purpose==1 || purpose==3 || purpose==10 || purpose==11) ? @[UTTypeZIP] : @[UTTypePNG,UTTypeJPEG];
-    if(purpose==3)types=@[UTTypeFolder,UTTypeZIP];
+    if(purpose==3)types=@[UTTypeFolder];
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:purpose!=3];
     picker.delegate=self; picker.allowsMultipleSelection=NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -5986,7 +5957,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     share.completionWithItemsHandler=^(UIActivityType t,BOOL completed,NSArray *items,NSError *error){ [NSFileManager.defaultManager removeItemAtURL:folder error:nullptr]; };
     [self presentViewController:share animated:YES completion:nil];
 }
-- (void)readProjectURL:(NSURL *)original cleanup:(NSURL *)cleanup {
+- (void)readProjectURL:(NSURL *)original folder:(BOOL)folder cleanup:(NSURL *)cleanup {
     if(!self.editor.editable || self.sdkInstalling){
         if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
         [self fileNotice:L(@"File operation failed")];return;
@@ -5995,40 +5966,28 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
     [self setSDKBusy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         NSURL *url=original;
-        NSNumber *directory=nil;
-        [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nullptr];
-        NSString *stem=directory.boolValue?url.lastPathComponent:url.lastPathComponent.stringByDeletingPathExtension;
-        NSString *reason=nil,*nativeError=nil;
-        NSURL *temporary=nil;
-        if(directory.boolValue){
-            temporary=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"zip"]]];
-            NSMutableDictionary *entries=[NSMutableDictionary dictionary];
-            NSError *error=nil;
-            if(!ReadProjectFolder(url,entries,&reason))url=nil;
-            else if(!WriteProjectZIP(temporary,entries,&error)){
-                reason=error.localizedDescription ?: L(@"ZIP export failed");
-                url=nil;
-            }else url=temporary;
-        }
-        NSDictionary *project=url?ReadSwiftSourceZIP(url,&reason):nil;
-        BOOL swift=project!=nil,xcode=NO;
-        if(!project && url){
-            project=ReadProjectZIP(url,&nativeError);
-            if(!project){project=ReadXcodeZIP(url,&nativeError);xcode=YES;}
-            else xcode=NO;
-        }
-        if(temporary)[NSFileManager.defaultManager removeItemAtURL:temporary error:nullptr];
+        NSString *stem=folder?url.lastPathComponent:url.lastPathComponent.stringByDeletingPathExtension;
+        __block NSString *reason=nil;
+        __block BOOL swift=NO,xcode=NO;
+        __block NSDictionary *project=nil;
+        NSError *coordinationError=nil;
+        NSFileCoordinator *coordinator=[[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [coordinator coordinateReadingItemAtURL:url options:0 error:&coordinationError byAccessor:^(NSURL *local){
+            NSString *failure=nil;
+            project=ImportProjectAtURL(local,folder,&swift,&xcode,&failure);
+            reason=failure;
+        }];
+        if(!project && coordinationError)reason=coordinationError.localizedDescription;
         if(access)[original stopAccessingSecurityScopedResource];
         if(cleanup)[NSFileManager.defaultManager removeItemAtURL:cleanup error:nullptr];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setSDKBusy:NO];
-            [self finishProjectImport:project stem:stem swift:swift xcode:xcode reason:reason nativeError:nativeError];
+            [self finishProjectImport:project stem:stem swift:swift xcode:xcode reason:reason];
         });
     });
 }
-- (void)finishProjectImport:(NSDictionary *)project stem:(NSString *)stem swift:(BOOL)swift xcode:(BOOL)xcode reason:(NSString *)reason nativeError:(NSString *)nativeError {
+- (void)finishProjectImport:(NSDictionary *)project stem:(NSString *)stem swift:(BOOL)swift xcode:(BOOL)xcode reason:(NSString *)reason {
     if(!project){
-        if([reason containsString:@"no Swift files"] || [reason hasPrefix:@"Expected Swift source"])reason=nativeError ?: reason;
         [self fileNotice:[NSString stringWithFormat:@"%@\n%@",L(@"Import project failed"),reason ?: @"ZIP"]];return;
     }
     NSArray *choices=project[@"targetChoices"];
@@ -6044,7 +6003,7 @@ static BOOL AIImageModel(NSString *name,NSArray *capabilities){
                     dispatch_async(dispatch_get_main_queue(),^{
                         void (^finish)(void)=^{
                             [self setSDKBusy:NO];
-                            [self finishProjectImport:result[@"project"] stem:name swift:[result[@"swift"] boolValue] xcode:YES reason:result[@"error"] nativeError:nil];
+                            [self finishProjectImport:result[@"project"] stem:name swift:[result[@"swift"] boolValue] xcode:YES reason:result[@"error"]];
                         };
                         UIViewController *modal=self.presentedViewController;
                         if(modal.isBeingDismissed && [modal.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context){finish();}])return;
