@@ -48,6 +48,8 @@ int main(int argc,char **argv) {
         for (NSString *path in @[@"usr/lib/libSystem.tbd",@"System/Library/Frameworks/UIKit.framework/Headers/UIKit.h",@"System/Library/Frameworks/Foundation.framework/Headers/Foundation.h"]) {
             if (![@"stub" writeToURL:[sdk URLByAppendingPathComponent:path] atomically:YES encoding:NSUTF8StringEncoding error:nullptr]) return 4;
         }
+        NSString *versionFailure=CheckPackageVersions(dir);
+        if(versionFailure){NSLog(@"Swift versions: %@",versionFailure);return 96;}
         NSString *lockFailure=CheckPackageLock(dir);
         if(lockFailure){NSLog(@"Swift lockfile: %@",lockFailure);return 95;}
         NSDictionary *settings=@{@"name":@"Multi Test",@"identifier":@"com.ipmlxd.multitest",@"version":@"2.3",@"build":@"9"};
